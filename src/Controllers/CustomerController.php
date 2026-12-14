@@ -82,12 +82,17 @@ class CustomerController
         // reserved keyword tied to SSL connection syntax and throws a parse
         // error when it appears as a table alias immediately after the table
         // name on some versions.
+        // A resale item (owner, 2026-12-14; migration 070) shows its raw
+        // material's code: it has no finished good.
+        $resale = \SDS\Services\SDSAutoSendService::sendLogHasRawMaterial($db);
         $sendHistory = $db->fetchAll(
             "SELECT slog.item_identifier, slog.language, slog.sent_at, slog.shipment_date,
-                    sv.version AS sds_version, fg.product_code
+                    sv.version AS sds_version, "
+                    . ($resale ? 'COALESCE(fg.product_code, rm.internal_code)' : 'fg.product_code') . " AS product_code
              FROM sds_send_log slog
              LEFT JOIN sds_versions sv ON sv.id = slog.sds_version_id
-             LEFT JOIN finished_goods fg ON fg.id = slog.finished_good_id
+             LEFT JOIN finished_goods fg ON fg.id = slog.finished_good_id"
+             . ($resale ? ' LEFT JOIN raw_materials rm ON rm.id = slog.raw_material_id' : '') . "
              WHERE slog.customer_id = ?
              ORDER BY slog.sent_at DESC
              LIMIT 500",

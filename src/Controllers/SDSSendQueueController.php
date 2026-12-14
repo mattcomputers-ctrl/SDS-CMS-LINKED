@@ -7,7 +7,6 @@ namespace SDS\Controllers;
 use SDS\Core\CSRF;
 use SDS\Core\Database;
 use SDS\Models\Customer;
-use SDS\Models\FinishedGood;
 use SDS\Services\AliasPublisher;
 use SDS\Services\BulkPublishQueue;
 use SDS\Services\MailService;
@@ -110,19 +109,13 @@ class SDSSendQueueController
             ? substr($itemIdentifier, 0, strpos($itemIdentifier, '-'))
             : $itemIdentifier;
 
-        $fg = FinishedGood::findByProductCode($stripped);
-        $alias = null;
-        if (!$fg) {
-            $alias = $db->fetch("SELECT internal_code_base FROM aliases WHERE customer_code = ? LIMIT 1", [$itemIdentifier])
-                ?? $db->fetch("SELECT internal_code_base FROM aliases WHERE customer_code = ? LIMIT 1", [$stripped]);
-            if ($alias) {
-                $fg = FinishedGood::findByProductCode($alias['internal_code_base']);
-            }
-        }
-
-        if (!$fg) {
+        // A finished good or a resale item, resolved as auto-send does
+        // (owner, 2026-12-14).
+        $fg = SDSAutoSendService::resolveSendTarget($db, $itemIdentifier);
+        if ($fg === null || (!empty($fg['resale_rm_id']) && $this->isNoSdsBase((string) $fg['product_code'], $db))) {
             // Migration 064: a non-chemical is dismissed, not failed.
-            if ($this->isNoSdsBase((string) ($alias['internal_code_base'] ?? $stripped), $db)) {
+            $base = $fg['product_code'] ?? SDSAutoSendService::resolveProductCode($db, $itemIdentifier) ?? $stripped;
+            if ($this->isNoSdsBase((string) $base, $db)) {
                 $this->dismissNoSds($item, $itemIdentifier, $db);
             }
             $_SESSION['_flash']['error'] = "Could not resolve product code for '{$itemIdentifier}'.";
@@ -139,7 +132,7 @@ class SDSSendQueueController
 
         // Find published SDS
         $languages = self::customerLanguages($customer);
-        $sdsVersion = $this->findPublishedSds((int) $fg['id'], $itemIdentifier, $db, $languages);
+        $sdsVersion = $this->findPublishedSds($fg, $itemIdentifier, $db, $languages);
         if (!$sdsVersion && $this->aliasNotRequired) {
             $this->dismissNoSds($item, $itemIdentifier, $db);
         }
@@ -221,19 +214,11 @@ class SDSSendQueueController
                 ? substr($itemIdentifier, 0, strpos($itemIdentifier, '-'))
                 : $itemIdentifier;
 
-            $fg = FinishedGood::findByProductCode($stripped);
-            $alias = null;
-            if (!$fg) {
-                $alias = $db->fetch("SELECT internal_code_base FROM aliases WHERE customer_code = ? LIMIT 1", [$itemIdentifier])
-                    ?? $db->fetch("SELECT internal_code_base FROM aliases WHERE customer_code = ? LIMIT 1", [$stripped]);
-                if ($alias) {
-                    $fg = FinishedGood::findByProductCode($alias['internal_code_base']);
-                }
-            }
-
-            if (!$fg) {
+            $fg = SDSAutoSendService::resolveSendTarget($db, $itemIdentifier);
+            if ($fg === null || (!empty($fg['resale_rm_id']) && $this->isNoSdsBase((string) $fg['product_code'], $db))) {
                 // Migration 064: a non-chemical is dismissed, not counted as failed.
-                if ($this->isNoSdsBase((string) ($alias['internal_code_base'] ?? $stripped), $db)) {
+                $base = $fg['product_code'] ?? SDSAutoSendService::resolveProductCode($db, $itemIdentifier) ?? $stripped;
+                if ($this->isNoSdsBase((string) $base, $db)) {
                     if (SDSAutoSendService::dismissQueueItemNoSds($db, (int) $item['id'], (string) ($item['reason'] ?? ''), current_user_id())) {
                         $notRequired++;
                     }
@@ -266,7 +251,7 @@ class SDSSendQueueController
                 continue;
             }
 
-            $sdsVersion = $this->findPublishedSds((int) $fg['id'], $itemIdentifier, $db, $languages);
+            $sdsVersion = $this->findPublishedSds($fg, $itemIdentifier, $db, $languages);
             if (!$sdsVersion) {
                 if ($this->aliasNotRequired) {
                     if (SDSAutoSendService::dismissQueueItemNoSds($db, (int) $item['id'], (string) ($item['reason'] ?? ''), current_user_id())) {
@@ -368,7 +353,7 @@ class SDSSendQueueController
      *
      * @param list<string> $languages the customer's languages
      */
-    private function findPublishedSds(int $fgId, string $itemIdentifier, Database $db, array $languages): ?array
+    private function findPublishedSds(array $fg, string $itemIdentifier, Database $db, array $languages): ?array
     {
         $this->aliasError = null;
         $this->aliasNotRequired = false;
@@ -398,12 +383,8 @@ class SDSSendQueueController
             return $this->aliasRows['en'] ?? null;
         }
 
-        return $db->fetch(
-            "SELECT * FROM sds_versions
-             WHERE finished_good_id = ? AND alias_id IS NULL AND status = 'published' AND is_deleted = 0 AND language = 'en'
-             ORDER BY version DESC LIMIT 1",
-            [$fgId]
-        );
+        // The finished good's own sheet, or a resale item's (owner, 2026-12-14).
+        return SDSAutoSendService::publishedBaseSheet($db, $fg, 'en');
     }
 
     /**
@@ -468,12 +449,7 @@ class SDSSendQueueController
             } elseif ($lang === $gateLang) {
                 $row = $sdsVersion;
             } else {
-                $row = $db->fetch(
-                    "SELECT * FROM sds_versions
-                     WHERE finished_good_id = ? AND alias_id IS NULL AND language = ? AND status = 'published' AND is_deleted = 0
-                     ORDER BY version DESC LIMIT 1",
-                    [(int) $fg['id'], $lang]
-                );
+                $row = SDSAutoSendService::publishedBaseSheet($db, $fg, (string) $lang);
             }
             $stored = $row !== null ? ltrim((string) ($row['pdf_path'] ?? ''), '/') : '';
             $pdfPath = $basePath . '/' . $stored;
@@ -522,9 +498,8 @@ class SDSSendQueueController
         // gone out: a failed log write must not report the send as failed
         // (the item would stay pending and be emailed again).
         try {
-            $db->insert('sds_send_log', [
+            $db->insert('sds_send_log', SDSAutoSendService::sendLogProduct($db, $fg) + [
                 'customer_id'      => (int) $customer['id'],
-                'finished_good_id' => (int) $fg['id'],
                 'item_identifier'  => $itemIdentifier,
                 'sds_version_id'   => (int) $sdsVersion['id'],
                 'language'         => implode(',', $sent),

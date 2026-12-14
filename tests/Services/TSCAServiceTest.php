@@ -323,8 +323,8 @@ $bpc = (string) file_get_contents($basePath . '/src/Controllers/BulkPublishContr
 check(str_contains($bpc, 'public static function computeEligibleFinishedGoods(Database $db, bool $withUpstreamRms = false, ?array $reviewedRms = null): array')
     && str_contains($bpc, "\$upstreamByFg[(int) \$fg['id']] = array_keys(\$upstreamRms + \$result['rerouted']);"), 'planner returns the raw materials each product\'s sheet carries, re-routed lines included');
 check(str_contains($bpc, "\$rerouted[\$line['rm']] = true;") && str_contains($bpc, "'rerouted' => []"), 'walker records raw-material lines it re-routes into a finished good');
-check(str_contains($bpc, 'public static function rawMaterialsOnClearedSheets(Database $db, ?array $reviewed = null): array')
-    && str_contains($bpc, '$plan     = self::computeEligibleFinishedGoods($db, true, $reviewed);')
+check(str_contains($bpc, 'public static function rawMaterialsOnClearedSheets(Database $db, ?array $reviewed = null, ?array $plan = null): array')
+    && str_contains($bpc, '$plan   ??= self::computeEligibleFinishedGoods($db, true, $reviewed);')
     && str_contains($bpc, "self::computeEligibleResaleItems(\$db, true, \$reviewed)['cleared']"), 'scope = products the planner leaves unblocked + resale items it leaves unblocked');
 check(str_contains($bpc, "'cleared' => array_values(array_filter(") && str_contains($bpc, '!isset($resaleBlocks[$id])'), 'resale: every candidate the resale rule does not block, fresh or not');
 check(!str_contains($bpc, 'rawMaterialsHeldForMissingData'), 'the missing-data hold is replaced by the scope');

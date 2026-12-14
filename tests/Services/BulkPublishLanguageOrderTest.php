@@ -354,7 +354,7 @@ check(str_contains($plBranch, 'PrivateLabelItem::fgLatestBaseVersions([$fgId])')
 check(str_contains($plBranch, '$plCurrent = $plFresh === count($languages);') && str_contains($plBranch, '>= $workerStartedAt'), 'private-label item skipped when a manual publish of the same version ran during this run');
 check(str_contains($bp, "\$incomplete[] = \$entry + \$gap + ['since' => \$lastPub];") && str_contains($bp, "\$since = \$entry['since'] ??"), 'eligibility and completion use the same version start');
 $as = $src('src/Services/SDSAutoSendService.php');
-$holdAt   = strpos($as, 'if ($this->languagesCatchingUp($customer, (int) $fg[\'id\'], $sdsVersion)) {');
+$holdAt   = strpos($as, 'if ($this->languagesCatchingUp($customer, $fg, $sdsVersion)) {');
 $shouldAt = strpos($as, 'if (!$this->shouldSend($customer, (int) $fg[\'id\'], $itemName, $row[\'date_shipped\'] ?? null, (int) $sdsVersion[\'id\'])) {');
 check($holdAt !== false && $shouldAt !== false && $holdAt < $shouldAt, 'auto-send checks the customer\'s languages before deciding to send');
 check(str_contains($as, "\$examined = array_values(array_filter(array_column(\$shipments, 'id'), static fn (\$id): bool => !isset(\$heldIds[(int) \$id])));")

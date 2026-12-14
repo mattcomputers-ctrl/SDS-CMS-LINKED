@@ -45,6 +45,11 @@ sudo bash /var/www/sds-system/update.sh
   (`cas_master.stot_se_not_specified`, `stot_re_not_specified`). Deploy with
   `update.sh`; until it runs the STOT tab hides the Not specified boxes and
   everything works as before. No bump is needed: a mark changes no printed text.
+- Migration 070 (2026-12-14) lets the SDS send log record resale items
+  (`sds_send_log.raw_material_id`, `finished_good_id` optional): auto-send,
+  the send queue and the Shipped SDS ZIP send resale items' SDSs. Deploy with
+  `update.sh`; until it runs, resale sends are logged with finished_good_id 0
+  and the customer's send history shows no product code for them.
 - Migration 069 (2026-12-14) adds the notification ticks on Admin → Users,
   `sds_send_queue.notified_reason` and `sds_publish_failures`. Deploy with
   `update.sh` (it also adds the hourly `cron/daily-notifications.php` line);

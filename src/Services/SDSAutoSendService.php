@@ -186,7 +186,6 @@ class SDSAutoSendService
         }
 
         // Pre-load FG map for performance
-        $fgCache = [];
 
         // Group shipment lines into orders: key = "customer_id::order_number::date"
         // Each order collects its items that need SDS sent
@@ -212,29 +211,19 @@ class SDSAutoSendService
                 ? $row['item_name']
                 : $row['item_code'];
 
-            // Resolve to finished good
-            $fgProductCode = $this->resolveToProductCode($itemName);
-            if ($fgProductCode === null) {
+            // What is sent: a finished good, or a resale item (owner,
+            // 2026-12-14; resolved as AliasResolver and bulk publish do).
+            $fg = $this->sendTarget($itemName);
+            if ($fg === null || (!empty($fg['resale_rm_id']) && $this->isNoSdsItem($itemName, (string) $fg['product_code']))) {
+                $fgProductCode = $fg !== null ? (string) $fg['product_code'] : $this->resolveToProductCode($itemName);
                 // Migration 064: a non-chemical (No SDS required) is skipped, not queued.
-                if ($this->isNoSdsItem($itemName, null)) {
-                    $results['skipped']++;
-                    continue;
-                }
-                $this->queueForReview($customer, $row, "Product not found in system — '{$itemName}' could not be resolved to a finished good");
-                $results['queued']++;
-                continue;
-            }
-
-            if (!isset($fgCache[$fgProductCode])) {
-                $fgCache[$fgProductCode] = FinishedGood::findByProductCode($fgProductCode);
-            }
-            $fg = $fgCache[$fgProductCode];
-            if ($fg === null) {
                 if ($this->isNoSdsItem($itemName, $fgProductCode)) {
                     $results['skipped']++;
                     continue;
                 }
-                $this->queueForReview($customer, $row, "Finished good '{$fgProductCode}' not found in database");
+                $this->queueForReview($customer, $row, $fgProductCode === null
+                    ? "Product not found in system — '{$itemName}' could not be resolved to a finished good"
+                    : "Finished good '{$fgProductCode}' not found in database");
                 $results['queued']++;
                 continue;
             }
@@ -243,7 +232,7 @@ class SDSAutoSendService
             // held (queued with the reason) when a send would be due.
             $hold = $this->bulkHoldReason($fg);
             if ($hold !== null) {
-                if ($this->heldSendDue($customer, (int) $fg['id'], $itemName, $row['date_shipped'] ?? null)) {
+                if ($this->heldSendDue($customer, $fg, $itemName, $row['date_shipped'] ?? null)) {
                     $this->queueForReview($customer, $row, $hold);
                     $results['queued']++;
                 } else {
@@ -254,7 +243,7 @@ class SDSAutoSendService
 
             // Look up the latest published SDS first — we need its ID
             // for the shouldSend version comparison.
-            $sdsVersion = $this->getLatestPublishedSds((int) $fg['id'], $itemName);
+            $sdsVersion = $this->getLatestPublishedSds($fg, $itemName);
 
             if ($sdsVersion === null) {
                 if ($this->aliasNotRequired) {
@@ -273,7 +262,7 @@ class SDSAutoSendService
             // get the old sheet in their language and never the completed one.
             // Such a line waits (sds_processed_at stays NULL) until the next
             // run completes those languages, at most LANGUAGE_CATCH_UP_HOURS.
-            if ($this->languagesCatchingUp($customer, (int) $fg['id'], $sdsVersion)) {
+            if ($this->languagesCatchingUp($customer, $fg, $sdsVersion)) {
                 $heldIds[(int) $row['id']] = true;
                 $results['held']++;
                 continue;
@@ -412,7 +401,7 @@ class SDSAutoSendService
      * Get the latest published SDS version for a specific item identifier.
      * If the item is an alias, returns the alias's own published SDS (published first when missing) and never the base sheet.
      */
-    private function getLatestPublishedSds(int $fgId, string $itemIdentifier): ?array
+    private function getLatestPublishedSds(array $fg, string $itemIdentifier): ?array
     {
         // Check if this identifier is an alias
         $alias = $this->db->fetch(
@@ -443,13 +432,8 @@ class SDSAutoSendService
             }
         }
 
-        // Not an alias: the FG's published SDS
-        return $this->db->fetch(
-            "SELECT * FROM sds_versions
-             WHERE finished_good_id = ? AND alias_id IS NULL AND status = 'published' AND is_deleted = 0 AND language = 'en'
-             ORDER BY version DESC LIMIT 1",
-            [$fgId]
-        );
+        // Not an alias: the FG's (or the resale item's) published SDS
+        return self::publishedBaseSheet($this->db, $fg, 'en');
     }
 
     /**
@@ -460,7 +444,7 @@ class SDSAutoSendService
      * LANGUAGE_CATCH_UP_HOURS. Uses the alias rows of the last
      * getLatestPublishedSds() call for an alias, else the FG's base rows.
      */
-    private function languagesCatchingUp(array $customer, int $fgId, array $sdsVersion): bool
+    private function languagesCatchingUp(array $customer, array $fg, array $sdsVersion): bool
     {
         $byLang = [];
         if ($this->lastAliasRows !== null) {
@@ -468,11 +452,12 @@ class SDSAutoSendService
                 $byLang[(string) $lang] = (int) ($r['version'] ?? 0);
             }
         } else {
+            [$where, $id] = self::baseSheetWhere($fg);
             foreach ($this->db->fetchAll(
                 "SELECT language, MAX(version) AS v FROM sds_versions
-                 WHERE finished_good_id = ? AND alias_id IS NULL AND status = 'published' AND is_deleted = 0
+                 WHERE {$where} AND alias_id IS NULL AND status = 'published' AND is_deleted = 0
                  GROUP BY language",
-                [$fgId]
+                [$id]
             ) as $r) {
                 $byLang[(string) $r['language']] = (int) $r['v'];
             }
@@ -572,12 +557,7 @@ class SDSAutoSendService
                 if ($aliasRows !== null) {
                     $langVersion = $aliasRows[strtolower((string) $lang)] ?? null;
                 } else {
-                    $langVersion = $this->db->fetch(
-                        "SELECT * FROM sds_versions
-                         WHERE finished_good_id = ? AND alias_id IS NULL AND language = ? AND status = 'published' AND is_deleted = 0
-                         ORDER BY version DESC LIMIT 1",
-                        [(int) $fg['id'], $lang]
-                    );
+                    $langVersion = self::publishedBaseSheet($this->db, $fg, (string) $lang);
                 }
 
                 if (!$langVersion) {
@@ -651,9 +631,8 @@ class SDSAutoSendService
                 continue;
             }
             try {
-                $this->db->insert('sds_send_log', [
+                $this->db->insert('sds_send_log', self::sendLogProduct($this->db, $orderItem['fg']) + [
                     'customer_id'      => (int) $customer['id'],
-                    'finished_good_id' => (int) $orderItem['fg']['id'],
                     'item_identifier'  => $orderItem['item_identifier'],
                     'sds_version_id'   => (int) $orderItem['sds_version']['id'],
                     'language'         => implode(',', $languages),
@@ -814,7 +793,6 @@ class SDSAutoSendService
             return;
         }
 
-        $fgCache = [];
         $orders = [];
         $planned = []; // customer::pack-stripped item => order key (OSHA modes)
 
@@ -822,15 +800,7 @@ class SDSAutoSendService
             $itemIdentifier = (!empty($item['item_name']) && $item['item_name'] !== $item['item_code'])
                 ? $item['item_name'] : $item['item_code'];
 
-            $fgProductCode = $this->resolveToProductCode($itemIdentifier);
-            if ($fgProductCode === null) {
-                continue;
-            }
-
-            if (!isset($fgCache[$fgProductCode])) {
-                $fgCache[$fgProductCode] = FinishedGood::findByProductCode($fgProductCode);
-            }
-            $fg = $fgCache[$fgProductCode];
+            $fg = $this->sendTarget($itemIdentifier);
             if ($fg === null) {
                 continue;
             }
@@ -842,7 +812,7 @@ class SDSAutoSendService
                 continue;
             }
 
-            $sdsVersion = $this->getLatestPublishedSds((int) $fg['id'], $itemIdentifier);
+            $sdsVersion = $this->getLatestPublishedSds($fg, $itemIdentifier);
             if ($sdsVersion === null) {
                 // Still no sheet: the row shows today's reason (a held or
                 // deferred row bulk publish can now publish, an item that
@@ -991,7 +961,6 @@ class SDSAutoSendService
         );
 
         $results = ['emails_sent' => 0, 'queued' => 0, 'skipped' => 0, 'errors' => []];
-        $fgCache = [];
         $orders = [];
         $this->resetNoSdsCache();
         // Owner, 2026-12-14: while a bulk publish runs, nothing is sent; the
@@ -1003,28 +972,19 @@ class SDSAutoSendService
                 ? $row['item_name']
                 : $row['item_code'];
 
-            $fgProductCode = $this->resolveToProductCode($itemName);
-            if ($fgProductCode === null) {
+            // What is sent: a finished good, or a resale item (owner,
+            // 2026-12-14; resolved as AliasResolver and bulk publish do).
+            $fg = $this->sendTarget($itemName);
+            if ($fg === null || (!empty($fg['resale_rm_id']) && $this->isNoSdsItem($itemName, (string) $fg['product_code']))) {
+                $fgProductCode = $fg !== null ? (string) $fg['product_code'] : $this->resolveToProductCode($itemName);
                 // Migration 064: a non-chemical (No SDS required) is skipped, not queued.
-                if ($this->isNoSdsItem($itemName, null)) {
-                    $results['skipped']++;
-                    continue;
-                }
-                $this->queueForReview($customer, $row, "Product not found in system — '{$itemName}' could not be resolved to a finished good");
-                $results['queued']++;
-                continue;
-            }
-
-            if (!isset($fgCache[$fgProductCode])) {
-                $fgCache[$fgProductCode] = FinishedGood::findByProductCode($fgProductCode);
-            }
-            $fg = $fgCache[$fgProductCode];
-            if ($fg === null) {
                 if ($this->isNoSdsItem($itemName, $fgProductCode)) {
                     $results['skipped']++;
                     continue;
                 }
-                $this->queueForReview($customer, $row, "Finished good '{$fgProductCode}' not found in database");
+                $this->queueForReview($customer, $row, $fgProductCode === null
+                    ? "Product not found in system — '{$itemName}' could not be resolved to a finished good"
+                    : "Finished good '{$fgProductCode}' not found in database");
                 $results['queued']++;
                 continue;
             }
@@ -1035,7 +995,7 @@ class SDSAutoSendService
                 $hold = self::WAITING_FOR_BULK_REASON;
             }
             if ($hold !== null) {
-                if ($this->heldSendDue($customer, (int) $fg['id'], $itemName, $row['date_shipped'] ?? null)) {
+                if ($this->heldSendDue($customer, $fg, $itemName, $row['date_shipped'] ?? null)) {
                     $this->queueForReview($customer, $row, $hold);
                     $results['queued']++;
                 } else {
@@ -1044,7 +1004,7 @@ class SDSAutoSendService
                 continue;
             }
 
-            $sdsVersion = $this->getLatestPublishedSds((int) $fg['id'], $itemName);
+            $sdsVersion = $this->getLatestPublishedSds($fg, $itemName);
             if ($sdsVersion === null) {
                 if ($this->aliasNotRequired) {
                     $results['skipped']++;
@@ -1167,7 +1127,9 @@ class SDSAutoSendService
         $why  = 'Held: bulk publish cannot publish ' . $code;
         $blockedCache ??= [];
         if ($db->fetch('SELECT id FROM formulas WHERE finished_good_id = ? AND is_current = 1 LIMIT 1', [(int) $fg['id']]) === null) {
-            $rm = $db->fetch(
+            // The resale raw material resolveSendTarget() chose (the one whose
+            // sheet is sent), else the lowest id for the base (AliasResolver).
+            $rm = !empty($fg['resale_rm_id']) ? ['id' => (int) $fg['resale_rm_id']] : $db->fetch(
                 "SELECT id FROM raw_materials WHERE SUBSTRING_INDEX(internal_code, '-', 1) = ? ORDER BY id ASC LIMIT 1",
                 [$code]
             );
@@ -1204,14 +1166,14 @@ class SDSAutoSendService
      * newest published default-language sheet, read without publishing
      * anything. Nothing published = due (it would be queued without the hold).
      */
-    private function heldSendDue(array $customer, int $fgId, string $itemIdentifier, ?string $shipmentDate): bool
+    private function heldSendDue(array $customer, array $fg, string $itemIdentifier, ?string $shipmentDate): bool
     {
-        $current = $this->currentPublishedId($fgId, $itemIdentifier);
-        return $current === null || $this->shouldSend($customer, $fgId, $itemIdentifier, $shipmentDate, $current);
+        $current = $this->currentPublishedId($fg, $itemIdentifier);
+        return $current === null || $this->shouldSend($customer, (int) $fg['id'], $itemIdentifier, $shipmentDate, $current);
     }
 
     /** Id of the sheet getLatestPublishedSds() would send, or null; never publishes. */
-    private function currentPublishedId(int $fgId, string $itemIdentifier): ?int
+    private function currentPublishedId(array $fg, string $itemIdentifier): ?int
     {
         $alias = $this->db->fetch(
             "SELECT id, customer_code, internal_code_base FROM aliases WHERE customer_code = ? LIMIT 1",
@@ -1222,12 +1184,7 @@ class SDSAutoSendService
             $rows = AliasPublisher::latestPerLanguage(AliasPublisher::publishedRows($alias, $this->db), [$default]);
             return isset($rows[$default]['id']) ? (int) $rows[$default]['id'] : null;
         }
-        $row = $this->db->fetch(
-            "SELECT id FROM sds_versions
-             WHERE finished_good_id = ? AND alias_id IS NULL AND status = 'published' AND is_deleted = 0 AND language = 'en'
-             ORDER BY version DESC LIMIT 1",
-            [$fgId]
-        );
+        $row = self::publishedBaseSheet($this->db, $fg, 'en');
         return $row !== null ? (int) $row['id'] : null;
     }
 
@@ -1377,6 +1334,151 @@ class SDSAutoSendService
         return self::resolveProductCode($this->db, $code);
     }
 
+    /** sendTarget() results for this instance, by item code. */
+    private array $targetCache = [];
+
+    /** resolveSendTarget() for this instance, cached per item code. */
+    private function sendTarget(string $item): ?array
+    {
+        if (!array_key_exists($item, $this->targetCache)) {
+            $this->targetCache[$item] = self::resolveSendTarget($this->db, $item);
+        }
+        return $this->targetCache[$item];
+    }
+
+    /**
+     * What a shipped item code sends (owner, 2026-12-14), resolved as
+     * AliasResolver and bulk publish resolve it:
+     *   - a finished good with a current formula: that finished good;
+     *   - otherwise a raw material with that base code (the lowest id, as
+     *     AliasResolver): a resale item. Returned as a finished-good-shaped
+     *     row ['id' => 0, 'product_code' => base, 'is_active' => 1,
+     *     'resale_rm_id' => raw material id]; its own sheet is the raw
+     *     material's resale SDS (sds_versions.raw_material_id), an alias of
+     *     it sends the alias sheet (AliasPublisher's resale path);
+     *   - otherwise a finished good without a current formula (held: bulk
+     *     publish cannot publish it); otherwise null.
+     * The code is an alias's internal_code_base, else the pack-stripped item
+     * code (resolveProductCode()).
+     */
+    public static function resolveSendTarget(Database $db, string $item): ?array
+    {
+        $item     = trim($item);
+        $stripped = AliasResolver::stripPack($item);
+        $code     = self::resolveProductCode($db, $item);
+        $isAlias  = $code !== null && $db->fetch(
+            "SELECT id FROM aliases WHERE customer_code = ? OR customer_code = ? LIMIT 1",
+            [$item, $stripped]
+        ) !== null;
+        return self::sendTargetForCode($db, $code ?? $stripped, $isAlias ? null : $item);
+    }
+
+    /**
+     * resolveSendTarget() for a product code already resolved: the Shipped
+     * SDS ZIP. $shippedCode: null for an alias (its sheet comes from the
+     * alias representative, the lowest raw material id, as AliasResolver
+     * and bulk publish use); the item code shipped otherwise, when the raw
+     * material that owns a published resale sheet comes first (a base can
+     * have several raw-material rows, and the sheet may have been published
+     * under the one actually sold), then the one with that code.
+     */
+    public static function sendTargetForCode(Database $db, string $base, ?string $shippedCode = null): ?array
+    {
+        $base = trim($base);
+        if ($base === '') {
+            return null;
+        }
+        $fg = FinishedGood::findByProductCode($base);
+        if ($fg !== null && $db->fetch("SELECT id FROM formulas WHERE finished_good_id = ? AND is_current = 1 LIMIT 1", [(int) $fg['id']]) !== null) {
+            return $fg;
+        }
+        $rm = $shippedCode === null
+            ? $db->fetch(
+                "SELECT id, internal_code, supplier_product_name FROM raw_materials WHERE SUBSTRING_INDEX(internal_code, '-', 1) = ? ORDER BY id ASC LIMIT 1",
+                [$base]
+            )
+            : $db->fetch(
+                "SELECT rm.id, rm.internal_code, rm.supplier_product_name FROM raw_materials rm
+                 WHERE SUBSTRING_INDEX(rm.internal_code, '-', 1) = ?
+                 ORDER BY EXISTS (SELECT 1 FROM sds_versions sv
+                                   WHERE sv.raw_material_id = rm.id AND sv.finished_good_id IS NULL AND sv.alias_id IS NULL
+                                     AND sv.status = 'published' AND sv.is_deleted = 0) DESC,
+                          (rm.internal_code = ?) DESC, rm.id ASC
+                 LIMIT 1",
+                [$base, $shippedCode]
+            );
+        if ($rm !== null) {
+            return [
+                'id'           => 0,
+                'product_code' => $base,
+                'description'  => (string) ($rm['supplier_product_name'] ?? ''),
+                'is_active'    => 1,
+                'resale_rm_id' => (int) $rm['id'],
+            ];
+        }
+        return $fg;
+    }
+
+    /**
+     * The sds_versions condition for a target's own (non-alias) sheets:
+     * the finished good's, or the resale raw material's.
+     *
+     * @return array{0:string, 1:int} [SQL condition with one placeholder, value]
+     */
+    public static function baseSheetWhere(array $fg): array
+    {
+        return !empty($fg['resale_rm_id'])
+            ? ['raw_material_id = ? AND finished_good_id IS NULL', (int) $fg['resale_rm_id']]
+            : ['finished_good_id = ?', (int) $fg['id']];
+    }
+
+    /** Newest published own sheet of a target in $lang (finished good or resale raw material), or null. */
+    public static function publishedBaseSheet(Database $db, array $fg, string $lang): ?array
+    {
+        [$where, $id] = self::baseSheetWhere($fg);
+        return $db->fetch(
+            "SELECT * FROM sds_versions
+             WHERE {$where} AND alias_id IS NULL AND language = ? AND status = 'published' AND is_deleted = 0
+             ORDER BY version DESC LIMIT 1",
+            [$id, strtolower($lang)]
+        );
+    }
+
+    /**
+     * sds_send_log product columns for a target: finished_good_id, or for a
+     * resale item raw_material_id (migration 070; before it, a resale send
+     * is logged with finished_good_id 0 so the log write never fails).
+     *
+     * @return array<string,int|null>
+     */
+    public static function sendLogProduct(Database $db, array $fg): array
+    {
+        if (empty($fg['resale_rm_id'])) {
+            return ['finished_good_id' => (int) $fg['id']];
+        }
+        return self::sendLogHasRawMaterial($db)
+            ? ['finished_good_id' => null, 'raw_material_id' => (int) $fg['resale_rm_id']]
+            : ['finished_good_id' => 0];
+    }
+
+    private static ?bool $logHasRm = null;
+
+    /** True once migration 070 has added sds_send_log.raw_material_id (cached per process). */
+    public static function sendLogHasRawMaterial(Database $db): bool
+    {
+        if (self::$logHasRm === null) {
+            try {
+                self::$logHasRm = $db->fetch(
+                    "SELECT 1 AS x FROM INFORMATION_SCHEMA.COLUMNS
+                     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'sds_send_log' AND COLUMN_NAME = 'raw_material_id'"
+                ) !== null;
+            } catch (\Throwable $e) {
+                self::$logHasRm = false;
+            }
+        }
+        return self::$logHasRm;
+    }
+
     /** This service's resolution order (static so dismissNotRequiredPending() and NotSentExplainer use the same one). */
     public static function resolveProductCode(Database $db, string $code): ?string
     {
@@ -1433,7 +1535,6 @@ class SDSAutoSendService
         );
 
         $allowed = array_flip($orderKeys);
-        $fgCache = [];
         $orders  = [];
         $skipReasons = [];
         $this->resetNoSdsCache();
@@ -1448,28 +1549,18 @@ class SDSAutoSendService
                 ? $row['item_name']
                 : $row['item_code'];
 
-            $fgProductCode = $this->resolveToProductCode($itemName);
-            if ($fgProductCode === null) {
+            $fg = $this->sendTarget($itemName);
+            if ($fg === null || (!empty($fg['resale_rm_id']) && $this->isNoSdsItem($itemName, (string) $fg['product_code']))) {
+                $fgProductCode = $fg !== null ? (string) $fg['product_code'] : $this->resolveToProductCode($itemName);
                 // Migration 064: a non-chemical (No SDS required) is skipped.
-                if ($this->isNoSdsItem($itemName, null)) {
+                if ($this->isNoSdsItem($itemName, $fgProductCode)) {
                     $skipReasons[] = "{$itemName}: no SDS required (not a chemical)";
-                    $results['skipped']++;
-                    continue;
+                } elseif ($fgProductCode === null) {
+                    $stripped = str_contains($itemName, '-') ? substr($itemName, 0, strpos($itemName, '-')) : $itemName;
+                    $skipReasons[] = "{$itemName} (looked up '{$stripped}' from item_name='{$row['item_name']}', item_code='{$row['item_code']}'): no matching product";
+                } else {
+                    $skipReasons[] = "{$itemName} ({$fgProductCode}): product not in database";
                 }
-                $stripped = str_contains($itemName, '-') ? substr($itemName, 0, strpos($itemName, '-')) : $itemName;
-                $skipReasons[] = "{$itemName} (looked up '{$stripped}' from item_name='{$row['item_name']}', item_code='{$row['item_code']}'): no matching product";
-                $results['skipped']++;
-                continue;
-            }
-
-            if (!isset($fgCache[$fgProductCode])) {
-                $fgCache[$fgProductCode] = FinishedGood::findByProductCode($fgProductCode);
-            }
-            $fg = $fgCache[$fgProductCode];
-            if ($fg === null) {
-                $skipReasons[] = $this->isNoSdsItem($itemName, $fgProductCode)
-                    ? "{$itemName} ({$fgProductCode}): no SDS required (not a chemical)"
-                    : "{$itemName} ({$fgProductCode}): product not in database";
                 $results['skipped']++;
                 continue;
             }
@@ -1485,11 +1576,11 @@ class SDSAutoSendService
                 continue;
             }
 
-            $sdsVersion = $this->getLatestPublishedSds((int) $fg['id'], $itemName);
+            $sdsVersion = $this->getLatestPublishedSds($fg, $itemName);
 
             if ($sdsVersion === null) {
                 if ($this->aliasNotRequired) {
-                    $skipReasons[] = "{$itemName} ({$fgProductCode}): no SDS required (not a chemical)";
+                    $skipReasons[] = "{$itemName} ({$fg['product_code']}): no SDS required (not a chemical)";
                     $results['skipped']++;
                     continue;
                 }

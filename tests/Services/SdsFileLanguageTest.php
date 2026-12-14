@@ -176,7 +176,7 @@ check(str_contains($holdFn, "BulkPublishController::computeEligibleResaleItems(\
     'a code with no current formula that is a raw material is judged by the resale check, as AliasResolver resolves it');
 foreach (['private function processUnsentShipments(', 'public function catchUpCustomer('] as $sig) {
     $body = $fnBody($auto, $sig);
-    check(str_contains($body, "if (\$this->heldSendDue(\$customer, (int) \$fg['id'], \$itemName, \$row['date_shipped'] ?? null)) {")
+    check(str_contains($body, "if (\$this->heldSendDue(\$customer, \$fg, \$itemName, \$row['date_shipped'] ?? null)) {")
         && !str_contains($body, "\$row['date_shipped'] ?? null, null)"),
         'auto-send ' . explode('(', substr($sig, strpos($sig, 'function ') + 9))[0] . '(): a held line is queued when a send is due against the newest published sheet (an OSHA update is not dropped)');
 }

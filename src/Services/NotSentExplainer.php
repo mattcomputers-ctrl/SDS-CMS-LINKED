@@ -6,7 +6,6 @@ namespace SDS\Services;
 
 use SDS\Controllers\BulkPublishController;
 use SDS\Core\Database;
-use SDS\Models\FinishedGood;
 
 /**
  * Why a shipped item's SDS could not be sent, in specific terms (owner,
@@ -89,21 +88,18 @@ final class NotSentExplainer
 
         // Resolved again, not read from the stored text: an alias or product
         // added since the row was queued changes the answer.
+        // What auto-send sends for the item: a finished good or a resale
+        // item (SDSAutoSendService::resolveSendTarget).
         try {
-            $code = SDSAutoSendService::resolveProductCode($this->db, $item);
-            $fg   = $code !== null ? FinishedGood::findByProductCode($code) : null;
+            $fg   = SDSAutoSendService::resolveSendTarget($this->db, $item);
+            $code = $fg === null ? SDSAutoSendService::resolveProductCode($this->db, $item) : (string) $fg['product_code'];
         } catch (\Throwable $e) {
             $code = null;
             $fg   = null;
         }
         if ($fg === null) {
-            $base = $code ?? strip_pack_extension($item);
-            $rm   = $this->resaleRawMaterial($base);
-            if ($rm !== null) {
-                return $this->resaleNotSentReasons($base, (int) $rm['id']);
-            }
             return $code === null
-                ? ["The shipped item {$item} does not match any finished good or alias in the SDS system. Add it as an alias (Aliases) or check the item in CMS."]
+                ? ["The shipped item {$item} does not match any finished good, resale raw material or alias in the SDS system. Add it as an alias (Aliases) or check the item in CMS."]
                 : ["Product {$code} is not in the SDS system yet (it may not have been imported from CMS)."];
         }
 
@@ -175,21 +171,19 @@ final class NotSentExplainer
         );
     }
 
-    /**
-     * A resale item: automatic sending matches a shipped code to a finished
-     * good, so a resale item's SDS (published under the raw material) is not
-     * sent automatically. Its resale block, if any, is added.
-     *
-     * @return list<string>
-     */
-    private function resaleNotSentReasons(string $code, int $rmId): array
+    private function hasOwnResaleSheet(int $rmId): bool
     {
-        $out = ["{$code} is a resale item: its SDS is published under the raw material, and automatic sending only sends finished-good SDSs, so this shipment's SDS is not sent automatically. Send it to the customer by hand."];
-        $blocked = $this->resaleBlocked()[$rmId] ?? null;
-        if ($blocked !== null) {
-            $out[] = $blocked;
-        }
-        return $out;
+        return $this->db->fetch(
+            "SELECT id FROM sds_versions WHERE raw_material_id = ? AND finished_good_id IS NULL AND alias_id IS NULL
+               AND status = 'published' AND is_deleted = 0 LIMIT 1",
+            [$rmId]
+        ) !== null;
+    }
+
+    /** An alias points at this base code (bulk publish then keeps its resale sheet current). */
+    private function isAliasBase(string $base): bool
+    {
+        return $this->db->fetch("SELECT id FROM aliases WHERE internal_code_base = ? LIMIT 1", [$base]) !== null;
     }
 
     private function isAlias(string $item): bool
@@ -212,25 +206,28 @@ final class NotSentExplainer
         $code = (string) ($fg['product_code'] ?? '');
         $this->fgById[$fgId] = $fg;
 
-        $hasFormula = $this->currentFormulaId($fgId) !== null;
+        $hasFormula = $fgId > 0 && $this->currentFormulaId($fgId) !== null;
         if (!$hasFormula) {
-            $rm = $this->db->fetch(
-                "SELECT id, internal_code FROM raw_materials WHERE SUBSTRING_INDEX(internal_code, '-', 1) = ? ORDER BY id ASC LIMIT 1",
-                [$code]
-            );
-            if ($rm === null) {
-                return ["{$code} has no current formula, so bulk publish cannot publish its SDS. Add its formula (or import it from CMS)."];
+            // A resale item (owner, 2026-12-14): sent as the raw material's
+            // resale SDS, or an alias sheet of it.
+            $rmId = (int) ($fg['resale_rm_id'] ?? 0);
+            if ($rmId === 0) {
+                $rm = $this->resaleRawMaterial($code);
+                if ($rm === null) {
+                    return ["{$code} has no current formula, so bulk publish cannot publish its SDS. Add its formula (or import it from CMS)."];
+                }
+                $rmId = (int) $rm['id'];
             }
-            if (!$this->isAlias($itemIdentifier)) {
-                // Shipped under its own code: the sender looks for a
-                // finished-good sheet of {$code}, which a resale item has not.
-                return $this->resaleNotSentReasons($code, (int) $rm['id']);
-            }
-            $blocked = $this->resaleBlocked()[(int) $rm['id']] ?? null;
+            $blocked = $this->resaleBlocked()[$rmId] ?? null;
             if ($blocked !== null) {
                 return [$blocked];
             }
-            return $this->unpublishedReasons($fg, $itemIdentifier, $aliasError, [(int) $rm['id']], $code, (int) $rm['id']);
+            if (!$this->isAlias($itemIdentifier) && !$this->hasOwnResaleSheet($rmId) && !$this->isAliasBase($code)) {
+                // Bulk publish keeps resale sheets current only for items
+                // an alias points at or that already have one.
+                return ["{$code} is a resale item with no resale SDS yet, and bulk publish only publishes resale items that an alias points at or that already have one. Publish its first resale SDS from the SDS Creation Readiness Check; bulk publish keeps it current after that."];
+            }
+            return $this->unpublishedReasons($fg, $itemIdentifier, $aliasError, [$rmId], $code, $rmId);
         }
 
         if (empty($fg['is_active'])) {

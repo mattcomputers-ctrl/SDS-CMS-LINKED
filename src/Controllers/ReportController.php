@@ -971,6 +971,14 @@ class ReportController
                 $ignoredNoSds[$itemName] = true;
                 continue;
             }
+            if ($resolved === null) {
+                // A resale item shipped under its own code (owner, 2026-12-14):
+                // its SDS is the raw material's resale sheet.
+                $target = \SDS\Services\SDSAutoSendService::resolveSendTarget($db, $itemName);
+                if ($target !== null && !empty($target['resale_rm_id'])) {
+                    $resolved = (string) $target['product_code'];
+                }
+            }
             if ($resolved !== null) {
                 $productCodes[$resolved] = true;
                 $reportItemsByProduct[$resolved][$itemName] = true;
@@ -1069,23 +1077,25 @@ class ReportController
                 continue;
             }
 
-            $fg = FinishedGood::findByProductCode($productCode);
+            // The finished good's own sheets, or a resale item's (owner, 2026-12-14).
+            $fg = \SDS\Services\SDSAutoSendService::sendTargetForCode($db, (string) $productCode, (string) $plainItems[0]);
             if ($fg === null) {
                 $missingItems[$productCode] = true;
                 continue;
             }
+            [$ownWhere, $ownId] = \SDS\Services\SDSAutoSendService::baseSheetWhere($fg);
 
             $versions = $db->fetchAll(
                 "SELECT sv.id, sv.version, sv.language, sv.pdf_path
                  FROM sds_versions sv
-                 WHERE sv.finished_good_id = ?
+                 WHERE sv.{$ownWhere}
                    AND sv.alias_id IS NULL
                    AND sv.status = 'published'
                    AND sv.is_deleted = 0
                    AND sv.pdf_path IS NOT NULL
                    AND sv.pdf_path != ''
                  ORDER BY sv.version DESC, sv.language ASC",
-                [(int) $fg['id']]
+                [$ownId]
             );
             if (empty($versions)) {
                 $missingItems[$productCode] = true;

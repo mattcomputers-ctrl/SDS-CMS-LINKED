@@ -358,13 +358,14 @@ $as = $src('src/Services/SDSAutoSendService.php');
 foreach (['private function processUnsentShipments(array &$results)', 'public function catchUpCustomer(int $customerId)'] as $sig) {
     $body = fn_body($as, $sig);
     $name = preg_replace('/^\w+ function (\w+).*$/', '$1', $sig);
-    check(before($body, 'if ($this->isNoSdsItem($itemName, null)) {', 'could not be resolved to a finished good"'), "{$name}(): unresolved non-chemical skipped before queueing");
+    check(before($body, 'if ($this->isNoSdsItem($itemName, $fgProductCode)) {', 'could not be resolved to a finished good"'), "{$name}(): unresolved non-chemical skipped before queueing");
     check(before($body, 'if ($this->isNoSdsItem($itemName, $fgProductCode)) {', "\"Finished good '{\$fgProductCode}' not found in database\""), "{$name}(): base with no finished good checked before queueing");
+    check(str_contains($body, "if (\$fg === null || (!empty(\$fg['resale_rm_id']) && \$this->isNoSdsItem(\$itemName, (string) \$fg['product_code']))) {"), "{$name}(): a resale item marked No SDS required is skipped like any non-chemical");
     check(before($body, 'if ($this->aliasNotRequired) {', '$this->sdsUnavailableReason()'), "{$name}(): alias refused as No SDS required is skipped, not queued");
 }
 $sfo = fn_body($as, 'public function sendForOrderKeys(int $customerId, array $orderKeys)');
-check(str_contains($sfo, 'if ($this->isNoSdsItem($itemName, null)) {') && str_contains($sfo, '$this->isNoSdsItem($itemName, $fgProductCode)') && str_contains($sfo, 'if ($this->aliasNotRequired) {'), 'sendForOrderKeys(): skips non-chemicals with a reason');
-$gl = fn_body($as, 'private function getLatestPublishedSds(int $fgId, string $itemIdentifier)');
+check(str_contains($sfo, "if (\$this->isNoSdsItem(\$itemName, \$fgProductCode)) {\n                    \$skipReasons[] = \"{\$itemName}: no SDS required (not a chemical)\";") && str_contains($sfo, 'if ($this->aliasNotRequired) {'), 'sendForOrderKeys(): skips non-chemicals with a reason');
+$gl = fn_body($as, 'private function getLatestPublishedSds(array $fg, string $itemIdentifier)');
 check(before($gl, 'catch (SdsNotRequiredException $e)', 'catch (\Throwable $e)') && str_contains($gl, '$this->aliasNotRequired  = true;'), 'getLatestPublishedSds(): catches SdsNotRequiredException first');
 $noItem = fn_body($as, 'private function isNoSdsItem(string $itemCode, ?string $resolvedBase)');
 check(str_contains($noItem, '\SDS\Models\RawMaterial::sdsNotRequiredBases($this->db)') && str_contains($noItem, '\SDS\Models\RawMaterial::baseKey($base)'), 'isNoSdsItem(): base set + baseKey()');

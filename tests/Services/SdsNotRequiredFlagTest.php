@@ -383,7 +383,7 @@ $sq = $src('src/Controllers/SDSSendQueueController.php');
 check(before(fn_body($sq, 'public function index()'), 'SDSAutoSendService::dismissNotRequiredPending($db);', '$items = $db->fetchAll('), 'index() dismisses flagged items before listing');
 $send = fn_body($sq, 'public function send(string $id)');
 check(substr_count($send, '$this->dismissNoSds($item, $itemIdentifier, $db);') === 2 && str_contains($send, 'if (!$sdsVersion && $this->aliasNotRequired) {'), 'send() dismisses instead of failing (no finished good, or alias refused)');
-$sfc = fn_body($sq, 'public function sendForCustomer()');
+$sfc = fn_body($sq, 'private function sendRows(');   // Send all and Send all ready (2026-12-14)
 check(substr_count($sfc, 'SDSAutoSendService::dismissQueueItemNoSds($db, (int) $item[\'id\']') === 2 && str_contains($sfc, '$notRequired++;'), 'sendForCustomer() dismisses and counts them separately');
 check(before(fn_body($sq, 'private function findPublishedSds('), 'catch (SdsNotRequiredException $e)', 'catch (\Throwable $e)'), 'findPublishedSds() catches SdsNotRequiredException first');
 

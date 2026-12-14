@@ -573,6 +573,14 @@ systemctl restart apache2
 print_success "Apache configured and restarted."
 
 # ============================================================
+# Size MariaDB's buffer pool to the server's RAM (2026-12-14)
+# ============================================================
+if [ -f "$INSTALL_DIR/scripts/tune-mariadb.sh" ]; then
+    print_step "Sizing the MariaDB buffer pool to this server's RAM..."
+    MYSQL_CMD=mysql MYSQL_AUTH="-u root -p$MYSQL_ROOT_PASS" DB_HOST="${DB_HOST:-localhost}" bash "$INSTALL_DIR/scripts/tune-mariadb.sh" || true
+fi
+
+# ============================================================
 # Step 9: Set up cron jobs
 # ============================================================
 print_header "Step 9: Setting Up Cron Jobs"

@@ -89,7 +89,7 @@ $slp = $fnBody($auto, 'public static function sendLogProduct(');
 check(str_contains($slp, "['finished_good_id' => null, 'raw_material_id' => (int) \$fg['resale_rm_id']]") && str_contains($slp, ": ['finished_good_id' => 0];"), '... with its raw material (070), or finished_good_id 0 before 070');
 
 $queue = $src('src/Controllers/SDSSendQueueController.php');
-foreach (['public function send(string $id)', 'public function sendForCustomer()'] as $sig) {
+foreach (['public function send(string $id)', 'private function sendRows('] as $sig) {
     $body = $fnBody($queue, $sig);
     check(str_contains($body, 'SDSAutoSendService::resolveSendTarget($db, $itemIdentifier)') && !str_contains($body, 'FinishedGood::findByProductCode('), 'queue ' . explode('(', substr($sig, 16))[0] . '(): resolves resale items as auto-send does');
 }
@@ -106,7 +106,7 @@ check(str_contains($src('src/Controllers/CustomerController.php'), "COALESCE(fg.
 echo "\nd. Explanations\n";
 $x = $src('src/Services/NotSentExplainer.php');
 check(str_contains($x, 'SDSAutoSendService::resolveSendTarget($this->db, $item)') && !str_contains($x, 'resaleNotSentReasons'), 'the SDS Not Sent email resolves items as the sender does; no "resale items are not sent" text');
-check(str_contains($x, 'is a resale item with no resale SDS yet, and bulk publish only publishes resale items that an alias points at or that already have one'), 'a resale item bulk publish never publishes: publish its first resale SDS');
+check(str_contains($x, 'is a resale item with no resale SDS yet, and bulk publish only creates one for items in the CMS Resale GL group') && str_contains($x, '&& $glRm === null) {'), 'a resale item bulk publish never publishes (not a Resale GL item, no alias, no sheet): publish its first resale SDS');
 
 echo "\ne. Migration 070\n";
 $mig = $src('migrations/070_send_log_resale.sql');

@@ -661,6 +661,68 @@ class RawMaterial
         return $has;
     }
 
+    /** True once migration 071 has added raw_materials.is_resale (cached per process). */
+    public static function hasIsResaleColumn(?Database $db = null): bool
+    {
+        static $has = null;
+        if ($has === null) {
+            try {
+                $has = ($db ?? Database::getInstance())->fetch(
+                    "SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
+                     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'raw_materials' AND COLUMN_NAME = 'is_resale'"
+                ) !== null;
+            } catch (\Throwable $e) {
+                $has = false;
+            }
+        }
+        return $has;
+    }
+
+    /**
+     * Pure: the raw materials that are CMS Resale GL items (owner,
+     * 2026-12-14): for each pack-stripped base of a Resale GL item code, the
+     * raw material row the import keeps for that product (lowest id for the
+     * base, the row AliasResolver resolves to). Bases that are the code of a
+     * finished good with a current formula are left out (the formula
+     * product wins, as in AliasResolver and bulk publish).
+     *
+     * @param list<array{ItemCode:?string,GLGroupName:?string}> $cmsRows glGroupRawMaterialSql() rows
+     * @param list<array{id:int|string,internal_code:string}>   $rmRows  raw_materials id + internal_code
+     * @param array<string,true>                                 $fgCodes codes of finished goods with a current formula
+     * @return list<int>
+     */
+    public static function resaleRawMaterialIds(array $cmsRows, array $rmRows, array $fgCodes): array
+    {
+        $bases = [];
+        foreach ($cmsRows as $r) {
+            if ((string) ($r['GLGroupName'] ?? '') !== 'Resale') {
+                continue;
+            }
+            $code = trim((string) ($r['ItemCode'] ?? ''));
+            if ($code === '') {
+                continue;
+            }
+            $base = strip_pack_extension($code);
+            if (!isset($fgCodes[$code]) && !isset($fgCodes[$base])) {
+                $bases[$base] = true;
+            }
+        }
+        $rep = [];
+        foreach ($rmRows as $r) {
+            $base = strip_pack_extension((string) $r['internal_code']);
+            if (!isset($bases[$base])) {
+                continue;
+            }
+            $id = (int) $r['id'];
+            if (!isset($rep[$base]) || $id < $rep[$base]) {
+                $rep[$base] = $id;
+            }
+        }
+        $ids = array_values($rep);
+        sort($ids);
+        return $ids;
+    }
+
     /** SQL condition "needs an SDS" (not flagged) for a raw_materials alias; '1=1' before migration 064. */
     public static function sqlNeedsSds(string $alias = 'rm'): string
     {

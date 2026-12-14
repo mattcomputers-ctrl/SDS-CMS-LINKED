@@ -11,6 +11,7 @@ class DashboardController
 {
     public function index(): void
     {
+        session_release();   // 2026-12-14: read-only page (login lands here)
         view('dashboard/index', [
             'pageTitle'    => 'Dashboard',
             'reviewCounts' => can_read('cas_determinations') ? self::reviewCounts(isset($_GET['refresh'])) : null,
@@ -27,19 +28,21 @@ class DashboardController
      */
     private static function reviewCounts(bool $refresh): array
     {
-        if (!$refresh && ($cached = ReviewCounts::read()) !== null) {
+        // 2026-12-14: the counts run the bulk publish planner over the whole
+        // SDS history. Every login lands here, so the stored counts are shown
+        // whatever their age ("Counts as of ..."); the hourly notification
+        // cron refreshes them. They are computed here only on Refresh or when
+        // none are stored, one computation at a time.
+        $cached = ReviewCounts::read(null, null, null);
+        if ($cached !== null && !$refresh) {
             return $cached;
         }
         try {
-            $db = Database::getInstance();
-            return ReviewCounts::store(ReviewCounts::fromLists(
-                ReviewCounts::needsDeterminationRows($db),
-                \SDS\Services\TSCAService::reviewCandidates(BulkPublishController::rawMaterialsOnClearedSheets($db)),
-                \SDS\Services\StotTargetOrgans::adminRows($db)
-            ));
+            session_release();   // other tabs of this user need not wait for the planner
+            return ReviewCounts::refresh(Database::getInstance()) ?? $cached ?? ['unavailable' => true];
         } catch (\Throwable $e) {
             error_log('Dashboard review counts failed: ' . $e->getMessage());
-            return ['unavailable' => true];
+            return $cached ?? ['unavailable' => true];
         }
     }
 }

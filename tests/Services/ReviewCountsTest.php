@@ -75,14 +75,16 @@ $dash = (string) file_get_contents($basePath . '/src/Controllers/DashboardContro
 $view = (string) file_get_contents($basePath . '/src/Views/dashboard/index.php');
 $adm  = (string) file_get_contents($basePath . '/src/Controllers/AdminController.php');
 check(str_contains($dash, "'reviewCounts' => can_read('cas_determinations') ? self::reviewCounts(isset(\$_GET['refresh'])) : null,"), 'counts only for users who can open CAS Determinations');
-check(str_contains($dash, 'ReviewCounts::read()') && str_contains($dash, 'BulkPublishController::rawMaterialsOnClearedSheets($db)') && str_contains($dash, 'StotTargetOrgans::adminRows($db)'),
-    'dashboard reads the stored counts, else computes them from the same lists as the page');
+$rc = (string) file_get_contents($basePath . '/src/Services/ReviewCounts.php');
+check(str_contains($dash, 'ReviewCounts::read(null, null, null)') && str_contains($dash, 'ReviewCounts::refresh(Database::getInstance())')
+    && str_contains($rc, 'BulkPublishController::rawMaterialsOnClearedSheets($db)') && str_contains($rc, 'StotTargetOrgans::adminRows($db)'),
+    'dashboard reads the stored counts (any age, 2026-12-14), else computes them from the same lists as the page');
 check(!str_contains($view, 'publishedCount') && !str_contains($view, 'Published SDSs</span>'), 'the published-SDS count is gone');
 check(str_contains($view, "<?php elseif (!empty(\$reviewCounts)): // CAS Determinations access only (DashboardController) ?>")
     && str_contains($view, "'/determinations?tab=tsca'") && str_contains($view, "'/determinations?tab=stot'") && str_contains($view, "'/determinations',"),
     'three tiles, each linking to its tab, shown only with the counts');
 check(str_contains($view, '<a href="/?refresh=1">Refresh</a>'), 'the counts show their time and can be refreshed');
-check(str_contains($dash, "return ['unavailable' => true];") && str_contains($view, "<?php if (!empty(\$reviewCounts['unavailable'])): ?>"), 'a failure shows a note instead of breaking the dashboard');
+check(str_contains($dash, "return \$cached ?? ['unavailable' => true];") && str_contains($view, "<?php if (!empty(\$reviewCounts['unavailable'])): ?>"), 'a failure shows the stored counts, or a note, instead of breaking the dashboard');
 check(str_contains($adm, '$needsDetermination = \SDS\Services\ReviewCounts::needsDeterminationRows($db);')
     && str_contains($adm, '\SDS\Services\ReviewCounts::store(\SDS\Services\ReviewCounts::fromLists($needsDetermination, $tscaReview, $stotRows));'),
     'CAS Determinations uses the same Needs Determination query and stores the counts it computed');

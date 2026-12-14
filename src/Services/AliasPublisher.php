@@ -53,8 +53,10 @@ final class AliasPublisher
     {
         $ids = array_map(static fn(array $r): int => (int) $r['id'], self::group($alias, $db));
         $ph  = implode(',', array_fill(0, count($ids), '?'));
+        // Not snapshot_json: callers need the row's version, language and
+        // PDF, and the snapshot is tens of KB per row (2026-12-14).
         return $db->fetchAll(
-            "SELECT * FROM sds_versions
+            "SELECT " . SDSAutoSendService::SHEET_COLUMNS . " FROM sds_versions
               WHERE alias_id IN ({$ph}) AND status = 'published' AND is_deleted = 0
                 AND pdf_path IS NOT NULL AND pdf_path <> ''",
             $ids

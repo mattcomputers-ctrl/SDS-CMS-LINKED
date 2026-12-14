@@ -163,6 +163,35 @@ function csrf_field(): string
  *
  * @return string  HTML
  */
+/**
+ * Release this request's session lock early (2026-12-14). PHP keeps the
+ * session file locked until a request ends, so one slow page (the SDS
+ * history, the bulk publish planner, a PDF download) made every other tab
+ * and click of the same user wait for it. Call it in read-only handlers
+ * once they no longer write to the session: it saves the session now
+ * without the one-shot messages this response will show, unlocks it, and
+ * keeps everything readable in memory for the rest of the request. Later
+ * writes to $_SESSION are not saved.
+ */
+function session_release(): void
+{
+    if (session_status() !== PHP_SESSION_ACTIVE) {
+        return;
+    }
+    \SDS\Core\CSRF::generate();   // forms on this page need the token stored
+    $all = $_SESSION;
+    if (isset($_SESSION['_flash']) && is_array($_SESSION['_flash'])) {
+        foreach (['success', 'error', 'warning', 'info', '_old_input', '_old_formula'] as $k) {
+            unset($_SESSION['_flash'][$k]);   // shown (or used) by this response
+        }
+        if ($_SESSION['_flash'] === []) {
+            unset($_SESSION['_flash']);
+        }
+    }
+    session_write_close();
+    $_SESSION = $all;
+}
+
 function flash_messages(): string
 {
     $types = ['success', 'error', 'warning', 'info'];

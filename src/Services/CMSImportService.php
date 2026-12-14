@@ -694,6 +694,52 @@ class CMSImportService
         if ($plan['skipped_siblings'] !== []) {
             $results['rm_gl_group_skipped_siblings'] = count($plan['skipped_siblings']);
         }
+
+        // Owner, 2026-12-14 (migration 071): mark the raw materials that are
+        // CMS Resale GL items, in step with CMS on every sync, so bulk
+        // publish creates their first resale SDS once they can be published.
+        if (RawMaterial::hasIsResaleColumn($this->db)) {
+            try {
+                $formulaFgCodes = [];
+                foreach ($this->db->fetchAll(
+                    "SELECT fg.product_code FROM finished_goods fg
+                     JOIN formulas f ON f.finished_good_id = fg.id AND f.is_current = 1"
+                ) as $r) {
+                    $formulaFgCodes[(string) $r['product_code']] = true;
+                }
+                $ids = RawMaterial::resaleRawMaterialIds(
+                    $cmsRMs,
+                    $this->db->fetchAll("SELECT id, internal_code FROM raw_materials"),
+                    $formulaFgCodes
+                );
+                // Metadata only: updated_at must not move (it is ON UPDATE
+                // CURRENT_TIMESTAMP, and bulk publish reads a newer updated_at
+                // as changed data: every sheet containing the raw material
+                // would be republished and sent to customers again).
+                $marked = 0;
+                if ($ids !== []) {
+                    foreach (array_chunk($ids, 500) as $chunk) {
+                        $ph = implode(',', array_fill(0, count($chunk), '?'));
+                        $marked += $this->db->query(
+                            "UPDATE raw_materials SET is_resale = 1, updated_at = updated_at WHERE is_resale = 0 AND id IN ({$ph})",
+                            $chunk
+                        )->rowCount();
+                    }
+                    $ph = implode(',', array_fill(0, count($ids), '?'));
+                    $unmarked = $this->db->query(
+                        "UPDATE raw_materials SET is_resale = 0, updated_at = updated_at WHERE is_resale = 1 AND id NOT IN ({$ph})",
+                        $ids
+                    )->rowCount();
+                } else {
+                    $unmarked = 0;   // no Resale rows from CMS: leave the marks alone
+                }
+                $results['rm_resale_marked'] = $marked;
+                $results['rm_resale_unmarked'] = $unmarked;
+                $results['rm_resale_total'] = count($ids);
+            } catch (\Throwable $e) {
+                $results['errors'][] = 'Resale item marks: ' . $e->getMessage();
+            }
+        }
     }
 
     /**

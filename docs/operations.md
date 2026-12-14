@@ -45,6 +45,14 @@ sudo bash /var/www/sds-system/update.sh
   (`cas_master.stot_se_not_specified`, `stot_re_not_specified`). Deploy with
   `update.sh`; until it runs the STOT tab hides the Not specified boxes and
   everything works as before. No bump is needed: a mark changes no printed text.
+- Migration 072 (2026-12-14) adds `sds_versions` indexes for "latest published
+  sheet" lookups (online build; run the update outside a bulk publish if you
+  can). Bulk publish's automatic worker count is now one per core, 4-16.
+- Migration 071 (2026-12-14) marks CMS Resale GL items (`raw_materials.is_resale`,
+  set by the CMS sync) so bulk publish creates their first resale SDS, and adds
+  the SDSs Not Sent page's check columns. The same release's `update.sh` sizes
+  MariaDB's buffer pool to 40% of the RAM, live (`scripts/tune-mariadb.sh`).
+  Performance snapshot (read-only): `sudo bash /var/www/sds-system/scripts/perf-check.sh`.
 - Migration 070 (2026-12-14) lets the SDS send log record resale items
   (`sds_send_log.raw_material_id`, `finished_good_id` optional): auto-send,
   the send queue and the Shipped SDS ZIP send resale items' SDSs. Deploy with

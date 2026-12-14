@@ -23,10 +23,12 @@ class SDSController
         }
 
         $db = Database::getInstance();
+        session_release();   // 2026-12-14: read-only page; other tabs need not wait
 
-        // Main product versions (no alias)
+        // Main product versions (no alias). Not sv.*: snapshot_json is tens of
+        // KB per version and this page lists every version (2026-12-14).
         $versions = $db->fetchAll(
-            "SELECT sv.*, u.display_name AS published_by_name, uc.display_name AS created_by_name
+            "SELECT " . \SDS\Services\SDSAutoSendService::sheetColumns('sv') . ", u.display_name AS published_by_name, uc.display_name AS created_by_name
              FROM sds_versions sv
              LEFT JOIN users u ON u.id = sv.published_by
              LEFT JOIN users uc ON uc.id = sv.created_by
@@ -37,7 +39,7 @@ class SDSController
 
         // Alias-specific versions with alias details
         $aliasVersions = $db->fetchAll(
-            "SELECT sv.*, a.customer_code AS alias_code, a.description AS alias_description,
+            "SELECT " . \SDS\Services\SDSAutoSendService::sheetColumns('sv') . ", a.customer_code AS alias_code, a.description AS alias_description,
                     u.display_name AS published_by_name, uc.display_name AS created_by_name
              FROM sds_versions sv
              JOIN aliases a ON a.id = sv.alias_id
@@ -864,6 +866,7 @@ class SDSController
             $_SESSION['_flash']['error'] = 'PDF file not found on disk.';
             redirect('/sds/' . $version['finished_good_id']);
         }
+        session_release();   // 2026-12-14: streaming a PDF need not block the user's other tabs
 
         // Prefer the alias code (what the customer sees), falling back
         // to the FG product code or the RM's internal code. Pack

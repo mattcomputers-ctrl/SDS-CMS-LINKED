@@ -613,6 +613,17 @@ fi
 print_success "PHP upload limits set to 4GB (required for backup uploads)."
 
 # ============================================================
+# Step 9c: Size MariaDB's buffer pool to the server's RAM (2026-12-14)
+# ============================================================
+# The default 128 MB pool against a database of tens of GB made every page
+# read from disk. 40% of the RAM, applied live (no MariaDB restart); an
+# admin's own innodb_buffer_pool_size setting is left alone.
+print_step "Checking MariaDB buffer pool size..."
+if [ -f "$INSTALL_DIR/scripts/tune-mariadb.sh" ]; then
+    MYSQL_CMD="$MYSQL_CMD" MYSQL_AUTH="$MYSQL_AUTH" DB_HOST="$DB_HOST" bash "$INSTALL_DIR/scripts/tune-mariadb.sh" || print_warn "MariaDB tuning step failed (the update continues)."
+fi
+
+# ============================================================
 # Step 10: Clear application cache
 # ============================================================
 print_header "Step 10: Clearing Cache"

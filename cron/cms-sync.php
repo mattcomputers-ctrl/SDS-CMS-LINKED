@@ -148,6 +148,13 @@ try {
         echo "  RM (GL group):   " . $results['rm_gl_group_created'] . " new from CMS GL groups"
             . ($byGroup ? ' (' . implode(', ', $byGroup) . ')' : '') . "\n";
     }
+    if (isset($results['rm_resale_total'])) {
+        // Owner, 2026-12-14 (migration 071): Resale GL items get their first
+        // resale SDS from bulk publish once they can publish.
+        echo "  Resale items:    " . $results['rm_resale_total'] . " marked"
+            . (($results['rm_resale_marked'] ?? 0) + ($results['rm_resale_unmarked'] ?? 0) > 0
+                ? ' (' . (int) ($results['rm_resale_marked'] ?? 0) . ' newly, ' . (int) ($results['rm_resale_unmarked'] ?? 0) . ' left the Resale group)' : '') . "\n";
+    }
     if (($results['rm_gl_group_skipped_siblings'] ?? 0) > 0) {
         echo "  RM (GL group):   " . $results['rm_gl_group_skipped_siblings'] . " resale pack size(s) share an existing raw material\n";
     }

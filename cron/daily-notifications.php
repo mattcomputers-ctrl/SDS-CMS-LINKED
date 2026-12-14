@@ -11,6 +11,9 @@
  *   --dry-run   build every user's email and print it; send and record nothing
  *   --force     send now, whatever the time (records today's date)
  *
+ * Each hourly run also refreshes the dashboard's CAS Determinations counts
+ * (ReviewCounts::refresh), which the dashboard no longer computes itself.
+ *
  * Who gets what (Admin > Users > Edit, migration 069):
  *   Missing information notification: raw materials missing information,
  *     products held by a component, resale items blocked, and (with read
@@ -52,6 +55,17 @@ try {
             exit(0);
         }
         echo $stamp() . " In blackout window, but this is the last run before 8am America/Chicago — sending the daily notification for {$due}.\n";
+    }
+
+    // 2026-12-14: the dashboard shows stored CAS Determinations counts
+    // (login lands there) and no longer computes them on a page load, so
+    // this hourly run keeps them fresh. Quiet unless it fails.
+    if (!$dryRun) {
+        try {
+            \SDS\Services\ReviewCounts::refresh($db);
+        } catch (\Throwable $e) {
+            echo $stamp() . ' Dashboard counts refresh failed: ' . $e->getMessage() . "\n";
+        }
     }
 
     $lines = NotificationService::runDaily($db, $dryRun, $force);

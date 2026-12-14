@@ -335,10 +335,12 @@ class App
         $router->post('/customers/{id}/delete',   'CustomerController@delete');
         $router->post('/customers/{id}/send-orders', 'CustomerController@sendForOrders');
 
-        // ── SDS Send Queue ──────────────────────────────────────
+        // ── SDSs Not Sent (send queue) ──────────────────────────────────────
         $router->get('/sds-send-queue',                'SDSSendQueueController@index');
         $router->post('/sds-send-queue/{id}/send',     'SDSSendQueueController@send');
         $router->post('/sds-send-queue/send-customer', 'SDSSendQueueController@sendForCustomer');
+        $router->post('/sds-send-queue/recheck',       'SDSSendQueueController@recheck');
+        $router->post('/sds-send-queue/send-ready',    'SDSSendQueueController@sendReady');
         $router->post('/sds-send-queue/{id}/dismiss',  'SDSSendQueueController@dismiss');
 
         // ── Stale RM SDS ──────────────────────────────────────

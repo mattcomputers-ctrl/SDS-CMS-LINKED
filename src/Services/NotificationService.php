@@ -256,10 +256,10 @@ final class NotificationService
         $subject = 'SDS not sent: ' . $n . ($n === 1 ? ' shipment needs' : ' shipments need') . ' attention';
         $body = '<p>The SDS for ' . ($n === 1 ? 'this shipped item' : 'these shipped items') . ' could not be sent to the customer automatically. '
             . 'Each shipment is reported once, and again if its reason changes. Fix the cause and the hourly auto-send sends it; '
-            . 'every unsent shipment is on the <a href="' . e($queueUrl) . '">SDS Send Queue</a>.</p>'
+            . 'every unsent shipment is on the <a href="' . e($queueUrl) . '">SDSs Not Sent</a> page.</p>'
             . self::notSentTable($items, false);
         if ($more > 0) {
-            $body .= '<p>... and ' . $more . ' more on the <a href="' . e($queueUrl) . '">SDS Send Queue</a>.</p>';
+            $body .= '<p>... and ' . $more . ' more on the <a href="' . e($queueUrl) . '">SDSs Not Sent</a> page.</p>';
         }
         return ['subject' => $subject, 'body' => self::wrap($body)];
     }
@@ -621,7 +621,7 @@ final class NotificationService
             $s['unsent'] = self::section(
                 'Shipments whose SDS has still not been sent',
                 count($all),
-                'Every shipment on the SDS Send Queue, with why it has not gone out.',
+                'Every shipment on the SDSs Not Sent page, with why it has not gone out.',
                 self::notSentTable($items, true),
                 count($all) - count($items),
                 url('/sds-send-queue')

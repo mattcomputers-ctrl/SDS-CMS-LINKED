@@ -128,7 +128,7 @@ final class NotSentExplainer
         }
 
         $out = $this->explainProduct($fg, $item, $aliasError);
-        return $out !== [] ? $out : [$current !== '' ? $current : 'Reason unknown; see the SDS Send Queue.'];
+        return $out !== [] ? $out : [$current !== '' ? $current : 'Reason unknown; see the SDSs Not Sent page.'];
     }
 
     /**
@@ -139,7 +139,7 @@ final class NotSentExplainer
     public static function customerSkipReason(array $row): ?string
     {
         $name = trim((string) (($row['customer_name'] ?? '') !== '' ? $row['customer_name'] : ($row['ship_to_name'] ?? $row['ship_to'] ?? 'The customer')));
-        $tail = ', so the hourly retry skips this shipment. Fix it under Customers, or dismiss the row on the SDS Send Queue.';
+        $tail = ', so the hourly retry skips this shipment. Fix it under Customers, or dismiss the row on the SDSs Not Sent page.';
         if (array_key_exists('customer_is_active', $row) && $row['customer_is_active'] !== null && (int) $row['customer_is_active'] === 0) {
             return "{$name} is inactive" . $tail;
         }
@@ -178,6 +178,23 @@ final class NotSentExplainer
                AND status = 'published' AND is_deleted = 0 LIMIT 1",
             [$rmId]
         ) !== null;
+    }
+
+    /**
+     * The raw material marked as this product's CMS Resale GL item (any
+     * pack-size row of the base; migration 071), or null: bulk publish
+     * creates the product's first resale SDS on that row.
+     */
+    private function resaleGlRowForBase(string $base): ?int
+    {
+        if (!\SDS\Models\RawMaterial::hasIsResaleColumn($this->db)) {
+            return null;
+        }
+        $r = $this->db->fetch(
+            "SELECT id FROM raw_materials WHERE SUBSTRING_INDEX(internal_code, '-', 1) = ? AND is_resale = 1 ORDER BY id ASC LIMIT 1",
+            [$base]
+        );
+        return $r !== null ? (int) $r['id'] : null;
     }
 
     /** An alias points at this base code (bulk publish then keeps its resale sheet current). */
@@ -222,10 +239,18 @@ final class NotSentExplainer
             if ($blocked !== null) {
                 return [$blocked];
             }
-            if (!$this->isAlias($itemIdentifier) && !$this->hasOwnResaleSheet($rmId) && !$this->isAliasBase($code)) {
-                // Bulk publish keeps resale sheets current only for items
-                // an alias points at or that already have one.
-                return ["{$code} is a resale item with no resale SDS yet, and bulk publish only publishes resale items that an alias points at or that already have one. Publish its first resale SDS from the SDS Creation Readiness Check; bulk publish keeps it current after that."];
+            // The product's Resale GL mark may sit on another pack-size row
+            // (the one the import keeps): bulk publish creates the first
+            // sheet there, so its block is the real reason.
+            $glRm = $this->resaleGlRowForBase($code);
+            if ($glRm !== null && $glRm !== $rmId && isset($this->resaleBlocked()[$glRm])) {
+                return [$this->resaleBlocked()[$glRm]];
+            }
+            if (!$this->isAlias($itemIdentifier) && !$this->hasOwnResaleSheet($rmId) && !$this->isAliasBase($code) && $glRm === null) {
+                // Bulk publish creates a first resale SDS only for CMS Resale
+                // GL items (migration 071), items an alias points at, or
+                // ones that already have one.
+                return ["{$code} is a resale item with no resale SDS yet, and bulk publish only creates one for items in the CMS Resale GL group, items an alias points at, or ones that already have one. Publish its first resale SDS from the SDS Creation Readiness Check (bulk publish keeps it current after that), or put the item in the Resale GL group in CMS."];
             }
             return $this->unpublishedReasons($fg, $itemIdentifier, $aliasError, [$rmId], $code, $rmId);
         }

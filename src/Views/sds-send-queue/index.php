@@ -1,67 +1,191 @@
 <?php include dirname(__DIR__) . '/layouts/main.php'; ?>
+<?php
+/**
+ * SDSs Not Sent (owner, 2026-12-14): every shipment whose SDS has not gone
+ * to the customer, who it should have gone to, whether it is ready to send
+ * now (Re-check), and why not. Send / Send all ready / Dismiss.
+ */
+$counts      = $counts ?? ['all' => count($items), 'ready' => 0, 'waiting' => 0, 'unchecked' => 0];
+$show        = $show ?? 'all';
+$canCheck    = $canCheck ?? false;
+$bulkRunning = $bulkRunning ?? false;
+$canEdit     = can_edit('sds_send_queue');
+
+$statusBadge = static function (?string $st): string {
+    return match ($st) {
+        'ready'     => '<span class="badge badge-success">Ready to send</span>',
+        'held'      => '<span class="badge badge-partial">Held</span>',
+        'customer'  => '<span class="badge badge-error">Customer</span>',
+        'not_ready' => '<span class="badge badge-draft">Not ready</span>',
+        default     => '<span class="badge badge-muted">Not checked</span>',
+    };
+};
+$modeLabel = static fn (?string $m): string => match ($m) {
+    'every_order' => 'every order',
+    'osha_6mo'    => 'when updated, or after 6 months',
+    default       => 'when updated',
+};
+$ago = static function (?string $utc): string {
+    if (empty($utc)) {
+        return '';
+    }
+    $t = strtotime($utc . ' UTC');
+    if ($t === false) {
+        return '';
+    }
+    $m = (int) floor((time() - $t) / 60);
+    return $m < 1 ? 'just now' : ($m < 60 ? "{$m} min ago" : ($m < 1440 ? floor($m / 60) . ' h ago' : floor($m / 1440) . ' d ago'));
+};
+?>
+
+<p class="text-muted" style="margin-top:0">
+    Shipments whose SDS has not gone to the customer yet. <strong>Re-check</strong> looks again at whether each SDS is
+    generated and ready to send (nothing is sent); <strong>Send all ready</strong> sends the ready ones to each
+    customer's regulatory email, in the customer's languages. The hourly auto-send also re-checks and sends them.
+</p>
+
+<?php if ($bulkRunning): ?>
+    <div class="alert alert-warning">A bulk publish is running. Sending waits until it has finished, so customers get the sheets it is publishing.</div>
+<?php endif; ?>
+<?php if (!$canCheck): ?>
+    <div class="alert alert-warning">Ready-to-send checks need migration 071: run <code>update.sh</code>.</div>
+<?php endif; ?>
+
+<div class="card" style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:16px">
+    <div>
+        <strong><?= (int) $counts['all'] ?></strong> not sent ·
+        <a href="/sds-send-queue?show=ready"><strong><?= (int) $counts['ready'] ?></strong> ready to send</a> ·
+        <a href="/sds-send-queue?show=waiting"><strong><?= (int) $counts['waiting'] ?></strong> not ready</a>
+        <?php if ($counts['unchecked'] > 0): ?> · <strong><?= (int) $counts['unchecked'] ?></strong> not checked yet<?php endif; ?>
+        <?php if ($show !== 'all'): ?> · <a href="/sds-send-queue">show all</a><?php endif; ?>
+    </div>
+    <div style="display:flex;gap:8px">
+        <?php if ($canCheck): ?>
+        <form method="POST" action="/sds-send-queue/recheck">
+            <?= csrf_field() ?>
+            <button type="submit" class="btn btn-outline">Re-check all</button>
+        </form>
+        <?php if ($canEdit): ?>
+        <form method="POST" action="/sds-send-queue/send-ready" onsubmit="return confirm('Re-check, then email every SDS that is ready to send to its customer?');">
+            <?= csrf_field() ?>
+            <button type="submit" class="btn btn-primary" <?= ($bulkRunning || (int) $counts['ready'] === 0) ? 'disabled' : '' ?>>Send all ready (<?= (int) $counts['ready'] ?>)</button>
+        </form>
+        <?php endif; ?>
+        <?php endif; ?>
+    </div>
+</div>
 
 <?php if (empty($items)): ?>
     <div class="alert alert-success">
-        No pending SDS sends. All shipments have been handled.
+        <?= $show === 'all' ? 'Every shipped SDS has been sent. Nothing is waiting.' : 'Nothing in this view.' ?>
     </div>
 <?php else: ?>
 
-    <p class="text-muted"><?= count($items) ?> shipment(s) need SDS sent to customer regulatory contacts.</p>
-
     <?php
-    // Group by customer
     $grouped = [];
     foreach ($items as $item) {
         $key = (int) $item['customer_id'];
-        $grouped[$key]['customer_name'] = $item['customer_name'] ?? $item['ship_to'];
-        $grouped[$key]['customer_id']   = $key;
-        $grouped[$key]['email']         = $item['regulatory_email'] ?? '';
-        $grouped[$key]['items'][]       = $item;
+        $grouped[$key] ??= [
+            'customer_id' => $key,
+            'name'        => $item['customer_name'] ?: $item['ship_to'],
+            'email'       => (string) ($item['regulatory_email'] ?? ''),
+            'languages'   => strtoupper(str_replace(',', ', ', (string) ($item['sds_languages'] ?? 'en'))),
+            'mode'        => $item['sds_send_mode'] ?? '',
+            'active'      => (int) ($item['customer_is_active'] ?? 1) === 1,
+            'since'       => $item['customer_active_since'] ?? null,
+            'items'       => [],
+            'ready'       => 0,
+        ];
+        $grouped[$key]['items'][] = $item;
+        if (($item['check_status'] ?? null) === 'ready') {
+            $grouped[$key]['ready']++;
+        }
     }
     ?>
 
     <?php foreach ($grouped as $group): ?>
-    <div class="card" style="margin-bottom: 16px;">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+    <div class="card" id="customer-<?= (int) $group['customer_id'] ?>" style="margin-bottom: 16px;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:12px;flex-wrap:wrap">
             <div>
-                <h3 style="margin: 0;"><?= e($group['customer_name']) ?></h3>
-                <small class="text-muted"><?= e($group['email']) ?></small>
+                <h3 style="margin:0;"><?= e($group['name']) ?></h3>
+                <div>
+                    Sends to:
+                    <?= $group['email'] !== '' ? '<strong>' . e($group['email']) . '</strong>' : '<span style="color:#c0392b">no regulatory email</span>' ?>
+                    <span class="text-muted">· <?= e($group['languages']) ?> · <?= e($modeLabel($group['mode'])) ?></span>
+                </div>
+                <?php if (!$group['active']): ?>
+                    <small style="color:#c0392b">Customer is inactive: the automatic send skips it.</small>
+                <?php elseif (empty($group['since'])): ?>
+                    <small style="color:#c0392b">Automatic sending is off for this customer (no "send from" date).</small>
+                <?php endif; ?>
             </div>
-            <?php if (can_edit('sds_send_queue')): ?>
-            <form method="POST" action="/sds-send-queue/send-customer" onsubmit="return confirm('Send all pending SDSs for this customer?');">
-                <?= csrf_field() ?>
-                <input type="hidden" name="customer_id" value="<?= $group['customer_id'] ?>">
-                <button type="submit" class="btn btn-primary">Send All (<?= count($group['items']) ?>)</button>
-            </form>
-            <?php endif; ?>
+            <div style="display:flex;gap:8px">
+                <?php if ($canCheck): ?>
+                <form method="POST" action="/sds-send-queue/recheck">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="customer_id" value="<?= (int) $group['customer_id'] ?>">
+                    <button type="submit" class="btn btn-sm btn-outline">Re-check</button>
+                </form>
+                <?php if ($canEdit && $group['email'] !== '' && $group['ready'] > 0): ?>
+                <form method="POST" action="/sds-send-queue/send-ready" onsubmit="return confirm(<?= e(json_encode('Re-check, then email the ready SDSs to ' . $group['email'] . '?')) ?>);">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="customer_id" value="<?= (int) $group['customer_id'] ?>">
+                    <button type="submit" class="btn btn-sm btn-primary" <?= $bulkRunning ? 'disabled' : '' ?>>Send ready (<?= (int) $group['ready'] ?>)</button>
+                </form>
+                <?php endif; ?>
+                <?php endif; ?>
+            </div>
         </div>
 
         <table class="table">
             <thead>
                 <tr>
-                    <th>Shipment Date</th>
-                    <th>Item Code</th>
-                    <th>Alias</th>
-                    <th>Description</th>
-                    <th>Reason</th>
+                    <th>Shipped</th>
+                    <th>Item</th>
+                    <th>Status</th>
+                    <th>Why / details</th>
                     <th>Actions</th>
                 </tr>
             </thead>
             <tbody>
             <?php foreach ($group['items'] as $item): ?>
+                <?php
+                $reasons = \SDS\Services\SendQueueCheck::reasonsOf($item);
+                if ($reasons === []) {
+                    $reasons = [\SDS\Services\NotSentExplainer::currentReason((string) ($item['reason'] ?? ''))];
+                }
+                ?>
                 <tr>
-                    <td><?= e($item['shipment_date'] ?? '') ?></td>
-                    <td><strong><?= e($item['item_code'] ?? '') ?></strong></td>
-                    <td><?= e($item['item_name'] ?? '') ?: '<span class="text-muted">—</span>' ?></td>
-                    <td><?= e($item['item_description'] ?? '') ?></td>
-                    <td><small class="text-muted"><?= e($item['reason'] ?? '') ?></small></td>
+                    <td style="white-space:nowrap"><?= e(substr((string) ($item['shipment_date'] ?? ''), 0, 10)) ?></td>
+                    <td>
+                        <strong><?= e($item['item_code'] ?? '') ?></strong>
+                        <?php if (!empty($item['item_name']) && $item['item_name'] !== $item['item_code']): ?>
+                            <br><small>alias <?= e($item['item_name']) ?></small>
+                        <?php endif; ?>
+                        <?php if (!empty($item['item_description'])): ?>
+                            <br><small class="text-muted"><?= e($item['item_description']) ?></small>
+                        <?php endif; ?>
+                    </td>
+                    <td style="white-space:nowrap">
+                        <?= $statusBadge($item['check_status'] ?? null) ?>
+                        <?php if (!empty($item['checked_at'])): ?>
+                            <br><small class="text-muted">checked <?= e($ago($item['checked_at'])) ?></small>
+                        <?php endif; ?>
+                    </td>
+                    <td>
+                        <?php if (count($reasons) === 1): ?>
+                            <small><?= e($reasons[0]) ?></small>
+                        <?php else: ?>
+                            <ul style="margin:0;padding-left:18px"><?php foreach ($reasons as $r): ?><li><small><?= e($r) ?></small></li><?php endforeach; ?></ul>
+                        <?php endif; ?>
+                    </td>
                     <td style="white-space: nowrap;">
-                        <?php if (can_edit('sds_send_queue')): ?>
+                        <?php if ($canEdit): ?>
                         <form method="POST" action="/sds-send-queue/<?= (int) $item['id'] ?>/send" style="display: inline;">
                             <?= csrf_field() ?>
-                            <button type="submit" class="btn btn-sm btn-primary">Send</button>
+                            <button type="submit" class="btn btn-sm btn-primary" <?= $bulkRunning ? 'disabled' : '' ?>>Send</button>
                         </form>
-                        <form method="POST" action="/sds-send-queue/<?= (int) $item['id'] ?>/dismiss" style="display: inline;" onsubmit="return confirm('Dismiss this item?');">
+                        <form method="POST" action="/sds-send-queue/<?= (int) $item['id'] ?>/dismiss" style="display: inline;" onsubmit="return confirm('Dismiss this item? It will not be sent.');">
                             <?= csrf_field() ?>
                             <button type="submit" class="btn btn-sm btn-outline">Dismiss</button>
                         </form>

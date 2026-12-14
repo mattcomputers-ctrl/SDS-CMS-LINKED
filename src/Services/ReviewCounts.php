@@ -93,7 +93,7 @@ final class ReviewCounts
      *
      * @return array{needs:int, tsca:int, stot:int, at:string}|null
      */
-    public static function read(?string $dir = null, ?int $now = null): ?array
+    public static function read(?string $dir = null, ?int $now = null, ?int $maxAge = self::TTL): ?array
     {
         $file = self::file($dir);
         $raw  = is_file($file) ? @file_get_contents($file) : false;
@@ -102,7 +102,7 @@ final class ReviewCounts
             return null;
         }
         $at = strtotime((string) $data['at'] . ' UTC');
-        if ($at === false || $at + self::TTL < ($now ?? time())) {
+        if ($at === false || ($maxAge !== null && $at + $maxAge < ($now ?? time()))) {
             return null;
         }
         return ['needs' => (int) $data['needs'], 'tsca' => (int) $data['tsca'], 'stot' => (int) $data['stot'], 'at' => (string) $data['at']];
@@ -124,6 +124,36 @@ final class ReviewCounts
             @rename($tmp, $file);   // atomic: a reader never sees half a file
         }
         return $out;
+    }
+
+    /**
+     * Compute the three lists and store the counts (owner, 2026-12-14). One
+     * computation at a time (non-blocking lock): returns null when another
+     * process is already computing them. Runs the bulk publish planner, so
+     * it belongs in cron (cron/daily-notifications.php, hourly) or behind
+     * the dashboard's Refresh link, never on an ordinary page load.
+     *
+     * @return array{needs:int, tsca:int, stot:int, at:string}|null
+     */
+    public static function refresh(\SDS\Core\Database $db, ?string $dir = null): ?array
+    {
+        $lock = @fopen(self::file($dir) . '.lock', 'c');
+        if ($lock === false || !flock($lock, LOCK_EX | LOCK_NB)) {
+            if ($lock !== false) {
+                fclose($lock);
+            }
+            return null;
+        }
+        try {
+            return self::store(self::fromLists(
+                self::needsDeterminationRows($db),
+                TSCAService::reviewCandidates(\SDS\Controllers\BulkPublishController::rawMaterialsOnClearedSheets($db)),
+                StotTargetOrgans::adminRows($db)
+            ), $dir);
+        } finally {
+            flock($lock, LOCK_UN);
+            fclose($lock);
+        }
     }
 
     private static function file(?string $dir): string

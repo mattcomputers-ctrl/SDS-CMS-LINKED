@@ -2512,6 +2512,7 @@ class AdminController
     public function determinations(): void
     {
         $this->requirePageAccess('cas_determinations');
+        session_release();   // 2026-12-14: the planner runs here; other tabs need not wait
         $db = Database::getInstance();
 
         // Existing determinations
@@ -4030,7 +4031,7 @@ class AdminController
         // Resale and resale-alias sheets (finished_good_id NULL, raw_material_id
         // set) are listed too, so an admin can retire old sheets of an item
         // later marked No SDS required (migration 064).
-        $sql = "SELECT sv.*,
+        $sql = "SELECT " . \SDS\Services\SDSAutoSendService::sheetColumns('sv') . ",
                        COALESCE(fg.product_code, SUBSTRING_INDEX(rm.internal_code, '-', 1)) AS product_code,
                        COALESCE(fg.description, rm.supplier_product_name)                     AS description,
                        (" . \SDS\Models\RawMaterial::sqlNoSdsRequired('rm') . ") AS rm_sds_not_required,
@@ -4057,7 +4058,9 @@ class AdminController
             $params = [$like, $like, $like, $like, $like, $like];
         }
 
-        $sql .= " ORDER BY sv.created_at DESC LIMIT 200";
+        // id follows creation order: a backward primary-key scan that stops
+        // at 200 rows, not a sort of the whole history (2026-12-14).
+        $sql .= " ORDER BY sv.id DESC LIMIT 200";
 
         $versions = $db->fetchAll($sql, $params);
 

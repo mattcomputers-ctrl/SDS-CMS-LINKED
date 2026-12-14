@@ -128,7 +128,9 @@ $fnBody = static function (string $file, string $sig): string {
     return substr($file, $start, ($ends !== [] ? min($ends) : strlen($file)) - $start);
 };
 foreach (['public function send(string $id)', 'public function sendForCustomer()'] as $sig) {
-    $body = $fnBody($queue, $sig);
+    // Send all: the bulk-running check is in sendForCustomer(), the per-row
+    // hold and send in sendRows() (shared with Send all ready, 2026-12-14).
+    $body = $fnBody($queue, $sig) . ($sig === 'public function sendForCustomer()' ? $fnBody($queue, 'private function sendRows(') : '');
     $running = strpos($body, 'if (BulkPublishQueue::isRunning()) {');
     $hold    = strpos($body, '$hold = SDSAutoSendService::bulkHoldReasonFor($fg, $db, $this->bulkBlocked);');
     $find    = strpos($body, '$this->findPublishedSds(');
@@ -156,7 +158,7 @@ $lockAt = strpos($pns, 'SELECT GET_LOCK(?, 0) AS g", [self::SEND_LOCK]');
 check($lockAt !== false && $lockAt < strpos($pns, '$this->processUnsentShipments(') && str_contains($pns, 'SELECT RELEASE_LOCK(?)", [self::SEND_LOCK]')
     && strpos($pns, '} finally {') !== false,
     'one auto-send at a time: a second sync finishing together defers instead of emailing the same shipments');
-$sfc = $fnBody($queue, 'public function sendForCustomer()');
+$sfc = $fnBody($queue, 'public function sendForCustomer()') . $fnBody($queue, 'private function sendRows(');
 check(str_contains($sfc, "ORDER BY shipment_date, id") && str_contains($sfc, 'if ($onePerItem && isset($emailed[$stripped])) {')
     && strpos($sfc, '$emailed[$stripped] = true;') > strpos($sfc, '$result = $this->sendEmail('),
     'queue Send all: an OSHA-mode customer gets one email per product; later rows of it are resolved with that email');
@@ -167,7 +169,7 @@ check(str_contains($src('cron/bulk-publish.php'), 'if (!$bp_requiredFromCmsSync 
     'a runner emails only after its last queued job, not between jobs');
 check(str_contains($src('cron/cms-sync.php'), "if (!empty(\$sendResults['deferred'])) {"), 'cms-sync logs a deferred auto-send');
 $holdFn = $fnBody($auto, 'public static function bulkHoldReasonFor(');
-check(str_contains($holdFn, "BulkPublishController::computeEligibleFinishedGoods(\$db)['blocked']") && str_contains($holdFn, "empty(\$fg['is_active'])")
+check(str_contains($holdFn, "BulkPublishController::computeEligibleFinishedGoods(\$db, true)['blocked']") && str_contains($holdFn, "empty(\$fg['is_active'])")
     && str_contains($holdFn, 'is_current = 1') && !str_contains($holdFn, "['version']"),
     'the hold uses bulk publish\'s own check (blocked, inactive, no current formula), not version numbers');
 $noFormula = strpos($holdFn, 'is_current = 1');

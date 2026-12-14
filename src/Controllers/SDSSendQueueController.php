@@ -12,6 +12,7 @@ use SDS\Services\BulkPublishQueue;
 use SDS\Services\MailService;
 use SDS\Services\SDSAutoSendService;
 use SDS\Services\SdsNotRequiredException;
+use SDS\Services\SendQueueCheck;
 
 class SDSSendQueueController
 {
@@ -49,23 +50,50 @@ class SDSSendQueueController
         } catch (\Throwable $e) {
             // Never break the queue page over the clean-up.
         }
+        session_release();   // 2026-12-14: read-only from here; other tabs need not wait
 
         $items = $db->fetchAll(
-            "SELECT q.*, c.ship_to_name AS customer_name, c.regulatory_email
+            "SELECT q.*, c.ship_to_name AS customer_name, c.regulatory_email, c.sds_languages, c.sds_send_mode,
+                    c.is_active AS customer_is_active, c.sds_send_active_since AS customer_active_since
              FROM sds_send_queue q
              JOIN customers c ON c.id = q.customer_id
              WHERE q.status = 'pending'
-             ORDER BY q.shipment_date DESC, q.ship_to_name"
+             ORDER BY c.ship_to_name, q.shipment_date DESC, q.id"
         );
 
         $sentCount = $db->fetch(
             "SELECT COUNT(*) AS cnt FROM sds_send_queue WHERE status = 'sent'"
         );
 
+        // Owner, 2026-12-14: "SDSs Not Sent": who each should have gone to,
+        // whether it is ready to send now (stored by Re-check and the hourly
+        // auto-send, migration 071), and why not.
+        $show = in_array($_GET['show'] ?? '', [SendQueueCheck::READY, 'waiting'], true) ? $_GET['show'] : 'all';
+        $counts = ['all' => count($items), SendQueueCheck::READY => 0, 'waiting' => 0, 'unchecked' => 0];
+        foreach ($items as $it) {
+            $st = $it['check_status'] ?? null;
+            if ($st === SendQueueCheck::READY) {
+                $counts[SendQueueCheck::READY]++;
+            } elseif ($st === null) {
+                $counts['unchecked']++;
+            } else {
+                $counts['waiting']++;
+            }
+        }
+        if ($show !== 'all') {
+            $items = array_values(array_filter($items, static fn (array $it): bool => $show === SendQueueCheck::READY
+                ? ($it['check_status'] ?? null) === SendQueueCheck::READY
+                : ($it['check_status'] ?? null) !== null && $it['check_status'] !== SendQueueCheck::READY));
+        }
+
         view('sds-send-queue/index', [
-            'pageTitle'  => 'SDS Send Queue',
-            'items'      => $items,
-            'sentCount'  => (int) ($sentCount['cnt'] ?? 0),
+            'pageTitle'   => 'SDSs Not Sent',
+            'items'       => $items,
+            'sentCount'   => (int) ($sentCount['cnt'] ?? 0),
+            'counts'      => $counts,
+            'show'        => $show,
+            'canCheck'    => SendQueueCheck::available($db),
+            'bulkRunning' => BulkPublishQueue::isRunning(),
         ]);
     }
 
@@ -97,6 +125,10 @@ class SDSSendQueueController
         // Owner, 2026-12-14: wait for a running bulk publish to finish.
         if (BulkPublishQueue::isRunning()) {
             $_SESSION['_flash']['error'] = SDSAutoSendService::BULK_RUNNING_MESSAGE;
+            redirect('/sds-send-queue');
+        }
+        if (!self::takeSendLock($db)) {
+            $_SESSION['_flash']['error'] = self::SEND_BUSY_MESSAGE;
             redirect('/sds-send-queue');
         }
 
@@ -190,12 +222,118 @@ class SDSSendQueueController
             $_SESSION['_flash']['error'] = SDSAutoSendService::BULK_RUNNING_MESSAGE;
             redirect('/sds-send-queue');
         }
+        if (!self::takeSendLock($db)) {
+            $_SESSION['_flash']['error'] = self::SEND_BUSY_MESSAGE;
+            redirect('/sds-send-queue');
+        }
 
         $items = $db->fetchAll(
             "SELECT * FROM sds_send_queue WHERE customer_id = ? AND status = 'pending' ORDER BY shipment_date, id",
             [$customerId]
         );
+        $c = $this->sendRows($customer, $items, $db);
+        $_SESSION['_flash']['success'] = self::sendSummary($c, (string) $customer['regulatory_email']);
+        redirect('/sds-send-queue');
+    }
 
+    /**
+     * Re-check whether each unsent SDS is generated and ready to send
+     * (owner, 2026-12-14). Read-only: nothing is published or emailed.
+     */
+    public function recheck(): void
+    {
+        if (!can_read('sds_send_queue')) {
+            redirect('/sds-send-queue');
+        }
+        CSRF::validateRequest();
+        $db = Database::getInstance();
+        if (!SendQueueCheck::available($db)) {
+            $_SESSION['_flash']['error'] = 'Re-check needs migration 071: run update.sh.';
+            redirect('/sds-send-queue');
+        }
+        $customerId = (int) ($_POST['customer_id'] ?? 0);
+        try {
+            SDSAutoSendService::dismissNotRequiredPending($db);
+            $r = SendQueueCheck::checkAll($db, $customerId > 0 ? $customerId : null);
+            $_SESSION['_flash']['success'] = "Re-checked {$r['checked']} unsent SDS(s): {$r['ready']} ready to send"
+                . ($r['held'] > 0 ? ", {$r['held']} held (bulk publish cannot publish the product)" : '')
+                . ($r['not_ready'] > 0 ? ", {$r['not_ready']} not ready" : '')
+                . ($r['customer'] > 0 ? ", {$r['customer']} for a customer the automatic send skips" : '') . '.';
+        } catch (\Throwable $e) {
+            $_SESSION['_flash']['error'] = 'Re-check failed: ' . $e->getMessage();
+        }
+        redirect('/sds-send-queue' . ($customerId > 0 ? '#customer-' . $customerId : ''));
+    }
+
+    /**
+     * Send every unsent SDS that is ready (owner, 2026-12-14): re-checks
+     * first, then sends the ready rows per customer the way Send all does
+     * (the customer's languages; one sheet per product in the OSHA modes).
+     */
+    public function sendReady(): void
+    {
+        if (!can_edit('sds_send_queue')) {
+            redirect('/sds-send-queue');
+        }
+        CSRF::validateRequest();
+        $db = Database::getInstance();
+        if (!SendQueueCheck::available($db)) {
+            $_SESSION['_flash']['error'] = 'Send all ready needs migration 071: run update.sh.';
+            redirect('/sds-send-queue');
+        }
+        if (BulkPublishQueue::isRunning()) {
+            $_SESSION['_flash']['error'] = SDSAutoSendService::BULK_RUNNING_MESSAGE;
+            redirect('/sds-send-queue');
+        }
+        if (!self::takeSendLock($db)) {
+            $_SESSION['_flash']['error'] = self::SEND_BUSY_MESSAGE;
+            redirect('/sds-send-queue');
+        }
+        $customerId = (int) ($_POST['customer_id'] ?? 0);
+        SDSAutoSendService::dismissNotRequiredPending($db);
+        SendQueueCheck::checkAll($db, $customerId > 0 ? $customerId : null);
+
+        $rows = $db->fetchAll(
+            "SELECT * FROM sds_send_queue WHERE status = 'pending' AND check_status = ?"
+            . ($customerId > 0 ? ' AND customer_id = ?' : '') . " ORDER BY customer_id, shipment_date, id",
+            $customerId > 0 ? [SendQueueCheck::READY, $customerId] : [SendQueueCheck::READY]
+        );
+        if ($rows === []) {
+            $_SESSION['_flash']['info'] = 'Nothing is ready to send. The list below says why each SDS is not ready.';
+            redirect('/sds-send-queue');
+        }
+        $byCustomer = [];
+        foreach ($rows as $row) {
+            $byCustomer[(int) $row['customer_id']][] = $row;
+        }
+        $lines = [];
+        $total = ['sent' => 0, 'failed' => 0];
+        foreach ($byCustomer as $cid => $items) {
+            $customer = Customer::findById($cid);
+            if (!$customer || empty($customer['regulatory_email'])) {
+                continue;
+            }
+            $c = $this->sendRows($customer, $items, $db);
+            $total['sent'] += $c['sent'];
+            $total['failed'] += $c['failed'];
+            $lines[] = ($customer['ship_to_name'] ?: $customer['ship_to']) . ': ' . self::sendSummary($c, (string) $customer['regulatory_email']);
+        }
+        SendQueueCheck::checkAll($db, $customerId > 0 ? $customerId : null);
+        $_SESSION['_flash'][$total['failed'] > 0 ? 'error' : 'success'] = "Sent {$total['sent']} ready SDS(s). " . implode(' ', $lines);
+        redirect('/sds-send-queue');
+    }
+
+    /**
+     * Send queue rows of one customer (Send all, Send all ready): the
+     * customer's languages, one email per row, one sheet per product in the
+     * OSHA modes; held, unresolved and No-SDS-required rows are handled as
+     * before.
+     *
+     * @param list<array> $items pending sds_send_queue rows of $customer
+     * @return array{sent:int, failed:int, held:int, covered:int, not_required:int, not_sent:list<string>}
+     */
+    private function sendRows(array $customer, array $items, Database $db): array
+    {
         $sent = 0;
         $failed = 0;
         $held = 0;
@@ -263,6 +401,10 @@ class SDSSendQueueController
                 continue;
             }
 
+            // Still pending? (Sent or dismissed since this page loaded.)
+            if ($db->fetch("SELECT id FROM sds_send_queue WHERE id = ? AND status = 'pending'", [(int) $item['id']]) === null) {
+                continue;
+            }
             try {
                 $result = $this->sendEmail($customer, $fg, $sdsVersion, $item, $db, $languages);
                 $emailed[$stripped] = true;
@@ -270,7 +412,7 @@ class SDSSendQueueController
                     'status'      => 'sent',
                     'resolved_by' => current_user_id(),
                     'resolved_at' => date('Y-m-d H:i:s'),
-                ], 'id = ?', [(int) $item['id']]);
+                ], "id = ? AND status = 'pending'", [(int) $item['id']]);
                 $sent++;
                 if ($result['missing'] !== []) {
                     $notSent[] = $itemIdentifier . ' (' . implode(', ', array_map('strtoupper', $result['missing'])) . ')';
@@ -280,13 +422,33 @@ class SDSSendQueueController
             }
         }
 
-        $_SESSION['_flash']['success'] = "{$sent} SDS sent to {$customer['regulatory_email']}."
-            . ($failed > 0 ? " {$failed} could not be sent." : '')
-            . ($held > 0 ? " {$held} held: bulk publish cannot publish their product, so they were not sent (see Reason)." : '')
-            . ($covered > 0 ? " {$covered} more for a product already emailed above resolved with that email (the customer's send mode needs one sheet per product)." : '')
-            . ($notRequired > 0 ? " {$notRequired} dismissed: marked No SDS required (not a chemical)." : '')
-            . ($notSent !== [] ? ' Not published, so not sent: ' . implode('; ', $notSent) . '.' : '');
-        redirect('/sds-send-queue');
+        return ['sent' => $sent, 'failed' => $failed, 'held' => $held, 'covered' => $covered, 'not_required' => $notRequired, 'not_sent' => $notSent];
+    }
+
+    /** Shown when the hourly auto-send holds the send lock (2026-12-14). */
+    private const SEND_BUSY_MESSAGE = 'The hourly auto-send is sending SDSs right now. Try again in a minute, so no customer gets the same SDS twice.';
+
+    /**
+     * The lock the hourly auto-send holds while it sends
+     * (SDSAutoSendService::SEND_LOCK), so a send from this page and the
+     * cron's retry never email the same rows at once. Released when the
+     * request ends (the connection closes).
+     */
+    private static function takeSendLock(Database $db): bool
+    {
+        $r = $db->fetch("SELECT GET_LOCK(?, 0) AS g", [SDSAutoSendService::SEND_LOCK]);
+        return (int) ($r['g'] ?? 0) === 1;
+    }
+
+    /** Pure: the message for a sendRows() result. */
+    private static function sendSummary(array $c, string $email): string
+    {
+        return "{$c['sent']} SDS sent to {$email}."
+            . ($c['failed'] > 0 ? " {$c['failed']} could not be sent." : '')
+            . ($c['held'] > 0 ? " {$c['held']} held: bulk publish cannot publish their product, so they were not sent (see Why)." : '')
+            . ($c['covered'] > 0 ? " {$c['covered']} more for a product already emailed above resolved with that email (the customer's send mode needs one sheet per product)." : '')
+            . ($c['not_required'] > 0 ? " {$c['not_required']} dismissed: marked No SDS required (not a chemical)." : '')
+            . ($c['not_sent'] !== [] ? ' Not published, so not sent: ' . implode('; ', $c['not_sent']) . '.' : '');
     }
 
     public function dismiss(string $id): void

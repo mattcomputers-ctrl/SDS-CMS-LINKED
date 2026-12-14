@@ -25,6 +25,11 @@ class CSRF
     public static function generate(): string
     {
         if (session_status() !== PHP_SESSION_ACTIVE) {
+            // session_release() saved the session (token included) and
+            // unlocked it early: the stored token is still the right one.
+            if (!empty($_SESSION[self::SESSION_KEY])) {
+                return $_SESSION[self::SESSION_KEY];
+            }
             throw new \RuntimeException('Session must be active before generating a CSRF token.');
         }
 

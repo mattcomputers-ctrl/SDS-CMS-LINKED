@@ -32,7 +32,10 @@ class BulkPublishController
         if (is_readable('/proc/cpuinfo')) {
             $cpuinfo = file_get_contents('/proc/cpuinfo');
             if ($cpuinfo !== false) {
-                $count = substr_count($cpuinfo, 'processor');
+                // Only the "processor : N" lines: the old substr_count also
+                // matched model names such as "Common KVM processor" and
+                // doubled the count (2026-12-14).
+                $count = preg_match_all('/^processor\s*:/m', $cpuinfo);
                 if ($count > 0) {
                     return $count;
                 }
@@ -54,12 +57,22 @@ class BulkPublishController
         return 1;
     }
 
+    /** Pure: the automatic worker count for $cpus cores. */
+    public static function autoWorkerCount(int $cpus): int
+    {
+        return max(4, min(16, $cpus));
+    }
+
     /**
      * Determine worker count for bulk publishing.
      *
-     * Workers are I/O-bound (DB + TCPDF + disk), so we use a minimum of 8
-     * workers regardless of detected CPU cores, scaling up to 4× cores on
-     * larger machines.  Override via admin settings or config sds.publish_workers.
+     * Auto: one worker per CPU core, at least 4 and at most 16 (2026-12-14).
+     * It used to be 4x the cores with a floor of 8: 80 (or 160, with the old
+     * CPU miscount) workers on a 20-core VM, each a PHP process with its own
+     * database connection, which competed with MariaDB's buffer pool for RAM
+     * and could exhaust max_connections. Rendering is mostly CPU, so more
+     * workers than cores gained little. Override via admin settings or config
+     * sds.publish_workers.
      */
     public static function getWorkerCount(int $totalItems): int
     {
@@ -72,9 +85,7 @@ class BulkPublishController
             return min($configured, $totalItems);
         }
 
-        // Auto: 4× CPU cores with a floor of 8 (I/O-bound workload benefits
-        // from many concurrent workers even on single-core machines)
-        $workers = max(8, self::getCpuCount() * 4);
+        $workers = self::autoWorkerCount(self::getCpuCount());
 
         return min($workers, $totalItems);
     }
@@ -458,6 +469,7 @@ class BulkPublishController
             include dirname(__DIR__) . '/Views/errors/403.php';
             exit;
         }
+        session_release();   // 2026-12-14: the planner runs here; other tabs need not wait
 
         $db = Database::getInstance();
 
@@ -983,7 +995,10 @@ class BulkPublishController
         //
         // Resale import (2026-10-13): a raw material that already has a
         // resale SDS of its own is a candidate too, alias or not, so a sheet
-        // first published by hand is kept current. Only the alias
+        // first published by hand is kept current. Owner, 2026-12-14
+        // (migration 071): so is every CMS Resale GL item (raw_materials.
+        // is_resale, kept in step by the CMS sync), so its first resale SDS
+        // is created once the resale rules let it publish. Only the alias
         // representative (lowest id for the base, the row AliasResolver
         // resolves aliases to) carries the alias sheets.
         $candidates = $db->fetchAll(
@@ -1003,7 +1018,8 @@ class BulkPublishController
                  GROUP BY SUBSTRING_INDEX(r2.internal_code, '-', 1)
              ) rep ON rep.rep_id = rm.id
              WHERE " . \SDS\Models\RawMaterial::sqlNeedsSds('rm') . "
-               AND (rep.rep_id IS NOT NULL
+               AND (rep.rep_id IS NOT NULL" . (\SDS\Models\RawMaterial::hasIsResaleColumn($db) ? "
+                    OR rm.is_resale = 1" : '') . "
                     OR EXISTS (
                         SELECT 1 FROM sds_versions sv
                         WHERE sv.raw_material_id = rm.id

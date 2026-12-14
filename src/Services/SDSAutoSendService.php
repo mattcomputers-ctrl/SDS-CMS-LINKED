@@ -142,14 +142,27 @@ class SDSAutoSendService
             // not be sent, with the specific reason, to users with "SDS Not
             // Sent Notification" ticked; each once, again if its reason
             // changes. Before migration 069: the old count email.
+            $explainer = new NotSentExplainer($this->db);
             if (NotificationService::hasColumns($this->db)) {
                 try {
-                    $results['notified'] = NotificationService::notifyNotSent($this->db, null, $results['errors']);
+                    $results['notified'] = NotificationService::notifyNotSent($this->db, $explainer, $results['errors']);
                 } catch (\Throwable $e) {
                     $results['errors'][] = 'SDS Not Sent notification: ' . $e->getMessage();
                 }
             } elseif ($results['queued'] > 0) {
                 $this->notifyRegulatoryStaff($results['queued']);
+            }
+
+            // Owner, 2026-12-14 (migration 071): refresh the SDSs Not Sent
+            // page's ready / not ready status, with the same explainer (the
+            // bulk publish planner runs once). Only when something is pending.
+            if (SendQueueCheck::available($this->db)
+                && $this->db->fetch("SELECT id FROM sds_send_queue WHERE status = 'pending' LIMIT 1") !== null) {
+                try {
+                    $results['checked'] = SendQueueCheck::checkAll($this->db, null, $explainer)['checked'];
+                } catch (\Throwable $e) {
+                    $results['errors'][] = 'SDSs Not Sent check: ' . $e->getMessage();
+                }
             }
         } finally {
             $this->db->query("SELECT RELEASE_LOCK(?)", [self::SEND_LOCK]);
@@ -1151,7 +1164,9 @@ class SDSAutoSendService
         }
         if (!isset($blockedCache['fg'])) {
             $blockedCache['fg'] = [];
-            foreach (\SDS\Controllers\BulkPublishController::computeEligibleFinishedGoods($db)['blocked'] as $b) {
+            // Upstream mode: the same 'blocked' list without the alias-history
+            // scan the full mode does for 'incomplete' (2026-12-14).
+            foreach (\SDS\Controllers\BulkPublishController::computeEligibleFinishedGoods($db, true)['blocked'] as $b) {
                 $blockedCache['fg'][(int) $b['id']] = true;
             }
         }
@@ -1432,12 +1447,26 @@ class SDSAutoSendService
             : ['finished_good_id = ?', (int) $fg['id']];
     }
 
+    /**
+     * sds_versions columns a sender needs: everything but snapshot_json
+     * (tens of KB per row; reading it for every lookup made sends and
+     * checks slow on a large history, 2026-12-14).
+     */
+    public const SHEET_COLUMNS = 'id, finished_good_id, alias_id, raw_material_id, language, version, status, effective_date, '
+        . 'published_by, published_at, pdf_path, change_summary, is_deleted, deleted_by, deleted_at, created_by, created_at, updated_at';
+
+    /** SHEET_COLUMNS with a table alias ("sv.id, sv.finished_good_id, ..."). */
+    public static function sheetColumns(string $alias): string
+    {
+        return implode(', ', array_map(static fn (string $c): string => $alias . '.' . trim($c), explode(',', self::SHEET_COLUMNS)));
+    }
+
     /** Newest published own sheet of a target in $lang (finished good or resale raw material), or null. */
     public static function publishedBaseSheet(Database $db, array $fg, string $lang): ?array
     {
         [$where, $id] = self::baseSheetWhere($fg);
         return $db->fetch(
-            "SELECT * FROM sds_versions
+            "SELECT " . self::SHEET_COLUMNS . " FROM sds_versions
              WHERE {$where} AND alias_id IS NULL AND language = ? AND status = 'published' AND is_deleted = 0
              ORDER BY version DESC LIMIT 1",
             [$id, strtolower($lang)]

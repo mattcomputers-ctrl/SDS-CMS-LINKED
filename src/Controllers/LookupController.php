@@ -11,6 +11,7 @@ class LookupController
 {
     public function index(): void
     {
+        session_release();   // 2026-12-14: read-only page; other tabs need not wait
         $search  = trim($_GET['q'] ?? '');
         $page    = max(1, (int) ($_GET['page'] ?? 1));
         $perPage = 250;
@@ -48,7 +49,7 @@ class LookupController
         // product code falls back to the RM's internal_code when there
         // is no FG row.
         $version = $db->fetch(
-            "SELECT sv.*,
+            "SELECT " . \SDS\Services\SDSAutoSendService::sheetColumns('sv') . ",
                     fg.product_code AS fg_product_code,
                     rm.internal_code AS rm_internal_code,
                     a.customer_code AS alias_code
@@ -71,6 +72,7 @@ class LookupController
             $_SESSION['_flash']['error'] = 'PDF file not found.';
             redirect('/lookup');
         }
+        session_release();   // 2026-12-14: streaming a PDF need not block the user's other tabs
 
         // Audit the download
         $db->insert('audit_log', [

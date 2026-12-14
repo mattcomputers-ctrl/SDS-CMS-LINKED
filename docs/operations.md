@@ -433,8 +433,12 @@ sudo ls -l /proc/12345/fd/                # open file descriptors / sockets
   downloads `SDS_{code}_v{n}[_ESP].pdf` (SDS page and Lookup) and
   `PL_SDS_{code}_{Manufacturer}_v{n}[_ESP].pdf`, previews
   `SDS_{code}_{v{n}|draft}[_ESP].pdf`, export ZIP entries
-  `{code}-SDS{n}[_ESP].pdf`, shipped-SDS ZIP entries and auto-send
-  attachments `{item}_SDS[_ESP].pdf`, SDS Archive entries `{code}_v{n}[_ESP].pdf`
+  `{code}-SDS{n}[_ESP].pdf`, shipped-SDS ZIP entries `{item}_v{n}[_ESP].pdf`
+  (each pack variant keeps its own name), email attachments (shipment
+  emails and the SDS send queue, owner 2026-12-14) `{code}_v{n}[_ESP].pdf`
+  with the pack extension cut, so R1055-84 attaches `R1055_v3.pdf` and
+  `R1055_v3_ESP.pdf` (a different sheet that would get the same name in
+  one email gets `_2`), SDS Archive entries `{code}_v{n}[_ESP].pdf`
   (older `_es` and timestamped `_SDS_{lang}_…` files renamed in the ZIP from
   the version row). ZIP names keep `EN` for English
   (`SDS_Export_EN_…`, `SDS_Export_ESP_…`) so an English-only ZIP is told

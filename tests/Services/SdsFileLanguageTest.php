@@ -8,7 +8,12 @@
  * UVNG009_v3_ESP.pdf. Checks the helper, the stored name, the archive entry
  * of a file stored before the change (_es), and that every place an SDS PDF
  * is named for a user uses the helper: the three downloads, previews, both
- * export ZIPs, the shipped-SDS ZIP and auto-send attachments.
+ * export ZIPs, the shipped-SDS ZIP and email attachments.
+ *
+ * Email attachments and shipped-SDS ZIP entries (owner, 2026-12-14): no
+ * "SDS" in the name, the version and the language tag, like the stored
+ * file: R1055_v3.pdf / R1055_v3_ESP.pdf. Both email paths (shipment emails
+ * and the SDS send queue) attach every one of the customer's languages.
  *
  * Run: php tests/Services/SdsFileLanguageTest.php
  */
@@ -20,6 +25,7 @@ require_once $basePath . '/vendor/autoload.php';
 
 use SDS\Controllers\SdsArchiveController;
 use SDS\Services\PDFService;
+use SDS\Services\SDSAutoSendService;
 use SDS\Services\SDSPreviewResponse;
 
 $failures = 0;
@@ -65,7 +71,25 @@ check(SdsArchiveController::archiveEntryName('public/generated-pdfs/UVNG009_SDS_
 check(SdsArchiveController::archiveEntryName('public/generated-pdfs/UVNG009_SDS_es_20261001_120000.pdf', 2, 'fr') === 'UVNG009_SDS_es_20261001_120000.pdf', '... only when the stored language is the row\'s');
 check(SdsArchiveController::archiveEntryName('public/generated-pdfs/UVNG009_v12_es.pdf', 2, 'es') === 'UVNG009_v12_es.pdf', 'only the row\'s own version is matched');
 
-echo "\ne. Every naming site uses the helper\n";
+echo "\ne. Email attachments (SDSAutoSendService::attachmentName)\n";
+check(SDSAutoSendService::attachmentName('R1055', 3, 'en') === 'R1055_v3.pdf', 'English: R1055_v3.pdf', SDSAutoSendService::attachmentName('R1055', 3, 'en'));
+check(SDSAutoSendService::attachmentName('R1055', 3, 'es') === 'R1055_v3_ESP.pdf', 'Spanish: R1055_v3_ESP.pdf', SDSAutoSendService::attachmentName('R1055', 3, 'es'));
+check(SDSAutoSendService::attachmentName('R1055', 3, 'fr') === 'R1055_v3_FRA.pdf' && SDSAutoSendService::attachmentName('R1055', 3, 'de') === 'R1055_v3_DEU.pdf', 'French _FRA, German _DEU');
+check(SDSAutoSendService::attachmentName(' R1055-84 ', 12, 'ES') === 'R1055_v12_ESP.pdf', 'pack extension cut, spaces and case ignored', SDSAutoSendService::attachmentName(' R1055-84 ', 12, 'ES'));
+check(SDSAutoSendService::attachmentName('AB/12 X', 1, 'en') === 'AB_12_X_v1.pdf', 'unsafe characters become _', SDSAutoSendService::attachmentName('AB/12 X', 1, 'en'));
+check(SDSAutoSendService::attachmentName('-84', 2, 'en') === '-84_v2.pdf', 'nothing left after the cut: the whole code is kept', SDSAutoSendService::attachmentName('-84', 2, 'en'));
+check(!str_contains(SDSAutoSendService::attachmentName('R1055', 3, 'es'), 'SDS'), 'no "SDS" in the name');
+$used = [];
+$names = [
+    SDSAutoSendService::uniqueAttachmentName('R1055_v3.pdf', $used),
+    SDSAutoSendService::uniqueAttachmentName('R1055_v3.pdf', $used),
+    SDSAutoSendService::uniqueAttachmentName('R1055_v3.pdf', $used),
+    SDSAutoSendService::uniqueAttachmentName('R1055_v3_ESP.pdf', $used),
+];
+check($names === ['R1055_v3.pdf', 'R1055_v3_2.pdf', 'R1055_v3_3.pdf', 'R1055_v3_ESP.pdf'], 'a different sheet with the same name in one email: _2, _3 before .pdf', $names);
+check(array_keys($used) === ['R1055_v3.pdf', 'R1055_v3_2.pdf', 'R1055_v3_3.pdf', 'R1055_v3_ESP.pdf'], '... and every name used is recorded', array_keys($used));
+
+echo "\nf. Every naming site uses the helper\n";
 $src = static fn (string $rel): string => (string) file_get_contents($basePath . '/' . $rel);
 $sites = [
     'src/Controllers/SDSController.php'        => "sds_language_suffix((string) \$version['language']) . '.pdf';",
@@ -73,19 +97,112 @@ $sites = [
     'src/Controllers/PrivateLabelController.php' => "sds_language_suffix((string) \$version['language']) . '.pdf';",
     'src/Controllers/ExportController.php'     => "'-SDS' . \$v['version'] . sds_language_suffix((string) \$v['language']) . '.pdf';",
     'scripts/export-worker.php'                => "'-SDS' . \$v['version'] . sds_language_suffix((string) \$v['language']) . '.pdf';",
-    'src/Services/SDSAutoSendService.php'      => "'_SDS' . sds_language_suffix((string) \$lang) . '.pdf';",
+    'src/Services/SDSAutoSendService.php'      => "self::attachmentName((string) \$itemIdentifier, (int) (\$langVersion['version'] ?? 0), (string) \$lang)",
+    'src/Controllers/SDSSendQueueController.php' => "SDSAutoSendService::attachmentName((string) \$itemIdentifier, (int) (\$row['version'] ?? 0), \$lang)",
 ];
 foreach ($sites as $rel => $needle) {
     check(str_contains($src($rel), $needle), basename($rel) . ' names the PDF with the language tag');
 }
+$queue = $src('src/Controllers/SDSSendQueueController.php');
+check(!str_contains($queue, "'_SDS.pdf'") && str_contains($queue, 'foreach ($languages as $lang)') && str_contains($queue, 'Customer::getLanguages($customer)'),
+    'SDS send queue: every one of the customer\'s languages, not English only');
+check(!str_contains($src('src/Services/SDSAutoSendService.php'), "'_SDS'"), 'shipment emails: no _SDS left');
+check(str_contains($queue, "ensurePublished((int) \$alias['id'], current_user_id(), 'Published for the SDS send queue', \$db, ['en'])")
+    && str_contains($queue, 'AliasPublisher::onDisk(AliasPublisher::latestPerLanguage(AliasPublisher::publishedRows($full, $db), $wanted)) + $rows'),
+    'queue alias: English is the gate; other languages that cannot be published fall back to what is on disk');
+$migration = $src('migrations/068_send_log_language_list.sql');
+check(str_contains($migration, 'MODIFY COLUMN `language` VARCHAR(50)') && str_contains($migration, "('068_send_log_language_list')"),
+    'migration 068 widens sds_send_log.language for the comma list ("de,en,es,fr" = 11 characters)');
+check(substr_count($queue . $src('src/Services/SDSAutoSendService.php'), 'email sent but sds_send_log not written') === 2,
+    'a failed log write after the email went out is not reported as a failed send (queue and shipment emails)');
+
+echo "\ng. Queue holds (owner, 2026-12-14)\n";
+$fnBody = static function (string $file, string $sig): string {
+    $start = strpos($file, $sig);
+    if ($start === false) {
+        return '';
+    }
+    $next = strpos($file, "\n    public function ", $start + strlen($sig));
+    $nextPrivate = strpos($file, "\n    private function ", $start + strlen($sig));
+    $ends = array_filter([$next, $nextPrivate], static fn ($p) => $p !== false);
+    return substr($file, $start, ($ends !== [] ? min($ends) : strlen($file)) - $start);
+};
+foreach (['public function send(string $id)', 'public function sendForCustomer()'] as $sig) {
+    $body = $fnBody($queue, $sig);
+    $running = strpos($body, 'if (BulkPublishQueue::isRunning()) {');
+    $hold    = strpos($body, '$hold = SDSAutoSendService::bulkHoldReasonFor($fg, $db, $this->bulkBlocked);');
+    $find    = strpos($body, '$this->findPublishedSds(');
+    check($running !== false && $hold !== false && $find !== false && $running < $hold && $hold < $find
+        && str_contains($body, 'SDSAutoSendService::holdQueueRow($db, $item, $hold);'),
+        'queue ' . explode('(', substr($sig, 16))[0] . '(): waits for a running bulk publish, then holds and flags a product bulk publish cannot publish, before any alias is published or mail sent');
+}
+$auto = $src('src/Services/SDSAutoSendService.php');
+foreach (['private function processUnsentShipments(', 'private function retryPendingQueue(', 'public function catchUpCustomer(', 'public function sendForOrderKeys('] as $sig) {
+    $body = $fnBody($auto, $sig);
+    $hold = strpos($body, '$hold = $this->bulkHoldReason($fg);');
+    $find = strpos($body, '$this->getLatestPublishedSds(');
+    check($hold !== false && $find !== false && $hold < $find, 'auto-send ' . explode('(', substr($sig, strpos($sig, 'function ') + 9))[0] . '(): holds a product bulk publish cannot publish before any alias is published or mail sent');
+}
+check(str_contains($fnBody($auto, 'private function retryPendingQueue('), 'self::holdQueueRow($this->db, $item, $hold);'), 'the cron retry keeps a held item pending and flags it');
+check(str_contains($fnBody($auto, 'public function sendForOrderKeys('), "if (BulkPublishQueue::isRunning()) {\n            return ['emails_sent' => 0, 'queued' => 0, 'skipped' => 0, 'errors' => [self::BULK_RUNNING_MESSAGE]];"),
+    'send for selected orders: refused while a bulk publish runs');
+check(str_contains($fnBody($auto, 'public function catchUpCustomer('), '$deferForBulk = BulkPublishQueue::isRunning();') && str_contains($fnBody($auto, 'public function catchUpCustomer('), '$hold = self::WAITING_FOR_BULK_REASON;'),
+    'catch-up: while a bulk publish runs, lines are queued (Waiting) for the next auto-send');
+$pns = $fnBody($auto, 'public function processNewShipments(');
+check(strpos($pns, 'if (BulkPublishQueue::isRunning()) {') !== false && strpos($pns, 'if (BulkPublishQueue::isRunning()) {') < strpos($pns, '$this->processUnsentShipments(')
+    && str_contains($pns, "\$results['deferred'] = 'another bulk publish runner is active"),
+    'the cron auto-send is deferred (nothing stamped or retried) while another runner is active');
+$lockAt = strpos($pns, 'SELECT GET_LOCK(?, 0) AS g", [self::SEND_LOCK]');
+check($lockAt !== false && $lockAt < strpos($pns, '$this->processUnsentShipments(') && str_contains($pns, 'SELECT RELEASE_LOCK(?)", [self::SEND_LOCK]')
+    && strpos($pns, '} finally {') !== false,
+    'one auto-send at a time: a second sync finishing together defers instead of emailing the same shipments');
+$sfc = $fnBody($queue, 'public function sendForCustomer()');
+check(str_contains($sfc, "ORDER BY shipment_date, id") && str_contains($sfc, 'if ($onePerItem && isset($emailed[$stripped])) {')
+    && strpos($sfc, '$emailed[$stripped] = true;') > strpos($sfc, '$result = $this->sendEmail('),
+    'queue Send all: an OSHA-mode customer gets one email per product; later rows of it are resolved with that email');
+$bpq = $src('src/Services/BulkPublishQueue.php');
+check(str_contains($bpq, 'SELECT IS_USED_LOCK(?) AS holder, CONNECTION_ID() AS me') && str_contains($bpq, "(string) \$row['holder'] !== (string) \$row['me']"),
+    'a run is detected by its runner lock held by another connection (orphaned rows do not count; the runner\'s own post-job auto-send is not deferred)');
+check(str_contains($src('cron/bulk-publish.php'), 'if (!$bp_requiredFromCmsSync && !BulkPublishQueue::hasPending()) {'),
+    'a runner emails only after its last queued job, not between jobs');
+check(str_contains($src('cron/cms-sync.php'), "if (!empty(\$sendResults['deferred'])) {"), 'cms-sync logs a deferred auto-send');
+$holdFn = $fnBody($auto, 'public static function bulkHoldReasonFor(');
+check(str_contains($holdFn, "BulkPublishController::computeEligibleFinishedGoods(\$db)['blocked']") && str_contains($holdFn, "empty(\$fg['is_active'])")
+    && str_contains($holdFn, 'is_current = 1') && !str_contains($holdFn, "['version']"),
+    'the hold uses bulk publish\'s own check (blocked, inactive, no current formula), not version numbers');
+$noFormula = strpos($holdFn, 'is_current = 1');
+check(str_contains($holdFn, "BulkPublishController::computeEligibleResaleItems(\$db)['blocked']") && str_contains($holdFn, "FROM raw_materials WHERE SUBSTRING_INDEX(internal_code, '-', 1) = ? ORDER BY id ASC LIMIT 1")
+    && $noFormula < strpos($holdFn, "empty(\$fg['is_active'])"),
+    'a code with no current formula that is a raw material is judged by the resale check, as AliasResolver resolves it');
+foreach (['private function processUnsentShipments(', 'public function catchUpCustomer('] as $sig) {
+    $body = $fnBody($auto, $sig);
+    check(str_contains($body, "if (\$this->heldSendDue(\$customer, (int) \$fg['id'], \$itemName, \$row['date_shipped'] ?? null)) {")
+        && !str_contains($body, "\$row['date_shipped'] ?? null, null)"),
+        'auto-send ' . explode('(', substr($sig, strpos($sig, 'function ') + 9))[0] . '(): a held line is queued when a send is due against the newest published sheet (an OSHA update is not dropped)');
+}
+$due = $fnBody($auto, 'private function currentPublishedId(');
+check(str_contains($due, 'AliasPublisher::latestPerLanguage(AliasPublisher::publishedRows($alias, $this->db)') && !str_contains($due, 'ensurePublished'),
+    'the due check reads the published sheet without publishing anything');
+$retry = $fnBody($auto, 'private function retryPendingQueue(');
+check(str_contains($retry, "if ((\$customer['sds_send_mode'] ?? '') !== 'every_order') {") && str_contains($retry, "\$orders[\$planned[\$plannedKey]]['queue_ids'][] = (int) \$item['id'];"),
+    'retry: OSHA modes email an item once per run; its other held rows are resolved with that email');
+check(str_contains($retry, "'reason' => self::clampReason(\$this->sdsUnavailableReason()),"), 'retry: a Held/Waiting row that is no longer held but has no sheet shows the real reason');
+$sfo = $fnBody($auto, 'public function sendForOrderKeys(');
+$sfoHold = substr($sfo, strpos($sfo, '$hold = $this->bulkHoldReason($fg);'), 400);
+check(!str_contains($sfoHold, 'queueForReview') && str_contains($sfoHold, "\$results['held']"), 'send for selected orders: a held item is reported, not queued for the mode-based retry');
+check(substr_count($src('src/Controllers/CustomerController.php'), "item(s) held, not sent. Details: ") === 2, 'send for selected orders: the flash names held items even when other orders were sent or one failed');
 $report = $src('src/Controllers/ReportController.php');
-check(substr_count($report, "\$safeCode . '_SDS' . sds_language_suffix(") === 2, 'ReportController: both shipped-SDS ZIP entries');
+check(!str_contains($report, "'_SDS' . sds_language_suffix(")
+    && str_contains($report, "PDFService::versionedBaseName(\$safeCode, (int) \$row['version'], (string) \$lang) . '.pdf'")
+    && str_contains($report, "PDFService::versionedBaseName(\$safeCode, (int) \$v['version'], \$lang) . '.pdf'"),
+    'ReportController: both shipped-SDS ZIP entries are {item}_v{n}[_ESP].pdf');
 check(str_contains($report, "'_' . (sds_language_tag(\$exportLang) ?: 'EN')") && str_contains($src('scripts/export-worker.php'), "(sds_language_tag(\$language) ?: 'EN')"),
     'ZIP names: _ESP etc., EN kept so an English-only ZIP is told apart');
 check(str_contains($src('src/Controllers/SdsArchiveController.php'), 'self::archiveEntryName((string) $v[\'pdf_path\'], (int) $v[\'version\'], (string) $v[\'language\'])'), 'the archive names its entries');
 $old = [];
 foreach (['src/Controllers/SDSController.php', 'src/Controllers/LookupController.php', 'src/Controllers/PrivateLabelController.php', 'src/Controllers/ExportController.php',
-          'scripts/export-worker.php', 'src/Controllers/ReportController.php', 'src/Services/SDSAutoSendService.php', 'src/Services/SDSPreviewResponse.php', 'src/Services/PDFService.php'] as $rel) {
+          'scripts/export-worker.php', 'src/Controllers/ReportController.php', 'src/Services/SDSAutoSendService.php', 'src/Controllers/SDSSendQueueController.php',
+          'src/Services/SDSPreviewResponse.php', 'src/Services/PDFService.php'] as $rel) {
     if (preg_match('/[\'"]_[\'"] \. strtoupper\(\$(v\[\'language\'\]|lang|exportLang|language)\)|[\'"]_[\'"] \. \$version\[\'language\'\]|sanitize_filename\(\$lang\)/', $src($rel))) {
         $old[] = $rel;
     }

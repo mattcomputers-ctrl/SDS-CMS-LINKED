@@ -1055,7 +1055,8 @@ class ReportController
                 }
                 $safeCode = preg_replace('/[^a-zA-Z0-9_-]/', '_', $itemCode);
                 foreach ($rows as $lang => $row) {
-                    $zipName = $safeCode . '_SDS' . sds_language_suffix((string) $lang) . '.pdf';   // _ESP etc., nothing for English
+                    // R1055-84_v3.pdf / R1055-84_v3_ESP.pdf (owner, 2026-12-14); pack variants keep their own names.
+                    $zipName = \SDS\Services\PDFService::versionedBaseName($safeCode, (int) $row['version'], (string) $lang) . '.pdf';
                     if (isset($seen[$zipName])) {
                         continue;
                     }
@@ -1100,7 +1101,7 @@ class ReportController
                     $addedLangs[$lang] = true;
 
                     $safeCode = preg_replace('/[^a-zA-Z0-9_-]/', '_', $itemCode);
-                    $zipName  = $safeCode . '_SDS' . sds_language_suffix($lang) . '.pdf';
+                    $zipName  = \SDS\Services\PDFService::versionedBaseName($safeCode, (int) $v['version'], $lang) . '.pdf';   // R1055_v3.pdf / R1055_v3_ESP.pdf (owner, 2026-12-14)
                     if (isset($seen[$zipName])) continue;
                     $seen[$zipName] = true;
 

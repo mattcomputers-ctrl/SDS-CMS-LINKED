@@ -420,13 +420,16 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
 }
 
 /**
- * Post-job steps that must run AFTER every bulk publish job, so
- * customer notifications reflect the latest published SDSs:
+ * Post-job steps, run by a standalone runner after the LAST job of its
+ * drain (owner, 2026-12-14: nothing is emailed while a job is still
+ * pending), so customer notifications reflect the latest published SDSs:
  *
  *   - SDSAutoSendService::processNewShipments(null)
- *     Picks up shipments past the persisted auto_send.last_run_at
- *     watermark. Idempotent via sds_send_log, so running it after
- *     every job (and redundantly from cms-sync.php) is safe.
+ *     Picks up shipments not yet processed and retries the send queue.
+ *     A cms-sync auto-send at the same time is deferred: this runner
+ *     still holds the runner lock, and one auto-send runs at a time
+ *     (SDSAutoSendService::SEND_LOCK). The 'deferred' branch below only
+ *     fires when another auto-send holds that lock.
  *
  * Failures here MUST NOT propagate — the publish already succeeded
  * and the job is marked completed by the caller. Email-sending errors
@@ -444,6 +447,10 @@ function bp_runPostJobSteps(Database $db): void
         $errors  = (int) count($r['errors'] ?? []);
         $errTail = $errors > 0 ? ", {$errors} errors" : '';
         $heldTail = $held > 0 ? ", {$held} waiting for languages" : '';
+        if (!empty($r['deferred'])) {
+            echo "  Auto-send deferred: " . $r['deferred'] . ".\n";
+            return;
+        }
         echo "  Auto-send: {$sent} sent, {$queued} queued, {$skipped} skipped{$heldTail}{$errTail}\n";
     } catch (\Throwable $e) {
         echo "  Auto-send failed (non-fatal): " . $e->getMessage() . "\n";
@@ -552,7 +559,10 @@ try {
         // watermark right after this file returns — running it here too
         // causes duplicate sends because the null watermark falls back
         // to auto_send.last_run_at which may be stale.
-        if (!$bp_requiredFromCmsSync) {
+        // Owner, 2026-12-14: nothing is emailed while a job is still waiting
+        // (for example the hourly sync's, queued during this run): its
+        // publish may change the sheets. The last job of the drain sends.
+        if (!$bp_requiredFromCmsSync && !BulkPublishQueue::hasPending()) {
             bp_runPostJobSteps($bp_db);
         }
     }

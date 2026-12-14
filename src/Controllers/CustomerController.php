@@ -191,17 +191,31 @@ class CustomerController
         $result = $svc->sendForOrderKeys((int) $id, $orderKeys);
 
         if (!empty($result['errors'])) {
-            $_SESSION['_flash']['error'] = implode('; ', $result['errors']);
+            $msg = implode('; ', $result['errors']);
+            if (($result['held'] ?? 0) > 0) {
+                $msg .= " {$result['held']} item(s) held, not sent. Details: " . implode('; ', $result['skip_reasons'] ?? []);
+            }
+            $_SESSION['_flash']['error'] = $msg;
         } elseif ($result['emails_sent'] > 0) {
             $msg = "{$result['emails_sent']} email(s) sent.";
             if ($result['queued'] > 0) {
                 $msg .= " {$result['queued']} item(s) queued for review (no published SDS).";
             }
-            $_SESSION['_flash']['success'] = $msg;
+            // Owner, 2026-12-14: items held because bulk publish cannot
+            // publish their product are named, with the reason.
+            if (($result['held'] ?? 0) > 0) {
+                $msg .= " {$result['held']} item(s) held, not sent. Details: " . implode('; ', $result['skip_reasons'] ?? []);
+                $_SESSION['_flash']['error'] = $msg;
+            } else {
+                $_SESSION['_flash']['success'] = $msg;
+            }
         } else {
             $msg = 'No SDSs were sent for the selected orders.';
             if ($result['skipped'] > 0) {
                 $msg .= " {$result['skipped']} item(s) skipped.";
+            }
+            if (($result['held'] ?? 0) > 0) {
+                $msg .= " {$result['held']} item(s) held.";
             }
             if ($result['queued'] > 0) {
                 $msg .= " {$result['queued']} item(s) queued for review.";

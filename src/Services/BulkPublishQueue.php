@@ -68,6 +68,30 @@ class BulkPublishQueue
         return $row !== null && (int) ($row['g'] ?? 0) === 1;
     }
 
+    /**
+     * True while ANOTHER process's runner is draining jobs: it holds the
+     * runner lock for the whole run, workers and post-job auto-send
+     * included. A crashed runner's lock goes with its connection, so an
+     * orphaned 'running' row does not count. The runner's own connection
+     * is not "another run", so its post-job auto-send is not deferred.
+     */
+    public static function isRunning(): bool
+    {
+        $row = Database::getInstance()->fetch(
+            "SELECT IS_USED_LOCK(?) AS holder, CONNECTION_ID() AS me",
+            [self::LOCK_NAME]
+        );
+        return $row !== null && $row['holder'] !== null && (string) $row['holder'] !== (string) $row['me'];
+    }
+
+    /** True while a bulk publish job is still waiting to be run. */
+    public static function hasPending(): bool
+    {
+        return Database::getInstance()->fetch(
+            "SELECT id FROM bulk_publish_jobs WHERE status = 'pending' LIMIT 1"
+        ) !== null;
+    }
+
     public static function releaseLock(): void
     {
         Database::getInstance()->query(

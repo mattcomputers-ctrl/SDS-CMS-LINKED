@@ -202,6 +202,12 @@ try {
         // imported in THIS sync run — no emails for shipments that
         // arrived in an earlier run but weren't already handled.
         $sendResults = $autoSend->processNewShipments($timestamp);
+        if (!empty($sendResults['deferred'])) {
+            // Owner, 2026-12-14: another bulk publish runner is active (an
+            // admin run, or one draining after this sync's job), or another
+            // auto-send is; nothing was sent or stamped by this one.
+            echo "  Auto-send deferred: " . $sendResults['deferred'] . ".\n";
+        }
         echo "  Emails sent:     " . ($sendResults['emails_sent'] ?? 0) . "\n";
         echo "  Queued:          " . ($sendResults['queued'] ?? 0) . "\n";
         echo "  Skipped:         " . ($sendResults['skipped'] ?? 0) . "\n";

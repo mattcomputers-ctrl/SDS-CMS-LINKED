@@ -53,11 +53,23 @@ class SDSAutoSendService
     /** Rows per language from the last getLatestPublishedSds() for an alias (null for a finished good). */
     private ?array $lastAliasRows = null;
 
+    /** Finished good ids bulk publish cannot publish (bulkHoldReason()), loaded once per instance. */
+    private ?array $bulkBlocked = null;
+
     /**
      * How long a shipment line may wait for its product's other languages
      * (languagesCatchingUp), counted from the English sheet being sent.
      */
     public const LANGUAGE_CATCH_UP_HOURS = 24;
+
+    /** Queue reason for a catch-up line deferred because a bulk publish was running (owner, 2026-12-14). */
+    public const WAITING_FOR_BULK_REASON = 'Waiting: a bulk publish was running; the next auto-send sends this after it has finished.';
+
+    /** Shown when a send from the web is refused because a bulk publish is running (owner, 2026-12-14). */
+    public const BULK_RUNNING_MESSAGE = 'A bulk publish is running, or emailing customers after its last job. Send again in a few minutes, once it has finished, so the customer gets the sheets it is publishing.';
+
+    /** Named lock held by one auto-send at a time (two hourly syncs must not email the same shipments). */
+    public const SEND_LOCK = 'sds_auto_send';
 
     /** RawMaterial::sdsNotRequiredBases(), loaded once per run (migration 064). */
     private ?array $noSdsBases = null;
@@ -94,19 +106,43 @@ class SDSAutoSendService
             'errors'      => [],
             'retried'     => 0,
             'held'        => 0,
+            'deferred'    => null,
         ];
-        $this->resetNoSdsCache();
 
-        // Phase A: Process shipments not yet examined by auto-send
-        $this->processUnsentShipments($results);
-        $this->setLastRunTimestamp();
+        // Owner, 2026-12-14: nothing is sent while another process's bulk
+        // publish runner is active. Shipments stay unprocessed and queue rows
+        // pending; that runner's post-job auto-send, or the next sync, sends
+        // them. The runner's own post-job call is not deferred (isRunning()
+        // ignores the lock holder's own connection).
+        if (BulkPublishQueue::isRunning()) {
+            $results['deferred'] = 'another bulk publish runner is active; it emails after its last job, or the next sync does';
+            return $results;
+        }
+        // One auto-send at a time: two syncs finishing together would both
+        // pick the same unprocessed shipments and pending rows before either
+        // logs a send, and email them twice.
+        $lock = $this->db->fetch("SELECT GET_LOCK(?, 0) AS g", [self::SEND_LOCK]);
+        if ($lock === null || (int) ($lock['g'] ?? 0) !== 1) {
+            $results['deferred'] = 'another auto-send is running; it or the next sync sends these';
+            return $results;
+        }
 
-        // Phase B: Retry pending queue items whose SDS may now be available
-        $this->retryPendingQueue($results);
+        try {
+            $this->resetNoSdsCache();
 
-        // Phase C: Notify regulatory staff if items were queued
-        if ($results['queued'] > 0) {
-            $this->notifyRegulatoryStaff($results['queued']);
+            // Phase A: Process shipments not yet examined by auto-send
+            $this->processUnsentShipments($results);
+            $this->setLastRunTimestamp();
+
+            // Phase B: Retry pending queue items whose SDS may now be available
+            $this->retryPendingQueue($results);
+
+            // Phase C: Notify regulatory staff if items were queued
+            if ($results['queued'] > 0) {
+                $this->notifyRegulatoryStaff($results['queued']);
+            }
+        } finally {
+            $this->db->query("SELECT RELEASE_LOCK(?)", [self::SEND_LOCK]);
         }
 
         return $results;
@@ -190,6 +226,19 @@ class SDSAutoSendService
                 }
                 $this->queueForReview($customer, $row, "Finished good '{$fgProductCode}' not found in database");
                 $results['queued']++;
+                continue;
+            }
+
+            // Owner, 2026-12-14: a product bulk publish cannot publish is
+            // held (queued with the reason) when a send would be due.
+            $hold = $this->bulkHoldReason($fg);
+            if ($hold !== null) {
+                if ($this->heldSendDue($customer, (int) $fg['id'], $itemName, $row['date_shipped'] ?? null)) {
+                    $this->queueForReview($customer, $row, $hold);
+                    $results['queued']++;
+                } else {
+                    $results['skipped']++;
+                }
                 continue;
             }
 
@@ -487,7 +536,8 @@ class SDSAutoSendService
 
         $attachments = [];
         $tempFiles = [];
-        $seenAttachNames = [];
+        $seenPdfPaths = [];
+        $usedAttachNames = [];
 
         // For each item in the order, collect PDFs in all requested languages
         foreach ($items as $orderItem) {
@@ -498,12 +548,6 @@ class SDSAutoSendService
                 "SELECT * FROM aliases WHERE customer_code = ? LIMIT 1",
                 [$itemIdentifier]
             );
-
-            // Strip pack extension for filename (R1055-84 → R1055)
-            $displayCode = $alias
-                ? (str_contains($itemIdentifier, '-') ? substr($itemIdentifier, 0, strpos($itemIdentifier, '-')) : $itemIdentifier)
-                : $itemIdentifier;
-            $safeCode = preg_replace('/[^a-zA-Z0-9_-]/', '_', $displayCode);
 
             // Audit #53 / Q9: alias rows per language from the alias's own
             // sheet (published first when missing); null = not an alias.
@@ -538,13 +582,19 @@ class SDSAutoSendService
                     continue;
                 }
 
-                $attachName = $safeCode . '_SDS' . sds_language_suffix((string) $lang) . '.pdf';   // _ESP etc., nothing for English
-
-                // Deduplicate attachments (same item in multiple shipment lines)
-                if (isset($seenAttachNames[$attachName])) {
+                // The same sheet on several shipment lines (or for several
+                // pack sizes of one product) is attached once.
+                if (isset($seenPdfPaths[$pdfPath])) {
                     continue;
                 }
-                $seenAttachNames[$attachName] = true;
+                $seenPdfPaths[$pdfPath] = true;
+
+                // R1055_v3.pdf / R1055_v3_ESP.pdf (owner, 2026-12-14); a
+                // different sheet that would get the same name gets "_2".
+                $attachName = self::uniqueAttachmentName(
+                    self::attachmentName((string) $itemIdentifier, (int) ($langVersion['version'] ?? 0), (string) $lang),
+                    $usedAttachNames
+                );
 
                 $attachments[] = ['path' => $pdfPath, 'name' => $attachName];
             }
@@ -571,17 +621,61 @@ class SDSAutoSendService
         // Clean up temp PDFs
         foreach ($tempFiles as $f) { @unlink($f); }
 
-        // Log the send — one entry per item
+        // Log the send — one entry per item. The email has gone out: a
+        // failed log write must not reach the caller, which would queue the
+        // order as a failed send and email it again.
         foreach ($items as $orderItem) {
-            $this->db->insert('sds_send_log', [
-                'customer_id'      => (int) $customer['id'],
-                'finished_good_id' => (int) $orderItem['fg']['id'],
-                'item_identifier'  => $orderItem['item_identifier'],
-                'sds_version_id'   => (int) $orderItem['sds_version']['id'],
-                'language'         => implode(',', $languages),
-                'shipment_date'    => $shipmentDate,
-            ]);
+            try {
+                $this->db->insert('sds_send_log', [
+                    'customer_id'      => (int) $customer['id'],
+                    'finished_good_id' => (int) $orderItem['fg']['id'],
+                    'item_identifier'  => $orderItem['item_identifier'],
+                    'sds_version_id'   => (int) $orderItem['sds_version']['id'],
+                    'language'         => implode(',', $languages),
+                    'shipment_date'    => $shipmentDate,
+                ]);
+            } catch (\Throwable $e) {
+                error_log('SDS auto-send: email sent but sds_send_log not written for ' . $orderItem['item_identifier'] . ': ' . $e->getMessage());
+            }
         }
+    }
+
+    /**
+     * File name of an SDS PDF attached to a customer email (owner,
+     * 2026-12-14): the item code without its pack extension, then the
+     * sheet's own version and language tag, as in the stored file name
+     * (PDFService::versionedBaseName): R1055_v3.pdf for English,
+     * R1055_v3_ESP.pdf for Spanish. Used by shipment emails and the SDS
+     * send queue.
+     */
+    public static function attachmentName(string $itemCode, int $version, string $lang): string
+    {
+        $itemCode = trim($itemCode);
+        $code = (string) preg_replace('/[^a-zA-Z0-9_-]/', '_', strip_pack_extension($itemCode));
+        if ($code === '') {
+            $code = (string) preg_replace('/[^a-zA-Z0-9_-]/', '_', $itemCode);
+        }
+        return PDFService::versionedBaseName($code, $version, $lang) . '.pdf';
+    }
+
+    /**
+     * $name, or the first free "_2", "_3", ... variant of it (before
+     * ".pdf") when another sheet in the same email already has that name.
+     * The name returned is recorded in $used.
+     *
+     * @param array<string,true> $used names already in the email
+     */
+    public static function uniqueAttachmentName(string $name, array &$used): string
+    {
+        $hasPdf = str_ends_with(strtolower($name), '.pdf');
+        $stem   = $hasPdf ? substr($name, 0, -4) : $name;
+        $ext    = $hasPdf ? substr($name, -4) : '';
+        $candidate = $name;
+        for ($n = 2; isset($used[$candidate]); $n++) {
+            $candidate = $stem . '_' . $n . $ext;
+        }
+        $used[$candidate] = true;
+        return $candidate;
     }
 
     /**
@@ -652,6 +746,7 @@ class SDSAutoSendService
 
         $fgCache = [];
         $orders = [];
+        $planned = []; // customer::pack-stripped item => order key (OSHA modes)
 
         foreach ($pending as $item) {
             $itemIdentifier = (!empty($item['item_name']) && $item['item_name'] !== $item['item_code'])
@@ -670,8 +765,23 @@ class SDSAutoSendService
                 continue;
             }
 
+            // Owner, 2026-12-14: stays pending (flagged) until bulk publish can publish the product.
+            $hold = $this->bulkHoldReason($fg);
+            if ($hold !== null) {
+                self::holdQueueRow($this->db, $item, $hold);
+                continue;
+            }
+
             $sdsVersion = $this->getLatestPublishedSds((int) $fg['id'], $itemIdentifier);
             if ($sdsVersion === null) {
+                // A row held or deferred earlier that bulk publish can now
+                // publish, but that still has no sheet: show the real reason.
+                $reason = (string) ($item['reason'] ?? '');
+                if (!$this->aliasNotRequired && (str_starts_with($reason, 'Held:') || str_starts_with($reason, 'Waiting:'))) {
+                    $this->db->update('sds_send_queue', [
+                        'reason' => self::clampReason($this->sdsUnavailableReason()),
+                    ], "id = ? AND status = 'pending'", [(int) $item['id']]);
+                }
                 continue;
             }
 
@@ -694,6 +804,21 @@ class SDSAutoSendService
             }
 
             $orderKey = $item['customer_id'] . '::retry::' . $item['shipment_date'];
+            $strippedName = str_contains($itemIdentifier, '-') ? substr($itemIdentifier, 0, strpos($itemIdentifier, '-')) : $itemIdentifier;
+
+            // Every decision above is made before any email of this run goes
+            // out, so rows for one item on several shipment dates (held until
+            // bulk publish could publish it) would each pass shouldSend(). In
+            // the OSHA modes the customer needs the sheet once: the earliest
+            // row sends it and the later rows are resolved with that email.
+            if (($customer['sds_send_mode'] ?? '') !== 'every_order') {
+                $plannedKey = $item['customer_id'] . '::' . $strippedName;
+                if (isset($planned[$plannedKey]) && $planned[$plannedKey] !== $orderKey) {
+                    $orders[$planned[$plannedKey]]['queue_ids'][] = (int) $item['id'];
+                    continue;
+                }
+                $planned[$plannedKey] = $orderKey;
+            }
 
             if (!isset($orders[$orderKey])) {
                 $orders[$orderKey] = [
@@ -704,7 +829,6 @@ class SDSAutoSendService
                 ];
             }
 
-            $strippedName = str_contains($itemIdentifier, '-') ? substr($itemIdentifier, 0, strpos($itemIdentifier, '-')) : $itemIdentifier;
             $alreadyInOrder = false;
             foreach ($orders[$orderKey]['items'] as $existing) {
                 $existingStripped = str_contains($existing['item_identifier'], '-')
@@ -775,6 +899,9 @@ class SDSAutoSendService
         $fgCache = [];
         $orders = [];
         $this->resetNoSdsCache();
+        // Owner, 2026-12-14: while a bulk publish runs, nothing is sent; the
+        // lines are queued and the next auto-send's retry sends them after it.
+        $deferForBulk = BulkPublishQueue::isRunning();
 
         foreach ($shipments as $row) {
             $itemName = (!empty($row['item_name']) && $row['item_name'] !== $row['item_code'])
@@ -804,6 +931,21 @@ class SDSAutoSendService
                 }
                 $this->queueForReview($customer, $row, "Finished good '{$fgProductCode}' not found in database");
                 $results['queued']++;
+                continue;
+            }
+
+            // Owner, 2026-12-14: a product bulk publish cannot publish is held.
+            $hold = $this->bulkHoldReason($fg);
+            if ($hold === null && $deferForBulk) {
+                $hold = self::WAITING_FOR_BULK_REASON;
+            }
+            if ($hold !== null) {
+                if ($this->heldSendDue($customer, (int) $fg['id'], $itemName, $row['date_shipped'] ?? null)) {
+                    $this->queueForReview($customer, $row, $hold);
+                    $results['queued']++;
+                } else {
+                    $results['skipped']++;
+                }
                 continue;
             }
 
@@ -919,6 +1061,118 @@ class SDSAutoSendService
             'item_description' => $desc,
             'reason'           => $reason,
         ]);
+    }
+
+    /**
+     * Owner, 2026-12-14: an SDS is emailed (shipment emails, the cron's
+     * queue retry, catch-up, send for selected orders and the SDS send
+     * queue) only for a product the bulk publish cron can publish, judged
+     * by its own check (BulkPublishController::computeEligibleFinishedGoods):
+     * an active finished good with a current formula whose upstream raw
+     * materials are all reviewed and whose finished-good components are
+     * published or publishable. Otherwise its sheets can be out of date or
+     * missing languages that no run will complete, so the send is held and
+     * the queue row flagged "Held: ...". Versions are not compared: a run
+     * cancelled earlier can leave one language on an older version.
+     *
+     * A finished-good row without a current formula whose code is a raw
+     * material's is published by bulk publish as resale, as AliasResolver
+     * resolves it, so it is judged by the resale check instead.
+     *
+     * @param array{fg?: array<int,true>, resale?: array<int,true>}|null $blockedCache
+     *        the 'blocked' ids of each check, loaded on first use
+     * @return string|null why the send is held; null = it may be sent
+     */
+    public static function bulkHoldReasonFor(array $fg, Database $db, ?array &$blockedCache): ?string
+    {
+        $code = (string) ($fg['product_code'] ?? '');
+        $why  = 'Held: bulk publish cannot publish ' . $code;
+        $blockedCache ??= [];
+        if ($db->fetch('SELECT id FROM formulas WHERE finished_good_id = ? AND is_current = 1 LIMIT 1', [(int) $fg['id']]) === null) {
+            $rm = $db->fetch(
+                "SELECT id FROM raw_materials WHERE SUBSTRING_INDEX(internal_code, '-', 1) = ? ORDER BY id ASC LIMIT 1",
+                [$code]
+            );
+            if ($rm === null) {
+                return $why . ' (it has no current formula), so its sheets may be out of date.';
+            }
+            if (!isset($blockedCache['resale'])) {
+                $blockedCache['resale'] = [];
+                foreach (\SDS\Controllers\BulkPublishController::computeEligibleResaleItems($db)['blocked'] as $b) {
+                    $blockedCache['resale'][(int) $b['rm_id']] = true;
+                }
+            }
+            return isset($blockedCache['resale'][(int) $rm['id']])
+                ? $why . ' (resale: a raw material is not reviewed, or it has no composition), so its sheets may be out of date. SDS Review shows what is missing.'
+                : null;
+        }
+        if (empty($fg['is_active'])) {
+            return $why . ' (the product is inactive), so its sheets may be out of date.';
+        }
+        if (!isset($blockedCache['fg'])) {
+            $blockedCache['fg'] = [];
+            foreach (\SDS\Controllers\BulkPublishController::computeEligibleFinishedGoods($db)['blocked'] as $b) {
+                $blockedCache['fg'][(int) $b['id']] = true;
+            }
+        }
+        if (isset($blockedCache['fg'][(int) $fg['id']])) {
+            return $why . ' (a raw material in its formula is not reviewed, or a finished-good component is not published), so its sheets may be out of date. SDS Review shows what is missing.';
+        }
+        return null;
+    }
+
+    /**
+     * Whether a held line would be sent now: the mode check against the
+     * newest published default-language sheet, read without publishing
+     * anything. Nothing published = due (it would be queued without the hold).
+     */
+    private function heldSendDue(array $customer, int $fgId, string $itemIdentifier, ?string $shipmentDate): bool
+    {
+        $current = $this->currentPublishedId($fgId, $itemIdentifier);
+        return $current === null || $this->shouldSend($customer, $fgId, $itemIdentifier, $shipmentDate, $current);
+    }
+
+    /** Id of the sheet getLatestPublishedSds() would send, or null; never publishes. */
+    private function currentPublishedId(int $fgId, string $itemIdentifier): ?int
+    {
+        $alias = $this->db->fetch(
+            "SELECT id, customer_code, internal_code_base FROM aliases WHERE customer_code = ? LIMIT 1",
+            [$itemIdentifier]
+        );
+        $default = strtolower((string) App::config('sds.default_language', 'en'));
+        if ($alias) {
+            $rows = AliasPublisher::latestPerLanguage(AliasPublisher::publishedRows($alias, $this->db), [$default]);
+            return isset($rows[$default]['id']) ? (int) $rows[$default]['id'] : null;
+        }
+        $row = $this->db->fetch(
+            "SELECT id FROM sds_versions
+             WHERE finished_good_id = ? AND alias_id IS NULL AND status = 'published' AND is_deleted = 0 AND language = 'en'
+             ORDER BY version DESC LIMIT 1",
+            [$fgId]
+        );
+        return $row !== null ? (int) $row['id'] : null;
+    }
+
+    /** bulkHoldReasonFor() with this instance's cache (one eligibility load per run). */
+    private function bulkHoldReason(array $fg): ?string
+    {
+        return self::bulkHoldReasonFor($fg, $this->db, $this->bulkBlocked);
+    }
+
+    /**
+     * Flag a pending queue row as held: its reason becomes $hold followed
+     * by "Was: " and the reason it was queued for (kept across repeats).
+     */
+    public static function holdQueueRow(Database $db, array $item, string $hold): void
+    {
+        $orig = (string) ($item['reason'] ?? '');
+        if (str_starts_with($orig, 'Held:') || str_starts_with($orig, 'Waiting:')) {
+            $pos  = strpos($orig, ' Was: ');
+            $orig = $pos !== false ? substr($orig, $pos + 6) : '';
+        }
+        $db->update('sds_send_queue', [
+            'reason' => self::clampReason($hold . ($orig !== '' ? ' Was: ' . $orig : '')),
+        ], "id = ? AND status = 'pending'", [(int) $item['id']]);
     }
 
     /** Cut a queue reason to the sds_send_queue.reason width (500 chars). */
@@ -1086,7 +1340,12 @@ class SDSAutoSendService
                     'errors' => ['Customer not found or has no regulatory email.']];
         }
 
-        $results = ['emails_sent' => 0, 'queued' => 0, 'skipped' => 0, 'errors' => []];
+        // Owner, 2026-12-14: wait for a running bulk publish to finish.
+        if (BulkPublishQueue::isRunning()) {
+            return ['emails_sent' => 0, 'queued' => 0, 'skipped' => 0, 'errors' => [self::BULK_RUNNING_MESSAGE]];
+        }
+
+        $results = ['emails_sent' => 0, 'queued' => 0, 'skipped' => 0, 'held' => 0, 'errors' => []];
 
         $shipments = $this->db->fetchAll(
             "SELECT sd.* FROM shipment_detail sd
@@ -1134,6 +1393,17 @@ class SDSAutoSendService
                     ? "{$itemName} ({$fgProductCode}): no SDS required (not a chemical)"
                     : "{$itemName} ({$fgProductCode}): product not in database";
                 $results['skipped']++;
+                continue;
+            }
+
+            // Owner, 2026-12-14: a product bulk publish cannot publish is held.
+            // Reported to the person sending, not queued: the queue's retry
+            // applies the customer's send mode, which could resolve this
+            // deliberate resend without an email.
+            $hold = $this->bulkHoldReason($fg);
+            if ($hold !== null) {
+                $skipReasons[] = "{$itemName}: {$hold} Send it again once it can be published.";
+                $results['held'] = ($results['held'] ?? 0) + 1;
                 continue;
             }
 

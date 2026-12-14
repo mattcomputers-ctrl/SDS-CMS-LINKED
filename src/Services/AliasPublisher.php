@@ -288,7 +288,7 @@ final class AliasPublisher
     }
 
     /** Keep rows whose PDF exists on disk. */
-    private static function onDisk(array $rows): array
+    public static function onDisk(array $rows): array
     {
         $base = App::basePath() . '/';
         return array_filter($rows, static fn(array $r): bool => is_file($base . ltrim((string) $r['pdf_path'], '/')));

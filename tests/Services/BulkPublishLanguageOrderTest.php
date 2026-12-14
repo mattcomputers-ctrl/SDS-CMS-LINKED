@@ -359,7 +359,7 @@ $shouldAt = strpos($as, 'if (!$this->shouldSend($customer, (int) $fg[\'id\'], $i
 check($holdAt !== false && $shouldAt !== false && $holdAt < $shouldAt, 'auto-send checks the customer\'s languages before deciding to send');
 check(str_contains($as, "\$examined = array_values(array_filter(array_column(\$shipments, 'id'), static fn (\$id): bool => !isset(\$heldIds[(int) \$id])));")
     && str_contains($as, 'foreach (array_chunk($examined, 500) as $chunk) {'), 'a waiting line is not marked processed, so a later run sends it');
-check(!str_contains($runner, '$allProcessed') && str_contains($runner, 'bp_runPostJobSteps($bp_db);'), 'the runner still sends after every job (the hold is per line, in the database)');
+check(!str_contains($runner, '$allProcessed') && str_contains($runner, 'bp_runPostJobSteps($bp_db);'), 'the runner still sends after its jobs (the language hold is per line, in the database)');
 $view = $src('src/Views/admin/bulk-publish.php');
 check(str_contains($view, '<?php if ($totalEligible === 0 && (int) ($incompleteCount ?? 0) === 0): ?>'), 'Publish All is offered when only missing languages are due');
 $checklist = $src('docs/post-update-checklist.md');

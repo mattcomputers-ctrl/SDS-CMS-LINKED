@@ -382,10 +382,23 @@ print_header "Step 5: Updating PHP Dependencies"
 
 cd "$INSTALL_DIR"
 
-print_step "Running composer update..."
-COMPOSER_ALLOW_SUPERUSER=1 composer update --no-dev --optimize-autoloader 2>&1
-
-print_success "PHP dependencies updated."
+# Install exactly the versions in the committed composer.lock (the ones the
+# code was tested with). `composer update` re-resolved to whatever was newest
+# on every deploy, and since Composer started refusing versions with security
+# advisories during an update it stopped the whole update here, half done
+# (new code, no migrations). An install from the lock is not blocked that way.
+# If it still fails (network) and a vendor/ is already in place, carry on with
+# it rather than leave the update half applied.
+print_step "Installing PHP dependencies from composer.lock..."
+if COMPOSER_ALLOW_SUPERUSER=1 composer install --no-dev --optimize-autoloader --no-interaction 2>&1; then
+    print_success "PHP dependencies installed."
+elif [ -f "$INSTALL_DIR/vendor/autoload.php" ]; then
+    print_warn "composer install failed - keeping the PHP dependencies already installed in vendor/."
+    print_warn "The update continues. Re-run it later, or: cd $INSTALL_DIR && sudo composer install --no-dev"
+else
+    print_error "composer install failed and vendor/ is missing - the application cannot run without it."
+    exit 1
+fi
 
 # ============================================================
 # Step 6: Create any missing directories

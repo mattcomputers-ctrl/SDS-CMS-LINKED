@@ -18,6 +18,11 @@ sudo -u www-data git -C /var/www/sds-system reset --hard origin/main && \
 sudo bash /var/www/sds-system/update.sh
 ```
 
+- `update.sh` installs the PHP libraries at the versions in the committed
+  `composer.lock` (`composer install`). Until 2026-12-14 it ran `composer
+  update`, which Composer now refuses when every allowed version has a security
+  advisory, and that stopped the update half done. To upgrade a library, run
+  `composer update` on a test copy, test the PDFs and email, and commit the lock.
 - `update.sh` applies every new `migrations/*.sql` through the `mysql`
   client and records it in `schema_migrations`. Do not also run
   `php migrations/migrate.php`. Answer **Y** to its backup prompt whenever

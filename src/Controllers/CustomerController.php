@@ -192,8 +192,9 @@ class CustomerController
 
         if (!empty($result['errors'])) {
             $msg = implode('; ', $result['errors']);
-            if (($result['held'] ?? 0) > 0) {
-                $msg .= " {$result['held']} item(s) held, not sent. Details: " . implode('; ', $result['skip_reasons'] ?? []);
+            $notSent = (int) ($result['held'] ?? 0) + (int) ($result['unsent'] ?? 0);
+            if ($notSent > 0) {
+                $msg .= " {$notSent} item(s) not sent. Details: " . implode('; ', $result['skip_reasons'] ?? []);
             }
             $_SESSION['_flash']['error'] = $msg;
         } elseif ($result['emails_sent'] > 0) {
@@ -201,10 +202,12 @@ class CustomerController
             if ($result['queued'] > 0) {
                 $msg .= " {$result['queued']} item(s) queued for review (no published SDS).";
             }
-            // Owner, 2026-12-14: items held because bulk publish cannot
-            // publish their product are named, with the reason.
-            if (($result['held'] ?? 0) > 0) {
-                $msg .= " {$result['held']} item(s) held, not sent. Details: " . implode('; ', $result['skip_reasons'] ?? []);
+            // Owner, 2026-12-14: items not sent (held because bulk publish
+            // cannot publish their product, or with no PDF to attach) are
+            // named, with the reason.
+            $notSent = (int) ($result['held'] ?? 0) + (int) ($result['unsent'] ?? 0);
+            if ($notSent > 0) {
+                $msg .= " {$notSent} item(s) not sent. Details: " . implode('; ', $result['skip_reasons'] ?? []);
                 $_SESSION['_flash']['error'] = $msg;
             } else {
                 $_SESSION['_flash']['success'] = $msg;
@@ -214,8 +217,8 @@ class CustomerController
             if ($result['skipped'] > 0) {
                 $msg .= " {$result['skipped']} item(s) skipped.";
             }
-            if (($result['held'] ?? 0) > 0) {
-                $msg .= " {$result['held']} item(s) held.";
+            if (($result['held'] ?? 0) + ($result['unsent'] ?? 0) > 0) {
+                $msg .= ' ' . (($result['held'] ?? 0) + ($result['unsent'] ?? 0)) . ' item(s) not sent.';
             }
             if ($result['queued'] > 0) {
                 $msg .= " {$result['queued']} item(s) queued for review.";

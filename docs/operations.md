@@ -45,6 +45,11 @@ sudo bash /var/www/sds-system/update.sh
   (`cas_master.stot_se_not_specified`, `stot_re_not_specified`). Deploy with
   `update.sh`; until it runs the STOT tab hides the Not specified boxes and
   everything works as before. No bump is needed: a mark changes no printed text.
+- Migration 069 (2026-12-14) adds the notification ticks on Admin → Users,
+  `sds_send_queue.notified_reason` and `sds_publish_failures`. Deploy with
+  `update.sh` (it also adds the hourly `cron/daily-notifications.php` line);
+  until it runs, the Users pages, the emails and the 2am job behave as before.
+  See "Notification emails" below.
 - Migration 065 (2026-10-19) adds `bulk_publish_jobs.language_progress` for
   the queue page's "English done". Deploy with `update.sh`; nothing fails
   before it runs (the runner checks for the column, the page shows "—").
@@ -140,6 +145,36 @@ sudo -u www-data crontab -l | grep cms-sync
 The sync runs at `7 * * * *` (every hour at HH:07). The
 `cms_sync.interval_hours` setting only enforces the gate when set to a value
 greater than 1, so `1` means "fire every cron tick".
+
+---
+
+## Notification emails
+
+Ticked per user on Admin → Users → Edit (migration 069, owner 2026-12-14):
+
+- **SDS Not Sent Notification**: emailed by the hourly auto-send when a
+  shipped item's SDS could not be sent, with the specific reason (which raw
+  material, CAS or component). Each queue row once, again when its reason
+  changes (`sds_send_queue.notified_reason`). Count in cms-sync.log:
+  "Not-sent email: N shipment(s) reported".
+- **Missing information notification**: daily at 2am America/Chicago,
+  `cron/daily-notifications.php` (hourly line at :15; the script decides).
+
+```bash
+# Preview the 2am email (prints every user's HTML, sends nothing)
+cd /var/www/sds-system && sudo -u www-data php cron/daily-notifications.php --dry-run --force
+# Send it now (records today's date, so 2am does not send again today)
+cd /var/www/sds-system && sudo -u www-data php cron/daily-notifications.php --force
+# Last date sent, and the log
+sdsq "SELECT value FROM settings WHERE \`key\` = 'notifications.daily_last_sent'"
+sudo tail -50 /var/www/sds-system/storage/logs/cron-notifications.log
+# Who gets which email
+sdsq 'SELECT username, email, notify_sds_not_sent, notify_missing_info FROM users WHERE is_active = 1'
+```
+
+The why for a product bulk publish may publish but that has no sheet comes
+from `sds_publish_failures`: the latest bulk publish failure per sheet code and
+language, kept when a run ends (finished, workers died or stalled).
 
 ---
 

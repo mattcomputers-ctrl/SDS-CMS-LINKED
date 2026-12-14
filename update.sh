@@ -669,6 +669,21 @@ else
 fi
 
 # ============================================================
+# Step 11d: Ensure the daily notification cron job exists (2026-12-14)
+# ============================================================
+# Hourly: the script itself sends at the first run at or after 2am
+# America/Chicago (any server time zone, DST included) and stays quiet
+# otherwise. Recipients are ticked on Admin > Users (migration 069).
+print_step "Checking daily notification cron job..."
+if crontab -u www-data -l 2>/dev/null | grep -q 'cron/daily-notifications.php'; then
+    print_success "Daily notification cron job already installed."
+else
+    print_step "Installing daily notification cron job (hourly check, email at 2am Central)..."
+    ( crontab -u www-data -l 2>/dev/null; echo "# Daily notifications: missing information / SDS not sent email at 2am America/Chicago (hourly check)"; echo "15 * * * * cd $INSTALL_DIR && /usr/bin/php cron/daily-notifications.php >> storage/logs/cron-notifications.log 2>&1" ) | crontab -u www-data - 2>/dev/null
+    print_success "Daily notification cron job installed."
+fi
+
+# ============================================================
 # Step 12: Verification
 # ============================================================
 print_header "Step 12: Post-Update Verification"

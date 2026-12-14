@@ -918,10 +918,12 @@ class BulkPublishController
      * @param array<int,true>|null $reviewed  loadReviewedRmIds(), when already loaded
      * @return array<int,true> raw material id => true
      */
-    public static function rawMaterialsOnClearedSheets(Database $db, ?array $reviewed = null): array
+    public static function rawMaterialsOnClearedSheets(Database $db, ?array $reviewed = null, ?array $plan = null): array
     {
         $reviewed ??= \SDS\Services\SDSReadinessService::loadReviewedRmIds($db);
-        $plan     = self::computeEligibleFinishedGoods($db, true, $reviewed);
+        // $plan: a computeEligibleFinishedGoods($db, true, $reviewed) result
+        // the caller already has (the 2am notification), so the planner runs once.
+        $plan   ??= self::computeEligibleFinishedGoods($db, true, $reviewed);
         $blocked  = array_flip(array_column($plan['blocked'], 'id'));
         $out      = [];
         foreach ($plan['upstream_rms'] ?? [] as $fgId => $rmIds) {
@@ -1772,6 +1774,9 @@ class BulkPublishController
                 'errors'      => $allErrors,
                 'worker_logs' => $workerLogs,
             ];
+
+            // Kept for the SDS Not Sent email (migration 069).
+            \SDS\Services\PublishFailureLog::record(Database::getInstance(), $allErrors);
 
             // Clean up progress/manifest/stop-flag files (keep logs when
             // there were problems so operators can diagnose).

@@ -54,6 +54,32 @@ $userGroupId = $userGroupId ?? null;
             </div>
         </div>
 
+        <?php if (\SDS\Services\NotificationService::hasColumns(\SDS\Core\Database::getInstance())): ?>
+        <?php
+        $flagOn = static fn (string $k): bool => (string) old($k, (string) (int) ($item[$k] ?? 0)) === '1';
+        ?>
+        <fieldset class="form-group" style="margin-top:1rem">
+            <legend><strong>Email notifications</strong></legend>
+            <small class="text-muted">Sent to the email address above, so the user needs one.</small>
+            <div style="margin-top:.5rem">
+                <input type="hidden" name="notify_sds_not_sent" value="0">
+                <label>
+                    <input type="checkbox" name="notify_sds_not_sent" value="1" <?= $flagOn('notify_sds_not_sent') ? 'checked' : '' ?>>
+                    SDS Not Sent Notification
+                </label>
+                <br><small class="text-muted">An email each time a shipped item's SDS cannot be sent to the customer automatically, saying why (for example which raw material is missing information or which CAS needs a determination). Also the daily 2am list of shipments still unsent.</small>
+            </div>
+            <div style="margin-top:.5rem">
+                <input type="hidden" name="notify_missing_info" value="0">
+                <label>
+                    <input type="checkbox" name="notify_missing_info" value="1" <?= $flagOn('notify_missing_info') ? 'checked' : '' ?>>
+                    Missing information notification
+                </label>
+                <br><small class="text-muted">A daily email at 2am Central: raw materials missing information (they stop products from being published), products held by a component, and resale items blocked. With access to CAS Determinations, also pending CAS determinations, TSCA items and STOT target organs needing review. No email on a day with nothing to report.</small>
+            </div>
+        </fieldset>
+        <?php endif; ?>
+
         <div class="form-actions">
             <button type="submit" class="btn btn-primary"><?= $isEdit ? 'Update User' : 'Create User' ?></button>
             <a href="/admin/users" class="btn btn-outline">Cancel</a>

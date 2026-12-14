@@ -107,6 +107,7 @@ class SDSAutoSendService
             'retried'     => 0,
             'held'        => 0,
             'deferred'    => null,
+            'notified'    => 0,
         ];
 
         // Owner, 2026-12-14: nothing is sent while another process's bulk
@@ -137,8 +138,17 @@ class SDSAutoSendService
             // Phase B: Retry pending queue items whose SDS may now be available
             $this->retryPendingQueue($results);
 
-            // Phase C: Notify regulatory staff if items were queued
-            if ($results['queued'] > 0) {
+            // Phase C (owner, 2026-12-14): email the shipments whose SDS could
+            // not be sent, with the specific reason, to users with "SDS Not
+            // Sent Notification" ticked; each once, again if its reason
+            // changes. Before migration 069: the old count email.
+            if (NotificationService::hasColumns($this->db)) {
+                try {
+                    $results['notified'] = NotificationService::notifyNotSent($this->db, null, $results['errors']);
+                } catch (\Throwable $e) {
+                    $results['errors'][] = 'SDS Not Sent notification: ' . $e->getMessage();
+                }
+            } elseif ($results['queued'] > 0) {
                 $this->notifyRegulatoryStaff($results['queued']);
             }
         } finally {
@@ -306,32 +316,14 @@ class SDSAutoSendService
                     'item_identifier' => $itemName,
                     'fg'              => $fg,
                     'sds_version'     => $sdsVersion,
+                    'row'             => $row,
                 ];
             }
         }
 
         // Send one email per order with all PDFs attached
         foreach ($orders as $order) {
-            try {
-                $this->sendOrderEmail($order['customer'], $order['items'], $order['date_shipped']);
-                $results['emails_sent']++;
-            } catch (\Throwable $e) {
-                $results['errors'][] = "Send to {$order['customer']['ship_to']}: " . $e->getMessage();
-                // Queue failed items so the retry phase picks them up next run
-                foreach ($order['items'] as $orderItem) {
-                    $fakeRow = [
-                        'ship_to'               => $order['customer']['ship_to'] ?? '',
-                        'ship_to_name'           => $order['customer']['ship_to_name'] ?? '',
-                        'date_shipped'           => $order['date_shipped'],
-                        'item_code'              => $orderItem['fg']['product_code'] ?? $orderItem['item_identifier'],
-                        'item_name'              => $orderItem['item_identifier'],
-                        'item_name_description'  => $orderItem['fg']['description'] ?? '',
-                        'item_description'       => $orderItem['fg']['description'] ?? '',
-                    ];
-                    $this->queueForReview($order['customer'], $fakeRow, 'Email send failed — ' . $e->getMessage());
-                    $results['queued']++;
-                }
-            }
+            $this->sendOrderAndQueueFailures($order['customer'], $order, $results, "Send to {$order['customer']['ship_to']}");
         }
 
         // Mark every scanned row as examined — including skipped ones
@@ -525,7 +517,16 @@ class SDSAutoSendService
      * @param array $items     Array of ['item_identifier', 'fg', 'sds_version']
      * @param string|null $shipmentDate
      */
-    private function sendOrderEmail(array $customer, array $items, ?string $shipmentDate): void
+    /**
+     * Email one order's SDS PDFs. Returns the items that got no PDF (item
+     * identifier => reason), which are not logged as sent: an alias sheet
+     * that could not be published, or no published PDF file on the server.
+     * When no item has a PDF, nothing is emailed. Throws when the email
+     * itself fails.
+     *
+     * @return array<string,string>
+     */
+    private function sendOrderEmail(array $customer, array $items, ?string $shipmentDate): array
     {
         if (!MailService::isConfigured()) {
             throw new \RuntimeException('Mail not configured');
@@ -539,10 +540,16 @@ class SDSAutoSendService
         $seenPdfPaths = [];
         $usedAttachNames = [];
 
+        $unsent = [];
+
         // For each item in the order, collect PDFs in all requested languages
         foreach ($items as $orderItem) {
             $itemIdentifier = $orderItem['item_identifier'];
             $fg = $orderItem['fg'];
+            $itemAttached = false;
+            $aliasError = null;
+            $noRowLangs = [];
+            $noFileLangs = [];
 
             $alias = $this->db->fetch(
                 "SELECT * FROM aliases WHERE customer_code = ? LIMIT 1",
@@ -557,6 +564,7 @@ class SDSAutoSendService
                     $aliasRows = AliasPublisher::ensurePublished((int) $alias['id'], null, 'Auto-published for shipment SDS send', $this->db, $languages);
                 } catch (\Throwable $e) {
                     $aliasRows = []; // not publishable: attach nothing for this alias (never the base sheet)
+                    $aliasError = $e->getMessage();
                 }
             }
 
@@ -573,17 +581,20 @@ class SDSAutoSendService
                 }
 
                 if (!$langVersion) {
+                    $noRowLangs[] = strtoupper((string) $lang);
                     continue;
                 }
 
                 $pdfPath = $basePath . '/' . ltrim($langVersion['pdf_path'] ?? '', '/');
 
                 if (!file_exists($pdfPath)) {
+                    $noFileLangs[] = strtoupper((string) $lang);
                     continue;
                 }
 
                 // The same sheet on several shipment lines (or for several
                 // pack sizes of one product) is attached once.
+                $itemAttached = true;
                 if (isset($seenPdfPaths[$pdfPath])) {
                     continue;
                 }
@@ -598,11 +609,22 @@ class SDSAutoSendService
 
                 $attachments[] = ['path' => $pdfPath, 'name' => $attachName];
             }
+
+            // Owner, 2026-12-14: an item with no PDF is reported, never
+            // logged as sent (it used to vanish without a trace).
+            if (!$itemAttached) {
+                $code = strip_pack_extension((string) $itemIdentifier);
+                $unsent[(string) $itemIdentifier] = $aliasError !== null
+                    ? 'Alias SDS could not be published — ' . $aliasError
+                    : ($noFileLangs !== []
+                        ? 'SDS PDF missing — no published PDF file was found on the server for ' . $code . ' (' . implode(', ', $noFileLangs) . '). Republish it from its SDS page.'
+                        : 'SDS not published — ' . $code . ' has no published SDS in the customer\'s language(s) (' . implode(', ', $noRowLangs) . ').');
+            }
         }
 
         if (empty($attachments)) {
             foreach ($tempFiles as $f) { @unlink($f); }
-            return; // Nothing to send for this order
+            return $unsent; // Nothing to send for this order
         }
 
         // Build email
@@ -625,6 +647,9 @@ class SDSAutoSendService
         // failed log write must not reach the caller, which would queue the
         // order as a failed send and email it again.
         foreach ($items as $orderItem) {
+            if (isset($unsent[(string) $orderItem['item_identifier']])) {
+                continue;
+            }
             try {
                 $this->db->insert('sds_send_log', [
                     'customer_id'      => (int) $customer['id'],
@@ -636,6 +661,51 @@ class SDSAutoSendService
                 ]);
             } catch (\Throwable $e) {
                 error_log('SDS auto-send: email sent but sds_send_log not written for ' . $orderItem['item_identifier'] . ': ' . $e->getMessage());
+            }
+        }
+        return $unsent;
+    }
+
+    /**
+     * Phase A and catch-up: send one order; queue each item that was not
+     * sent (the email failed, or the item had no PDF) with its shipment
+     * line, so the retry and the SDS Not Sent email pick it up.
+     *
+     * @param array{items:list<array>, date_shipped:string} $order
+     */
+    private function sendOrderAndQueueFailures(array $customer, array $order, array &$results, string $label): void
+    {
+        $queue = function (array $orderItem, string $reason) use ($customer, $order, &$results): void {
+            $row = $orderItem['row'] ?? [
+                'ship_to'               => $customer['ship_to'] ?? '',
+                'ship_to_name'          => $customer['ship_to_name'] ?? '',
+                'date_shipped'          => $order['date_shipped'],
+                'item_code'             => $orderItem['fg']['product_code'] ?? $orderItem['item_identifier'],
+                'item_name'             => $orderItem['item_identifier'],
+                'item_name_description' => $orderItem['fg']['description'] ?? '',
+                'item_description'      => $orderItem['fg']['description'] ?? '',
+            ];
+            $this->queueForReview($customer, $row, $reason);
+            $results['queued']++;
+        };
+
+        try {
+            $unsent = $this->sendOrderEmail($customer, $order['items'], $order['date_shipped']);
+        } catch (\Throwable $e) {
+            $results['errors'][] = $label . ': ' . $e->getMessage();
+            // Queue failed items so the retry phase picks them up next run
+            foreach ($order['items'] as $orderItem) {
+                $queue($orderItem, 'Email send failed — ' . $e->getMessage());
+            }
+            return;
+        }
+        if (count($unsent) < count($order['items'])) {
+            $results['emails_sent']++;
+        }
+        foreach ($order['items'] as $orderItem) {
+            $why = $unsent[(string) $orderItem['item_identifier']] ?? null;
+            if ($why !== null) {
+                $queue($orderItem, $why);
             }
         }
     }
@@ -737,7 +807,7 @@ class SDSAutoSendService
              JOIN customers c ON c.id = q.customer_id
              WHERE q.status = 'pending' AND c.is_active = 1 AND c.regulatory_email IS NOT NULL AND c.regulatory_email != ''
                AND c.sds_send_active_since IS NOT NULL AND q.shipment_date >= c.sds_send_active_since
-             ORDER BY q.shipment_date"
+             ORDER BY q.shipment_date, q.id"
         );
 
         if (empty($pending)) {
@@ -774,13 +844,13 @@ class SDSAutoSendService
 
             $sdsVersion = $this->getLatestPublishedSds((int) $fg['id'], $itemIdentifier);
             if ($sdsVersion === null) {
-                // A row held or deferred earlier that bulk publish can now
-                // publish, but that still has no sheet: show the real reason.
-                $reason = (string) ($item['reason'] ?? '');
-                if (!$this->aliasNotRequired && (str_starts_with($reason, 'Held:') || str_starts_with($reason, 'Waiting:'))) {
-                    $this->db->update('sds_send_queue', [
-                        'reason' => self::clampReason($this->sdsUnavailableReason()),
-                    ], "id = ? AND status = 'pending'", [(int) $item['id']]);
+                // Still no sheet: the row shows today's reason (a held or
+                // deferred row bulk publish can now publish, an item that
+                // resolves since it was queued, an alias failing another
+                // gate), so the SDS Not Sent email reports the change.
+                $now = self::clampReason($this->sdsUnavailableReason());
+                if (!$this->aliasNotRequired && $now !== (string) ($item['reason'] ?? '')) {
+                    $this->db->update('sds_send_queue', ['reason' => $now], "id = ? AND status = 'pending'", [(int) $item['id']]);
                 }
                 continue;
             }
@@ -815,6 +885,7 @@ class SDSAutoSendService
                 $plannedKey = $item['customer_id'] . '::' . $strippedName;
                 if (isset($planned[$plannedKey]) && $planned[$plannedKey] !== $orderKey) {
                     $orders[$planned[$plannedKey]]['queue_ids'][] = (int) $item['id'];
+                    $orders[$planned[$plannedKey]]['ids_by_item'][$strippedName][] = (int) $item['id'];
                     continue;
                 }
                 $planned[$plannedKey] = $orderKey;
@@ -848,6 +919,7 @@ class SDSAutoSendService
                 ];
             }
             $orders[$orderKey]['queue_ids'][] = (int) $item['id'];
+            $orders[$orderKey]['ids_by_item'][$strippedName][] = (int) $item['id'];
         }
 
         foreach ($orders as $order) {
@@ -855,21 +927,44 @@ class SDSAutoSendService
                 continue;
             }
             try {
-                $this->sendOrderEmail($order['customer'], $order['items'], $order['date_shipped']);
-                $results['emails_sent']++;
+                $unsent = $this->sendOrderEmail($order['customer'], $order['items'], $order['date_shipped']);
             } catch (\Throwable $e) {
                 $results['errors'][] = 'Queue retry: ' . $e->getMessage();
+                // The rows stay pending; their reason says the email failed,
+                // so the SDS Not Sent email reports it. A row that already
+                // says so keeps its first message: server replies carry
+                // per-attempt IDs and would re-report it every hour.
+                $reason = self::clampReason('Email send failed — ' . $e->getMessage());
+                foreach ($order['queue_ids'] as $qId) {
+                    $this->db->update('sds_send_queue', ['reason' => $reason],
+                        "id = ? AND status = 'pending' AND (reason IS NULL OR reason NOT LIKE 'Email send failed%')", [$qId]);
+                }
                 continue;
+            }
+            if (count($unsent) < count($order['items'])) {
+                $results['emails_sent']++;
+            }
+            $unsentByStripped = [];
+            foreach ($unsent as $identifier => $why) {
+                $unsentByStripped[strip_pack_extension((string) $identifier)] = $why;
             }
 
             $now = date('Y-m-d H:i:s');
-            foreach ($order['queue_ids'] as $qId) {
-                $this->db->update('sds_send_queue', [
-                    'status'      => 'sent',
-                    'resolved_at' => $now,
-                ], 'id = ?', [$qId]);
+            foreach ($order['ids_by_item'] ?? [] as $stripped => $ids) {
+                $why = $unsentByStripped[(string) $stripped] ?? null;
+                foreach ($ids as $qId) {
+                    if ($why !== null) {
+                        // No PDF for this item: it stays pending with the reason.
+                        $this->db->update('sds_send_queue', ['reason' => self::clampReason($why)], "id = ? AND status = 'pending'", [$qId]);
+                        continue;
+                    }
+                    $this->db->update('sds_send_queue', [
+                        'status'      => 'sent',
+                        'resolved_at' => $now,
+                    ], 'id = ?', [$qId]);
+                    $results['retried']++;
+                }
             }
-            $results['retried'] += count($order['queue_ids']);
         }
     }
 
@@ -992,30 +1087,13 @@ class SDSAutoSendService
                     'item_identifier' => $itemName,
                     'fg'              => $fg,
                     'sds_version'     => $sdsVersion,
+                    'row'             => $row,
                 ];
             }
         }
 
         foreach ($orders as $order) {
-            try {
-                $this->sendOrderEmail($order['customer'], $order['items'], $order['date_shipped']);
-                $results['emails_sent']++;
-            } catch (\Throwable $e) {
-                $results['errors'][] = "Order {$order['order_number']}: " . $e->getMessage();
-                foreach ($order['items'] as $orderItem) {
-                    $fakeRow = [
-                        'ship_to'               => $customer['ship_to'] ?? '',
-                        'ship_to_name'           => $customer['ship_to_name'] ?? '',
-                        'date_shipped'           => $order['date_shipped'],
-                        'item_code'              => $orderItem['fg']['product_code'] ?? $orderItem['item_identifier'],
-                        'item_name'              => $orderItem['item_identifier'],
-                        'item_name_description'  => $orderItem['fg']['description'] ?? '',
-                        'item_description'       => $orderItem['fg']['description'] ?? '',
-                    ];
-                    $this->queueForReview($customer, $fakeRow, 'Email send failed — ' . $e->getMessage());
-                    $results['queued']++;
-                }
-            }
+            $this->sendOrderAndQueueFailures($customer, $order, $results, "Order {$order['order_number']}");
         }
 
         return $results;
@@ -1299,8 +1377,8 @@ class SDSAutoSendService
         return self::resolveProductCode($this->db, $code);
     }
 
-    /** This service's resolution order (static so dismissNotRequiredPending() uses the same one). */
-    private static function resolveProductCode(Database $db, string $code): ?string
+    /** This service's resolution order (static so dismissNotRequiredPending() and NotSentExplainer use the same one). */
+    public static function resolveProductCode(Database $db, string $code): ?string
     {
         // Try full code as an alias first (aliases store the pack extension)
         $alias = $db->fetch("SELECT internal_code_base FROM aliases WHERE customer_code = ? LIMIT 1", [$code]);
@@ -1345,7 +1423,7 @@ class SDSAutoSendService
             return ['emails_sent' => 0, 'queued' => 0, 'skipped' => 0, 'errors' => [self::BULK_RUNNING_MESSAGE]];
         }
 
-        $results = ['emails_sent' => 0, 'queued' => 0, 'skipped' => 0, 'held' => 0, 'errors' => []];
+        $results = ['emails_sent' => 0, 'queued' => 0, 'skipped' => 0, 'held' => 0, 'unsent' => 0, 'errors' => []];
 
         $shipments = $this->db->fetchAll(
             "SELECT sd.* FROM shipment_detail sd
@@ -1454,8 +1532,14 @@ class SDSAutoSendService
 
         foreach ($orders as $order) {
             try {
-                $this->sendOrderEmail($order['customer'], $order['items'], $order['date_shipped']);
-                $results['emails_sent']++;
+                $unsent = $this->sendOrderEmail($order['customer'], $order['items'], $order['date_shipped']);
+                if (count($unsent) < count($order['items'])) {
+                    $results['emails_sent']++;
+                }
+                foreach ($unsent as $identifier => $why) {
+                    $skipReasons[] = "{$identifier}: {$why}";
+                    $results['unsent'] = ($results['unsent'] ?? 0) + 1;
+                }
             } catch (\Throwable $e) {
                 $results['errors'][] = "Order {$order['order_number']}: " . $e->getMessage();
             }

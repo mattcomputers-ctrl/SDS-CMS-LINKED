@@ -186,11 +186,11 @@ check(str_contains($due, 'AliasPublisher::latestPerLanguage(AliasPublisher::publ
 $retry = $fnBody($auto, 'private function retryPendingQueue(');
 check(str_contains($retry, "if ((\$customer['sds_send_mode'] ?? '') !== 'every_order') {") && str_contains($retry, "\$orders[\$planned[\$plannedKey]]['queue_ids'][] = (int) \$item['id'];"),
     'retry: OSHA modes email an item once per run; its other held rows are resolved with that email');
-check(str_contains($retry, "'reason' => self::clampReason(\$this->sdsUnavailableReason()),"), 'retry: a Held/Waiting row that is no longer held but has no sheet shows the real reason');
+check(str_contains($retry, '$now = self::clampReason($this->sdsUnavailableReason());'), 'retry: a row that is no longer held but has no sheet shows the real reason');
 $sfo = $fnBody($auto, 'public function sendForOrderKeys(');
 $sfoHold = substr($sfo, strpos($sfo, '$hold = $this->bulkHoldReason($fg);'), 400);
 check(!str_contains($sfoHold, 'queueForReview') && str_contains($sfoHold, "\$results['held']"), 'send for selected orders: a held item is reported, not queued for the mode-based retry');
-check(substr_count($src('src/Controllers/CustomerController.php'), "item(s) held, not sent. Details: ") === 2, 'send for selected orders: the flash names held items even when other orders were sent or one failed');
+check(substr_count($src('src/Controllers/CustomerController.php'), "item(s) not sent. Details: ") === 2, 'send for selected orders: the flash names items not sent even when other orders were sent or one failed');
 $report = $src('src/Controllers/ReportController.php');
 check(!str_contains($report, "'_SDS' . sds_language_suffix(")
     && str_contains($report, "PDFService::versionedBaseName(\$safeCode, (int) \$row['version'], (string) \$lang) . '.pdf'")

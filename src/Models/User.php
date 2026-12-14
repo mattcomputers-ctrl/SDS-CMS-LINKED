@@ -28,7 +28,7 @@ class User
         $db = Database::getInstance();
         $row = $db->fetch(
             "SELECT id, username, email, display_name, is_active,
-                    created_at, updated_at, last_login
+                    created_at, updated_at, last_login" . self::notificationColumnsSql() . "
              FROM users WHERE id = ?",
             [$id]
         );
@@ -124,7 +124,7 @@ class User
 
         if ($afterId !== null && $afterSortValue !== null) {
             $sql = "SELECT id, username, email, display_name, is_active,
-                           created_at, updated_at, last_login
+                           created_at, updated_at, last_login" . self::notificationColumnsSql() . "
                     FROM users
                     {$whereSQL}
                     ORDER BY `{$sort}` {$dir}, id {$dir}
@@ -134,7 +134,7 @@ class User
             $offset = ($page - 1) * $perPage;
 
             $sql = "SELECT id, username, email, display_name, is_active,
-                           created_at, updated_at, last_login
+                           created_at, updated_at, last_login" . self::notificationColumnsSql() . "
                     FROM users
                     {$whereSQL}
                     ORDER BY `{$sort}` {$dir}, id {$dir}
@@ -222,6 +222,9 @@ class User
             'display_name'  => trim($data['display_name'] ?? ''),
             'is_active'     => isset($data['is_active']) ? (int) $data['is_active'] : 1,
         ];
+        foreach (self::notificationFlags($data, $email) as $flag => $on) {
+            $insertData[$flag] = $on;
+        }
 
         $id = $db->insert('users', $insertData);
         return (int) $id;
@@ -275,6 +278,13 @@ class User
 
         if (isset($data['is_active'])) {
             $updateData['is_active'] = (int) $data['is_active'];
+        }
+
+        $emailAfter = array_key_exists('email', $updateData)
+            ? (string) ($updateData['email'] ?? '')
+            : (string) ($db->fetch("SELECT email FROM users WHERE id = ?", [$id])['email'] ?? '');
+        foreach (self::notificationFlags($data, $emailAfter) as $flag => $on) {
+            $updateData[$flag] = $on;
         }
 
         // Only re-hash if password provided and non-empty
@@ -347,5 +357,37 @@ class User
     {
         $db = Database::getInstance();
         $db->update('users', ['last_login' => date('Y-m-d H:i:s')], 'id = ?', [$id]);
+    }
+
+    /**
+     * Notification flags posted by the user form (migration 069): flag => 0|1
+     * for each flag present in $data. A ticked flag needs an email address.
+     * Nothing before migration 069 has added the columns.
+     *
+     * @return array<string,int>
+     */
+    private static function notificationFlags(array $data, string $email): array
+    {
+        if (!\SDS\Services\NotificationService::hasColumns(Database::getInstance())) {
+            return [];
+        }
+        $out = [];
+        foreach (\SDS\Services\NotificationService::FLAGS as $flag) {
+            if (array_key_exists($flag, $data)) {
+                $out[$flag] = !empty($data[$flag]) ? 1 : 0;
+            }
+        }
+        if (array_sum($out) > 0 && trim($email) === '') {
+            throw new \InvalidArgumentException('A notification needs an email address: enter one, or untick the notifications.');
+        }
+        return $out;
+    }
+
+    /** ", notify_sds_not_sent, notify_missing_info" once migration 069 has added them, else "". */
+    private static function notificationColumnsSql(): string
+    {
+        return \SDS\Services\NotificationService::hasColumns(Database::getInstance())
+            ? ', ' . implode(', ', \SDS\Services\NotificationService::FLAGS)
+            : '';
     }
 }

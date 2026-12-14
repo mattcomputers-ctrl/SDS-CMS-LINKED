@@ -10,7 +10,7 @@
 
 <table class="table">
     <thead>
-        <tr><th>Username</th><th>Display Name</th><th>Email</th><th>Permission Group</th><th>Active</th><th>Last Login</th><th>Actions</th></tr>
+        <tr><th>Username</th><th>Display Name</th><th>Email</th><th>Permission Group</th><th>Active</th><th>Notifications</th><th>Last Login</th><th>Actions</th></tr>
     </thead>
     <tbody>
     <?php foreach ($items as $item): ?>
@@ -33,6 +33,15 @@
                 ?>
             </td>
             <td><?= (int) $item['is_active'] ? 'Yes' : 'No' ?></td>
+            <td>
+                <?php
+                $notes = array_filter([
+                    !empty($item['notify_sds_not_sent']) ? 'SDS not sent' : null,
+                    !empty($item['notify_missing_info']) ? 'Missing info' : null,
+                ]);
+                echo $notes ? e(implode(', ', $notes)) : '<span class="text-muted">—</span>';
+                ?>
+            </td>
             <td><?= $item['last_login'] ? format_date($item['last_login'], 'm/d/Y H:i') : 'Never' ?></td>
             <td><a href="/admin/users/<?= (int) $item['id'] ?>/edit" class="btn btn-sm">Edit</a></td>
         </tr>

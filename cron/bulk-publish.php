@@ -360,6 +360,7 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
             echo "  [" . date('H:i:s') . "] WARNING: no publish-worker processes alive "
                 . "(progress: {$totalProcessed}/{$totalTotal}) — aborting poll loop.\n";
             $recordLanguages($processedBy, true);
+            \SDS\Services\PublishFailureLog::record($db, $errors, $jobId);
             foreach (array_merge($batchFiles, $progressFiles) as $file) { @unlink($file); }
             throw new \RuntimeException(sprintf(
                 'Workers died before marking complete: %d/%d processed (published=%d, failed=%d). '
@@ -372,6 +373,7 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
             echo "  [" . date('H:i:s') . "] WARNING: no progress for {$stalledFor}s "
                 . "(workers alive: {$workersAlive}) — aborting poll loop.\n";
             $recordLanguages($processedBy, true);
+            \SDS\Services\PublishFailureLog::record($db, $errors, $jobId);
             foreach (array_merge($batchFiles, $progressFiles) as $file) { @unlink($file); }
             throw new \RuntimeException(sprintf(
                 'Stalled: no progress for %ds with %d workers alive. Remaining work will be '
@@ -405,6 +407,10 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
             echo "    ... and " . (count($errors) - $shown) . " more (see worker log files in storage/logs).\n";
         }
     }
+
+    // Kept for the SDS Not Sent email (migration 069): why a product bulk
+    // publish may publish still has no sheet. The progress files go next.
+    \SDS\Services\PublishFailureLog::record($db, $errors, $jobId);
 
     foreach (array_merge($batchFiles, $progressFiles) as $file) {
         @unlink($file);
@@ -451,7 +457,8 @@ function bp_runPostJobSteps(Database $db): void
             echo "  Auto-send deferred: " . $r['deferred'] . ".\n";
             return;
         }
-        echo "  Auto-send: {$sent} sent, {$queued} queued, {$skipped} skipped{$heldTail}{$errTail}\n";
+        $notifiedTail = (int) ($r['notified'] ?? 0) > 0 ? ', ' . (int) $r['notified'] . ' reported in the SDS Not Sent email' : '';
+        echo "  Auto-send: {$sent} sent, {$queued} queued, {$skipped} skipped{$heldTail}{$notifiedTail}{$errTail}\n";
     } catch (\Throwable $e) {
         echo "  Auto-send failed (non-fatal): " . $e->getMessage() . "\n";
     }

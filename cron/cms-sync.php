@@ -219,6 +219,10 @@ try {
         if (($sendResults['retried'] ?? 0) > 0) {
             echo "  Queue retried:   " . $sendResults['retried'] . "\n";
         }
+        if (($sendResults['notified'] ?? 0) > 0) {
+            // Owner, 2026-12-14: SDS Not Sent email (users with the flag ticked).
+            echo "  Not-sent email:  " . $sendResults['notified'] . " shipment(s) reported\n";
+        }
         if (!empty($sendResults['errors'])) {
             echo "  Send errors (" . count($sendResults['errors']) . "):\n";
             foreach ($sendResults['errors'] as $err) {

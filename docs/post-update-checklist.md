@@ -584,6 +584,17 @@ Deploy with `update.sh`, ideally outside a bulk publish: migration 072 builds th
 6. - [ ] Log in: the dashboard appears at once with "Counts as of …". FG SDS Lookup and a product's SDS history page load in a second or two. Open a slow page and, while it loads, another page in a second tab: the second one is not held up.
 7. - [ ] `sudo bash scripts/perf-check.sh` again: the buffer pool reads line ("INNODB_BUFFER_POOL_READS") grows slowly against the read requests once the cache has filled (an hour or so of use).
 
+### 3.8n CMS supplier changes stop republishing; SDS history pruning (2026-12-14, no migration)
+
+Two changes (owner, 2026-12-14):
+- **CMS supplier changes no longer republish.** The hourly CMS sync still stores each raw material's vendor, CMS description and Their Code, but no longer marks it changed for bulk publish: no finished-good SDS prints those fields, and each change used to republish every product containing the raw material (the main source of the history growth). A description change on a resale item still republishes that item's own sheet, which prints it.
+- **SDS history pruning.** `scripts/prune-sds-history.php` clears the stored snapshots and traces of superseded versions (default: published over 90 days ago and not one of the newest 2 of their sheet). Every version and PDF is kept. See docs/operations.md, "SDS history pruning".
+
+1. - [ ] After the next hourly sync: `grep "RM metadata:" storage/logs/cms-sync.log | tail -3` shows "… refreshed (N resale descriptions that republish …)", and the following bulk publish's work items no longer jump after a sync that refreshed raw materials.
+2. - [ ] Dry run: `sudo -u www-data php scripts/prune-sds-history.php` prints the snapshots and traces it would remove and about how much space. Nothing changes.
+3. - [ ] When you are happy with the retention: run it with `--apply` (in screen, tmux or nohup; long on a big history), then `--optimize` outside a bulk publish. `sudo bash scripts/perf-check.sh` shows the smaller `sds_versions` and `sds_generation_trace`.
+4. - [ ] A product's SDS history still lists every version with its PDF; an old version's Trace link says the trace was removed by pruning.
+
 ### 3.9 Finish
 
 - [ ] Settings → CMS Sync Schedule: "Auto bulk publish" ticked again.

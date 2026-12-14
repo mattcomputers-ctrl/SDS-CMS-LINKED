@@ -1,6 +1,8 @@
 <?php include dirname(__DIR__) . '/layouts/main.php'; ?>
 
+<?php if (!empty($version['finished_good_id'])): ?>
 <p><a href="/sds/<?= (int) $version['finished_good_id'] ?>">&larr; Back to SDS Versions</a></p>
+<?php endif; ?>
 
 <div class="card">
     <h2>Version <?= (int) $version['version'] ?> (<?= e($version['language']) ?>) — <?= e($version['product_code']) ?></h2>
@@ -10,7 +12,7 @@
 <div class="card">
     <h2 class="card-title">Hazard Decision Trace</h2>
     <?php if (empty($trace)): ?>
-        <p class="text-muted">No trace data available for this version.</p>
+        <p class="text-muted">No trace is stored for this version. Traces of superseded versions are removed by SDS history pruning (scripts/prune-sds-history.php); the version's PDF is kept.</p>
     <?php else: ?>
         <table class="table table-sm">
             <thead>

@@ -269,7 +269,7 @@ $pdo = $db->getPdo();
 // query mode loading every snapshot into mysqlnd's internal buffer — either
 // one easily blows past a 2 GB heap at this data scale. Per-iteration memory
 // stays bounded to one snapshot at a time.
-$whereClause = "WHERE sv.status = 'published' AND sv.is_deleted = 0";
+$whereClause = "WHERE sv.status = 'published' AND sv.is_deleted = 0 AND sv.snapshot_json IS NOT NULL";   // pruned versions have none (prune-sds-history.php)
 $params = [];
 if ($fgId !== null) {
     $whereClause .= " AND sv.finished_good_id = ?";

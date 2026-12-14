@@ -64,7 +64,7 @@ $physicalPrefixes = [
 $db = Database::getInstance();
 
 $total = (int) ($db->fetch(
-    "SELECT COUNT(*) AS cnt FROM sds_versions WHERE status = 'published' AND is_deleted = 0"
+    "SELECT COUNT(*) AS cnt FROM sds_versions WHERE status = 'published' AND is_deleted = 0 AND snapshot_json IS NOT NULL"
 )['cnt'] ?? 0);
 
 echo "=== Physical Hazard Incidence Report ===\n";
@@ -88,7 +88,7 @@ $stmt = $pdo->prepare(
     "SELECT sv.id, sv.language, sv.snapshot_json, fg.product_code
        FROM sds_versions sv
        JOIN finished_goods fg ON fg.id = sv.finished_good_id
-      WHERE sv.status = 'published' AND sv.is_deleted = 0
+      WHERE sv.status = 'published' AND sv.is_deleted = 0 AND sv.snapshot_json IS NOT NULL
       ORDER BY sv.id"
 );
 $stmt->execute();

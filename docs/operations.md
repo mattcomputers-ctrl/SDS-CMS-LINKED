@@ -45,6 +45,10 @@ sudo bash /var/www/sds-system/update.sh
   (`cas_master.stot_se_not_specified`, `stot_re_not_specified`). Deploy with
   `update.sh`; until it runs the STOT tab hides the Not specified boxes and
   everything works as before. No bump is needed: a mark changes no printed text.
+- No migration (2026-12-14, after 072): the hourly CMS sync no longer republishes
+  products when CMS changes a raw material's vendor, description or Their Code
+  (only a resale item's own sheet, which prints the description). SDS history
+  pruning: see "SDS history pruning" below.
 - Migration 072 (2026-12-14) adds `sds_versions` indexes for "latest published
   sheet" lookups (online build; run the update outside a bulk publish if you
   can). Bulk publish's automatic worker count is now one per core, 4-16.
@@ -188,6 +192,36 @@ sdsq 'SELECT username, email, notify_sds_not_sent, notify_missing_info FROM user
 The why for a product bulk publish may publish but that has no sheet comes
 from `sds_publish_failures`: the latest bulk publish failure per sheet code and
 language, kept when a run ends (finished, workers died or stalled).
+
+---
+
+## SDS history pruning
+
+Superseded SDS versions keep their stored snapshot (`sds_versions.snapshot_json`)
+and hazard trace (`sds_generation_trace`): 83 of the 84 GB database in December
+2026. `scripts/prune-sds-history.php` clears them for versions published more
+than `--keep-days` ago (default 90) that are not among the newest
+`--keep-versions` of their sheet (default 2). Every version row and every PDF is
+kept, so the record of what was published and sent stays; drafts are never
+touched. Batches are small and independent: the site stays usable, and an
+interrupted run is safe to start again.
+
+```bash
+cd /var/www/sds-system
+# 1. Dry run: what would go, and about how much space (changes nothing)
+sudo -u www-data php scripts/prune-sds-history.php
+# 2. Prune (long on a big history: run it in screen or tmux, or with nohup)
+sudo -u www-data sh -c 'nohup php scripts/prune-sds-history.php --apply > storage/logs/prune-history.log 2>&1 &'
+tail -f storage/logs/prune-history.log      # progress every 50 batches; Ctrl+C stops watching, not the prune
+# 3. Give the space back to the disk: rebuilds both tables online. Outside a bulk publish;
+#    it checks the free disk space first (it writes a compact copy of each table).
+sudo -u www-data php scripts/prune-sds-history.php --optimize
+```
+
+Other retention: `--keep-days=365 --keep-versions=3`, or `--only=traces` /
+`--only=snapshots`. Pruned data is no longer read even before `--optimize`; new
+versions reuse its space. With MariaDB binary logging on, purge old binary logs
+afterwards (the removed data is written there too).
 
 ---
 

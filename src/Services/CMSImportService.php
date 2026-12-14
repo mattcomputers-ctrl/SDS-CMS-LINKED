@@ -908,9 +908,15 @@ class CMSImportService
             }
         }
 
-        // Only update rows where a value actually changed — unconditional
-        // UPDATEs bump updated_at (ON UPDATE CURRENT_TIMESTAMP), which
-        // makes bulk publish think every FG is stale.
+        // Only update rows where a value actually changed. Owner, 2026-12-14:
+        // and keep updated_at (the bulk publish staleness signal) as it is.
+        // No finished-good sheet prints the vendor, description or Their
+        // Code, so a CMS change to them used to republish every product
+        // containing the raw material for nothing. The one sheet that prints
+        // one of them is a resale item's own sheet (the description, in
+        // Section 1), so only a description change on a resale item moves
+        // updated_at. A description change that moves the product family is
+        // bumped by FamilyResolver::recompute() at the end of the import.
         $currentData = [];
         foreach ($this->db->fetchAll(
             "SELECT id, supplier, supplier_product_name, supplier_product_code FROM raw_materials"
@@ -918,44 +924,128 @@ class CMSImportService
             $currentData[(int) $r['id']] = $r;
         }
 
+        $changes = [];
+        foreach ($idByCode as $code => $rmId) {
+            $info  = $itemInfo[$code]        ?? ['description' => null, 'supplier' => null];
+            $their = $theirCodeByCode[$code] ?? null;
+
+            $newSupplier = $info['supplier']    ?? '';
+            $newDesc     = $info['description'] ?? '';
+            $newTheirCode = $their;
+
+            $cur = $currentData[$rmId] ?? null;
+            if ($cur !== null
+                && $cur['supplier'] === $newSupplier
+                && $cur['supplier_product_name'] === $newDesc
+                && $cur['supplier_product_code'] === $newTheirCode
+            ) {
+                continue;
+            }
+            $changes[$rmId] = [$newSupplier, $newDesc, $newTheirCode, $cur];
+        }
+        if ($changes === []) {
+            $results['rm_refreshed'] = 0;
+            return;
+        }
+
+        // Which of the changed rows print their description on a sheet of
+        // their own (resale items: the bulk publish resale candidates).
+        $printsName = [];
+        $nameChanged = array_keys(array_filter(
+            $changes,
+            static fn (array $c): bool => self::printedNameChanged($c[3], $c[1])
+        ));
+        if ($nameChanged !== []) {
+            try {
+                $printsName = array_flip(self::resaleSheetRawMaterialIds($this->db, $nameChanged));
+            } catch (\Throwable $e) {
+                // Unsure which rows are resale items: move updated_at for all of them (the old behaviour).
+                $printsName = array_flip($nameChanged);
+            }
+        }
+
         $pdo = $this->db->getPdo();
-        $stmt = $pdo->prepare(
+        $keep = $pdo->prepare(
             "UPDATE `raw_materials`
              SET `supplier` = ?,
                  `supplier_product_name` = ?,
-                 `supplier_product_code` = ?
+                 `supplier_product_code` = ?,
+                 `updated_at` = `updated_at`
+             WHERE `id` = ?"
+        );
+        $bump = $pdo->prepare(
+            "UPDATE `raw_materials`
+             SET `supplier` = ?,
+                 `supplier_product_name` = ?,
+                 `supplier_product_code` = ?,
+                 `updated_at` = UTC_TIMESTAMP()
              WHERE `id` = ?"
         );
 
         $pdo->beginTransaction();
         try {
             $total = 0;
-            foreach ($idByCode as $code => $rmId) {
-                $info  = $itemInfo[$code]        ?? ['description' => null, 'supplier' => null];
-                $their = $theirCodeByCode[$code] ?? null;
-
-                $newSupplier = $info['supplier']    ?? '';
-                $newDesc     = $info['description'] ?? '';
-                $newTheirCode = $their;
-
-                $cur = $currentData[$rmId] ?? null;
-                if ($cur !== null
-                    && $cur['supplier'] === $newSupplier
-                    && $cur['supplier_product_name'] === $newDesc
-                    && $cur['supplier_product_code'] === $newTheirCode
-                ) {
-                    continue;
+            $bumped = 0;
+            foreach ($changes as $rmId => [$newSupplier, $newDesc, $newTheirCode]) {
+                if (isset($printsName[$rmId])) {
+                    $bump->execute([$newSupplier, $newDesc, $newTheirCode, $rmId]);
+                    $bumped++;
+                } else {
+                    $keep->execute([$newSupplier, $newDesc, $newTheirCode, $rmId]);
                 }
-
-                $stmt->execute([$newSupplier, $newDesc, $newTheirCode, $rmId]);
                 $total++;
             }
             $pdo->commit();
             $results['rm_refreshed'] = $total;
+            $results['rm_refreshed_republish'] = $bumped;
         } catch (\Throwable $e) {
             $pdo->rollBack();
             $results['errors'][] = 'RM metadata update failed: ' . $e->getMessage();
         }
+    }
+
+    /**
+     * Pure: whether a CMS refresh changes the description as a sheet prints
+     * it (SDSGenerator trims it; a new row counts as changed).
+     *
+     * @param array{supplier_product_name:?string}|null $cur
+     */
+    public static function printedNameChanged(?array $cur, ?string $newDesc): bool
+    {
+        return $cur === null || trim((string) ($cur['supplier_product_name'] ?? '')) !== trim((string) $newDesc);
+    }
+
+    /**
+     * Of $rmIds, the raw materials whose own resale sheet prints their
+     * description: CMS Resale GL items, items an alias points at, and items
+     * that already have a resale SDS (the bulk publish resale candidates,
+     * BulkPublishController::computeEligibleResaleItems).
+     *
+     * @param list<int> $rmIds
+     * @return list<int>
+     */
+    public static function resaleSheetRawMaterialIds(Database $db, array $rmIds): array
+    {
+        if ($rmIds === []) {
+            return [];
+        }
+        $ph = implode(',', array_fill(0, count($rmIds), '?'));
+        $rows = $db->fetchAll(
+            "SELECT rm.id FROM raw_materials rm
+             WHERE rm.id IN ({$ph})
+               AND (" . (RawMaterial::hasIsResaleColumn($db) ? "rm.is_resale = 1 OR " : '') . "
+                    EXISTS (SELECT 1 FROM aliases a WHERE a.internal_code_base = SUBSTRING_INDEX(rm.internal_code, '-', 1))
+                    OR EXISTS (
+                        SELECT 1 FROM sds_versions sv
+                        WHERE sv.raw_material_id = rm.id
+                          AND sv.alias_id IS NULL
+                          AND sv.finished_good_id IS NULL
+                          AND sv.status = 'published'
+                          AND sv.is_deleted = 0
+                    ))",
+            array_values($rmIds)
+        );
+        return array_map(static fn (array $r): int => (int) $r['id'], $rows);
     }
 
     /* ------------------------------------------------------------------

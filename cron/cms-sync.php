@@ -158,7 +158,8 @@ try {
     if (($results['rm_gl_group_skipped_siblings'] ?? 0) > 0) {
         echo "  RM (GL group):   " . $results['rm_gl_group_skipped_siblings'] . " resale pack size(s) share an existing raw material\n";
     }
-    echo "  RM metadata:     " . ($results['rm_refreshed'] ?? 0) . " refreshed\n";
+    echo "  RM metadata:     " . ($results['rm_refreshed'] ?? 0) . " refreshed ("
+        . ($results['rm_refreshed_republish'] ?? 0) . " resale descriptions that republish; vendor and code changes do not)\n";
     echo "  Formulas:        " . $results['formulas_created'] . " created, " . $results['formulas_updated'] . " updated, " . $results['formulas_skipped'] . " skipped\n";
     echo "  Aliases:         " . ($results['aliases_created'] ?? 0) . " created, " . ($results['aliases_updated'] ?? 0) . " updated\n";
     echo "  Families:        " . ($results['families_changed'] ?? 0) . " changed, " . ($results['families_bumped_rms'] ?? 0) . " RM(s) bumped, " . ($results['families_queued'] ?? 0) . " queued\n";

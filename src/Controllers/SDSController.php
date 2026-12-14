@@ -896,10 +896,14 @@ class SDSController
     public function trace(string $id): void
     {
         $db = Database::getInstance();
+        // Not sv.*: no snapshot_json (tens of KB). LEFT JOINs: resale sheets
+        // have no finished good (2026-12-14).
         $version = $db->fetch(
-            "SELECT sv.*, fg.product_code
+            "SELECT " . \SDS\Services\SDSAutoSendService::sheetColumns('sv') . ",
+                    COALESCE(fg.product_code, SUBSTRING_INDEX(rm.internal_code, '-', 1)) AS product_code
              FROM sds_versions sv
-             JOIN finished_goods fg ON fg.id = sv.finished_good_id
+             LEFT JOIN finished_goods fg ON fg.id = sv.finished_good_id
+             LEFT JOIN raw_materials rm ON rm.id = sv.raw_material_id
              WHERE sv.id = ?",
             [(int) $id]
         );

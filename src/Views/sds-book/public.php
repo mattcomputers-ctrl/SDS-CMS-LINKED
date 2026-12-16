@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title><?= e($pageTitle ?? 'RM SDS Book') ?> — <?= e(\SDS\Core\App::config('app.name', 'SDS System')) ?></title>
-    <link rel="stylesheet" href="/css/app.css">
+    <link rel="stylesheet" href="/css/app.css?v=<?= (int) @filemtime(dirname(__DIR__, 3) . '/public/css/app.css') ?>">
 </head>
 <body>
     <div class="container" style="max-width: 900px; margin: 2rem auto; padding: 0 1rem;">

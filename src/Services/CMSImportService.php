@@ -20,11 +20,13 @@ use SDS\Models\RawMaterial;
  *   - Existing items with the same recipe → skipped
  *
  * Key classification:
- *   - CMS Items with a CostingRecipe → Finished Goods
+ *   - CMS Items with a formula recipe (isFormulaRecipe()) → Finished Goods
  *   - Recipe ingredients (RecipeDetail Context='UI') that do NOT have their
  *     own CostingRecipe → Raw Materials
- *   - Recipe ingredients that DO have a CostingRecipe → Finished Good
+ *   - Recipe ingredients with a formula recipe → Finished Good
  *     sub-components (linked via finished_good_component_id)
+ *   - Recipe ingredients with a pack recipe (a pack size) → the finished
+ *     good they are a pack size of, else their contents (resolveRecipeLine())
  */
 class CMSImportService
 {
@@ -47,7 +49,9 @@ class CMSImportService
      * Each item is tagged with its SDS-system status:
      *   - 'new'       — not yet imported
      *   - 'current'   — imported, same recipe number
-     *   - 'revised'   — imported, but CMS recipe number has changed
+     *   - 'revised'   — imported, but CMS recipe number has changed (or is
+     *                   NULL in the log: its first formula failed, see
+     *                   retryFormulaNextSync(), so it is tried again)
      */
     public function getAvailableItems(): array
     {
@@ -63,9 +67,14 @@ class CMSImportService
              FROM CMS.dbo.Item i
              JOIN CMS.dbo.Recipe r ON i.CostingRecipe = r.Recipe
              WHERE i.CostingRecipe IS NOT NULL
-               AND r.RecipeNumber LIKE '%.%'
+               AND " . self::formulaRecipeSql('i', 'r') . "
              ORDER BY i.ItemCode"
         );
+        // The SQL above narrows the rows; isFormulaRecipe() is the rule.
+        $items = array_values(array_filter(
+            $items,
+            static fn(array $i): bool => self::isFormulaRecipe((string) ($i['ItemCode'] ?? ''), (string) ($i['RecipeNumber'] ?? ''))
+        ));
 
         // Load import log for FGs — keyed by item code
         $importLog = $this->getImportLogForFinishedGoods();
@@ -94,7 +103,9 @@ class CMSImportService
     }
 
     /**
-     * Get the recipe detail (ingredients) for a CMS recipe.
+     * Get the recipe detail (ingredients) for a CMS recipe, with each line
+     * item's GL group name (ingredient_gl_group: 'Packaging' lines of a
+     * pack recipe are not product contents).
      */
     public function getRecipeIngredients(int $cmsRecipePk): array
     {
@@ -107,14 +118,346 @@ class CMSImportService
                 ing.ItemCode AS ingredient_code,
                 ing.Description AS ingredient_description,
                 ing.CostingRecipe AS ingredient_costing_recipe,
-                ing_r.RecipeNumber AS ingredient_recipe_number
+                ing_r.RecipeNumber AS ingredient_recipe_number,
+                ing_g.Description AS ingredient_gl_group
              FROM CMS.dbo.RecipeDetail rd
              JOIN CMS.dbo.Item ing ON rd.Item = ing.Item
              LEFT JOIN CMS.dbo.Recipe ing_r ON ing.CostingRecipe = ing_r.Recipe
+             LEFT JOIN CMS.dbo.GLGroup ing_g ON ing_g.GLGroup = ing.GLGroup
              WHERE rd.Recipe = ? AND rd.Context = 'UI'
              ORDER BY rd.Line",
             [$cmsRecipePk]
         );
+    }
+
+    /* ------------------------------------------------------------------
+     *  Formula recipes and pack recipes
+     *
+     *  A CMS item with a costing recipe is either a product with a formula
+     *  (a "formula recipe": imported as a finished good) or a pack size of
+     *  a product (a "pack recipe", e.g. 5545-1GT: packaging plus the
+     *  product). Owner, 2026-12-16: "A dotless recipe is in error. It was
+     *  a data entry error by a human, but we cannot change a recipe number
+     *  once it has been created so it's stuck in the system forever."
+     *  (E1325, recipe number E1325.) So a recipe whose number has no dot
+     *  is still a formula recipe when the item code has no pack extension.
+     *
+     *  A recipe line that is a pack size of a finished good resolves to
+     *  that finished good (by its pack-stripped base). A pack size of
+     *  something that is not a finished good (E4846-50 = the Resale item
+     *  E4846-3G in a 5 lb can) resolves to its contents: the pack recipe's
+     *  lines that are not Packaging, when they total 100%.
+     * ----------------------------------------------------------------*/
+
+    /** GL group of pack recipe lines that are packaging, not contents. */
+    public const PACKAGING_GL_GROUP = 'Packaging';
+
+    /** Pack sizes inside pack sizes are followed this many levels deep. */
+    public const PACK_MAX_DEPTH = 5;
+
+    /** Pack contents count as 100% within this much (shares of 1). */
+    public const PACK_TOTAL_TOLERANCE = 1e-6;
+
+    /**
+     * The formula-recipe rule (one definition for the whole import): the
+     * costing recipe number contains a dot (E6143.03), or the item code
+     * has no pack extension (E1325). Any other costing recipe is a pack
+     * recipe. Only meaningful for an item that has a costing recipe.
+     */
+    public static function isFormulaRecipe(string $itemCode, ?string $recipeNumber): bool
+    {
+        return str_contains((string) $recipeNumber, '.')
+            || strip_pack_extension($itemCode) === $itemCode;
+    }
+
+    /**
+     * isFormulaRecipe() as a CMS SQL condition (item and recipe aliases).
+     * strip_pack_extension() cuts at the first '-', so "no pack extension"
+     * is "no '-' in the code".
+     */
+    public static function formulaRecipeSql(string $itemAlias = 'i', string $recipeAlias = 'r'): string
+    {
+        return "({$recipeAlias}.RecipeNumber LIKE '%.%' OR {$itemAlias}.ItemCode NOT LIKE '%-%')";
+    }
+
+    /**
+     * Pure: a lookup for "which finished good does this code stand for":
+     * the code itself, else its pack-stripped base (a pack size of the
+     * finished good), else null. Same order as the formula import.
+     *
+     * @param array<string,mixed> $fgCodes finished good product codes as keys
+     * @return \Closure(string):?string
+     */
+    public static function finishedGoodCodeLookup(array $fgCodes): \Closure
+    {
+        return static function (string $code) use ($fgCodes): ?string {
+            if (isset($fgCodes[$code])) {
+                return $code;
+            }
+            $base = strip_pack_extension($code);
+            return ($base !== $code && isset($fgCodes[$base])) ? $base : null;
+        };
+    }
+
+    /**
+     * Pure: what one recipe line stands for, as parts with their share of
+     * the line (shares of one line add up to 1).
+     *
+     *  - formula-recipe item         -> 'sub_component' (finished good by its code)
+     *  - code or base is a finished good -> 'finished_good' (fg_code says which)
+     *  - pack recipe                 -> its contents: the pack recipe's lines
+     *                                   that are not Packaging, each resolved
+     *                                   the same way (nested pack sizes too,
+     *                                   up to PACK_MAX_DEPTH, cycle-safe), only
+     *                                   when they total 100%
+     *  - anything else               -> 'raw_material' (by its code)
+     *
+     * @param array $ing getRecipeIngredients() row
+     * @param callable(string):?string $finishedGoodCode finishedGoodCodeLookup()
+     * @param callable(int):array      $recipeLines      recipe pk -> getRecipeIngredients() rows
+     * @param array<int,true>          $visiting         pack recipes on the way down
+     * @param string|null              $pack             the pack item this line is content of
+     *                                                   (for messages; null for a recipe line)
+     * @return array{parts: list<array{kind:string, ing:array, share:float, fg_code:?string, pack:?string}>, error: ?string}
+     */
+    public static function resolveRecipeLine(
+        array $ing,
+        callable $finishedGoodCode,
+        callable $recipeLines,
+        int $depth = 0,
+        array $visiting = [],
+        ?string $pack = null
+    ): array {
+        $code = (string) ($ing['ingredient_code'] ?? '');
+        $part = static fn(string $kind, ?string $fgCode = null): array => [
+            'parts' => [['kind' => $kind, 'ing' => $ing, 'share' => 1.0, 'fg_code' => $fgCode, 'pack' => $pack]],
+            'error' => null,
+        ];
+
+        if (self::isFinishedGoodIngredient($ing)) {
+            return $part('sub_component', $code);
+        }
+        $fgCode = $finishedGoodCode($code);
+        if ($fgCode !== null) {
+            return $part('finished_good', $fgCode);
+        }
+        if (($ing['ingredient_costing_recipe'] ?? null) === null) {
+            return $part('raw_material');
+        }
+
+        // A pack recipe of something that is not a finished good: its contents.
+        $recipePk = (int) $ing['ingredient_costing_recipe'];
+        $label = "pack item '{$code}' (recipe " . (string) ($ing['ingredient_recipe_number'] ?? $recipePk) . ')';
+        if ($pack !== null) {
+            $label .= " in {$pack}";   // nested: name the way back to the recipe line
+        }
+        if (isset($visiting[$recipePk])) {
+            return ['parts' => [], 'error' => "{$label} contains itself"];
+        }
+        if ($depth >= self::PACK_MAX_DEPTH) {
+            return ['parts' => [], 'error' => "{$label} is nested more than " . self::PACK_MAX_DEPTH . ' pack sizes deep'];
+        }
+        $visiting[$recipePk] = true;
+
+        $contents = [];
+        $total = 0.0;
+        foreach ($recipeLines($recipePk) as $row) {
+            if (trim((string) ($row['ingredient_gl_group'] ?? '')) === self::PACKAGING_GL_GROUP) {
+                continue;
+            }
+            $contents[] = $row;
+            $total += (float) ($row['QtyReqd'] ?? 0);
+        }
+        if ($contents === [] || abs($total - 1.0) > self::PACK_TOTAL_TOLERANCE) {
+            return ['parts' => [], 'error' => sprintf(
+                '%s contents total %.4f%%, not 100%% (packaging left out)',
+                $label,
+                $total * 100
+            )];
+        }
+
+        $parts = [];
+        foreach ($contents as $row) {
+            $sub = self::resolveRecipeLine($row, $finishedGoodCode, $recipeLines, $depth + 1, $visiting, $label);
+            if ($sub['error'] !== null) {
+                return ['parts' => [], 'error' => $sub['error']];
+            }
+            foreach ($sub['parts'] as $p) {
+                $p['share'] *= (float) ($row['QtyReqd'] ?? 0);
+                $parts[] = $p;
+            }
+        }
+        return ['parts' => $parts, 'error' => null];
+    }
+
+    /**
+     * Pure: split a pack line's percentage over its parts. 4 decimals, and
+     * the pieces add up to exactly the line (the rounding remainder goes
+     * on the largest piece). A piece too small to show at 4 decimals
+     * comes out 0 (the caller leaves it out). No piece goes below 0: on a
+     * tiny line where every piece rounded up, an overshoot bigger than the
+     * largest piece takes that piece to 0 and the rest comes off the next
+     * largest pieces.
+     *
+     * @param list<float> $shares
+     * @return list<float>
+     */
+    public static function splitPercent(float $linePct, array $shares): array
+    {
+        $total = (int) round($linePct * 10000);
+        $units = [];
+        foreach (array_values($shares) as $i => $share) {
+            $units[$i] = (int) round($linePct * (float) $share * 10000);
+        }
+        if ($units === []) {
+            return [];
+        }
+
+        // Largest piece first; the first of equal pieces first.
+        $order = array_keys($units);
+        usort($order, static fn(int $a, int $b): int => [$units[$b], $a] <=> [$units[$a], $b]);
+
+        $remainder = $total - array_sum($units);
+        if ($remainder > 0) {
+            $units[$order[0]] += $remainder;
+        }
+        foreach ($order as $i) {
+            if ($remainder >= 0) {
+                break;
+            }
+            $take = min(-$remainder, max($units[$i], 0));
+            $units[$i] -= $take;
+            $remainder += $take;
+        }
+        return array_map(static fn(int $u): float => $u / 10000, $units);
+    }
+
+    /**
+     * Pure (Phase 3): the formula lines for one CMS recipe.
+     *
+     * A line that is not a pack size of a non-finished-good comes out
+     * exactly as before (same target, round(QtyReqd x 100, 4), one line).
+     * A pack line comes out as its contents, each at line % x share.
+     * If any line cannot be resolved, no lines come back and 'error' is
+     * one message naming the finished good, each CMS item and why: the
+     * formula is not created in that sync.
+     *
+     * @param array<string,int> $fgMap CMS item code -> finished good id (Phase 1)
+     * @param array<string,int> $rmMap CMS item code -> raw material id (Phase 2)
+     * @param callable(int):array $recipeLines recipe pk -> getRecipeIngredients() rows
+     * @return array{lines: list<array>, error: ?string}
+     */
+    public static function planFormulaLines(string $fgCode, array $ingredients, array $fgMap, array $rmMap, callable $recipeLines): array
+    {
+        $lookup = self::finishedGoodCodeLookup($fgMap);
+        $lines = [];
+        $problems = [];
+        $sortOrder = 1;
+
+        foreach ($ingredients as $ing) {
+            $ingCode = (string) ($ing['ingredient_code'] ?? '');
+            $pct = round((float) $ing['QtyReqd'] * 100, 4);
+
+            $resolved = self::resolveRecipeLine($ing, $lookup, $recipeLines);
+            if ($resolved['error'] !== null) {
+                $problems[] = $resolved['error'];
+                continue;
+            }
+
+            $targets = [];
+            $lineOk = true;
+            foreach ($resolved['parts'] as $part) {
+                $partCode = (string) ($part['ing']['ingredient_code'] ?? '');
+                $where = $part['pack'] !== null ? " in {$part['pack']}" : '';
+                if ($part['kind'] === 'sub_component') {
+                    $id = $fgMap[$partCode] ?? null;
+                    $miss = "sub-component FG '{$partCode}'{$where} not found";
+                    $key = 'finished_good_component_id';
+                } elseif ($part['kind'] === 'finished_good') {
+                    $id = $fgMap[(string) $part['fg_code']] ?? null;
+                    $miss = "finished good '{$partCode}'{$where} not found";
+                    $key = 'finished_good_component_id';
+                } else {
+                    $id = $rmMap[$partCode] ?? null;
+                    $miss = "raw material '{$partCode}'{$where} not found";
+                    $key = 'raw_material_id';
+                }
+                if ($id === null) {
+                    $problems[] = $miss;
+                    $lineOk = false;
+                    continue;
+                }
+                $targets[] = [$key, (int) $id, (float) $part['share']];
+            }
+            if (!$lineOk) {
+                continue;
+            }
+
+            $isPack = count($resolved['parts']) !== 1 || $resolved['parts'][0]['pack'] !== null;
+            if (!$isPack) {
+                [$key, $id] = $targets[0];
+                $lines[] = [$key => $id, 'pct' => $pct, 'sort_order' => $sortOrder++];
+                continue;
+            }
+            $pieces = self::splitPercent($pct, array_column($targets, 2));
+            foreach ($targets as $i => [$key, $id]) {
+                if ($pieces[$i] <= 0) {
+                    continue;   // below 0.0001%: the remainder sits on the largest piece
+                }
+                $lines[] = [$key => $id, 'pct' => $pieces[$i], 'sort_order' => $sortOrder++];
+            }
+        }
+
+        if ($problems !== []) {
+            return ['lines' => [], 'error' => "Formula for {$fgCode}: " . implode('; ', $problems) . '. Formula not created.'];
+        }
+        return ['lines' => $lines, 'error' => null];
+    }
+
+    /**
+     * Pure (Phase 2 and preview): the raw material candidates and the
+     * sub-component recipes one recipe's lines lead to.
+     *
+     *  - formula-recipe line          -> its recipe is scanned too (sub_recipes)
+     *  - line without a costing recipe -> raw material candidate (as before;
+     *                                    the caller skips finished goods)
+     *  - pack line whose code or base is a finished good -> nothing (its
+     *                                    content is that finished good)
+     *  - other pack line              -> its contents (resolveRecipeLine()):
+     *                                    raw materials are candidates,
+     *                                    formula-recipe content is queued; a
+     *                                    pack whose contents do not resolve
+     *                                    adds nothing (Phase 3 reports it)
+     *
+     * @param callable(string):?string $finishedGoodCode finishedGoodCodeLookup()
+     * @param callable(int):array      $recipeLines      recipe pk -> getRecipeIngredients() rows
+     * @return array{raw_materials: list<array>, sub_recipes: list<int>}
+     */
+    public static function planRecipeScan(array $ingredients, callable $finishedGoodCode, callable $recipeLines): array
+    {
+        $out = ['raw_materials' => [], 'sub_recipes' => []];
+        foreach ($ingredients as $ing) {
+            if (self::isFinishedGoodIngredient($ing)) {
+                $out['sub_recipes'][] = (int) $ing['ingredient_costing_recipe'];
+                continue;
+            }
+            if (($ing['ingredient_costing_recipe'] ?? null) === null) {
+                $out['raw_materials'][] = $ing;
+                continue;
+            }
+            if ($finishedGoodCode((string) ($ing['ingredient_code'] ?? '')) !== null) {
+                continue;
+            }
+            $resolved = self::resolveRecipeLine($ing, $finishedGoodCode, $recipeLines);
+            foreach ($resolved['parts'] as $part) {
+                if ($part['kind'] === 'sub_component') {
+                    $out['sub_recipes'][] = (int) $part['ing']['ingredient_costing_recipe'];
+                } elseif ($part['kind'] === 'raw_material') {
+                    $out['raw_materials'][] = $part['ing'];
+                }
+            }
+        }
+        return $out;
     }
 
     /* ------------------------------------------------------------------
@@ -157,6 +500,19 @@ class CMSImportService
             $previewBases[strip_pack_extension((string) $existingCode)] = true;
         }
 
+        // Finished good product codes for pack extension matching: those in
+        // the system plus every item import() creates in Phase 1 before its
+        // Phase 2 looks (so preview and import skip the same codes).
+        $fgProductCodes = array_flip(array_column(
+            $this->db->fetchAll("SELECT product_code FROM finished_goods"),
+            'product_code'
+        ));
+        foreach ($items as $item) {
+            $fgProductCodes[(string) $item['ItemCode']] ??= -1;
+        }
+        $fgCodeFor = self::finishedGoodCodeLookup($fgProductCodes);
+        $recipeLines = fn(int $pk): array => $this->getRecipeIngredients($pk);
+
         foreach ($items as $item) {
             switch ($item['import_status']) {
                 case 'new':
@@ -174,27 +530,17 @@ class CMSImportService
                     break;
             }
 
-            // Check recipe ingredients for new raw materials
-            $ingredients = $this->getRecipeIngredients((int) $item['cms_recipe_pk']);
+            // Check recipe ingredients for new raw materials. Same plan as
+            // importRawMaterials(): FG sub-components are not raw materials
+            // (every formula item is scanned as an item itself), a pack size
+            // stands for its finished good or, failing that, its contents.
+            $scan = self::planRecipeScan(
+                $this->getRecipeIngredients((int) $item['cms_recipe_pk']),
+                $fgCodeFor,
+                $recipeLines
+            );
 
-            // Pre-load FG product codes for pack extension matching
-            static $fgProductCodes = null;
-            if ($fgProductCodes === null) {
-                $fgRows = $this->db->fetchAll("SELECT product_code FROM finished_goods");
-                $fgProductCodes = array_flip(array_column($fgRows, 'product_code'));
-            }
-
-            foreach ($ingredients as $ing) {
-                if ($this->isFinishedGoodIngredient($ing)) {
-                    continue; // This is a FG sub-component, not a RM
-                }
-
-                // Manufactured pack variants (dotless costing recipe) are
-                // never raw materials — mirror importRawMaterials().
-                if ($ing['ingredient_costing_recipe'] !== null) {
-                    continue;
-                }
-
+            foreach ($scan['raw_materials'] as $ing) {
                 $code = $ing['ingredient_code'];
                 if (isset($seenRmCodes[$code])) {
                     continue;
@@ -496,6 +842,13 @@ class CMSImportService
             $recipesToScan[] = (int) $item['cms_recipe_pk'];
         }
 
+        // Pack sizes: Phase 1 has created this sync's finished goods.
+        $fgCodeFor = self::finishedGoodCodeLookup(array_flip(array_column(
+            $this->db->fetchAll("SELECT product_code FROM finished_goods"),
+            'product_code'
+        )));
+        $recipeLines = fn(int $pk): array => $this->getRecipeIngredients($pk);
+
         // Also walk FG sub-component recipes recursively to find all leaf RMs
         $scannedRecipes = [];
         while (!empty($recipesToScan)) {
@@ -506,25 +859,20 @@ class CMSImportService
             }
             $scannedRecipes[$recipePk] = true;
 
-            $ingredients = $this->getRecipeIngredients($recipePk);
-
-            foreach ($ingredients as $ing) {
-                if ($this->isFinishedGoodIngredient($ing)) {
-                    $subRecipePk = (int) $ing['ingredient_costing_recipe'];
-                    if (!isset($scannedRecipes[$subRecipePk])) {
-                        $recipesToScan[] = $subRecipePk;
-                    }
-                    continue;
+            // Any costing recipe means the item is manufactured, even a
+            // pack-extension recipe like "5545-1GT" — never a raw material
+            // itself. A pack size of a finished good stands for that
+            // finished good; a pack size of anything else (E4846-50, the
+            // Resale item E4846-3G in a can) stands for its contents, the
+            // pack recipe's lines that are not packaging (planRecipeScan()).
+            $scan = self::planRecipeScan($this->getRecipeIngredients($recipePk), $fgCodeFor, $recipeLines);
+            foreach ($scan['sub_recipes'] as $subRecipePk) {
+                if (!isset($scannedRecipes[$subRecipePk])) {
+                    $recipesToScan[] = $subRecipePk;
                 }
+            }
 
-                // Any costing recipe means the item is manufactured, even a
-                // dotless pack-extension recipe like "5545-1GT" — never a raw
-                // material. Don't recurse into the pack recipe either: it
-                // contains packaging components, not chemistry.
-                if ($ing['ingredient_costing_recipe'] !== null) {
-                    continue;
-                }
-
+            foreach ($scan['raw_materials'] as $ing) {
                 $code = $ing['ingredient_code'];
 
                 if (isset($processed[$code])) {
@@ -1085,23 +1433,32 @@ class CMSImportService
                 }
             }
 
+            $errorsBefore = count($results['errors']);
             $lines = $this->buildFormulaLines($item, $fgMap, $rmMap, $results);
 
             if (empty($lines)) {
+                if (count($results['errors']) > $errorsBefore) {
+                    $this->retryFormulaNextSync($fgId, $status);
+                }
                 continue;
             }
 
-            $note = ($status === 'revised')
-                ? sprintf('Updated from CMS recipe %s (was %s)', $item['RecipeNumber'] ?? '', $item['last_recipe'] ?? '?')
-                : 'Imported from CMS recipe ' . ($item['RecipeNumber'] ?? '');
+            // A revised item whose logged recipe is NULL never got its first
+            // formula (retryFormulaNextSync()): this is its first import.
+            $firstFormula = $status === 'new' || ($item['last_recipe'] ?? null) === null;
+            $note = $firstFormula
+                ? 'Imported from CMS recipe ' . ($item['RecipeNumber'] ?? '')
+                : sprintf('Updated from CMS recipe %s (was %s)', $item['RecipeNumber'] ?? '', $item['last_recipe']);
 
+            $created = false;
             try {
                 Formula::create($fgId, $lines, $note, $userId);
+                $created = true;
 
-                if ($status === 'revised') {
-                    $results['formulas_updated']++;
-                } else {
+                if ($firstFormula) {
                     $results['formulas_created']++;
+                } else {
+                    $results['formulas_updated']++;
                 }
 
                 // Update the import log with the new recipe number
@@ -1116,12 +1473,40 @@ class CMSImportService
                 );
             } catch (\Throwable $e) {
                 $results['errors'][] = "Formula for {$code}: " . $e->getMessage();
+                if (!$created) {
+                    $this->retryFormulaNextSync($fgId, $status);
+                }
             }
         }
     }
 
     /**
-     * Build formula_lines array from CMS recipe ingredients.
+     * A formula that failed is tried again by the next sync (and reported
+     * again until it works). A revised item keeps its old recipe number in
+     * the import log, so it is still 'revised' next time. A new item was
+     * logged with its recipe number by Phase 1, which would make it
+     * 'current' (skipped, no error) next time: its recipe number is set to
+     * NULL so the next sync sees it as revised and builds the formula.
+     */
+    private function retryFormulaNextSync(int $fgId, string $status): void
+    {
+        if ($status !== 'new') {
+            return;
+        }
+        $this->db->update(
+            'cms_import_log',
+            ['cms_recipe_number' => null],
+            "entity_type = 'finished_good' AND entity_id = ?",
+            [$fgId]
+        );
+    }
+
+    /**
+     * Build formula_lines array from CMS recipe ingredients
+     * (planFormulaLines()). When a line cannot be resolved the sync
+     * reports one error for the recipe and returns no lines, so the
+     * formula is not created (it used to be tried without the line and
+     * fail again with "Formula lines must total 100%").
      */
     private function buildFormulaLines(
         array $item,
@@ -1129,64 +1514,25 @@ class CMSImportService
         array $rmMap,
         array &$results
     ): array {
-        $code = $item['ItemCode'];
         $ingredients = $this->getRecipeIngredients((int) $item['cms_recipe_pk']);
 
         if (empty($ingredients)) {
             return [];
         }
 
-        $lines = [];
-        $sortOrder = 1;
-
-        foreach ($ingredients as $ing) {
-            $isSubComponent = ($this->isFinishedGoodIngredient($ing));
-            $ingCode = $ing['ingredient_code'];
-            $pct = round((float) $ing['QtyReqd'] * 100, 4);
-
-            if ($isSubComponent) {
-                $subFgId = $fgMap[$ingCode] ?? null;
-                if ($subFgId === null) {
-                    $results['errors'][] = "Formula for {$code}: sub-component FG '{$ingCode}' not found.";
-                    continue;
-                }
-                $lines[] = [
-                    'finished_good_component_id' => $subFgId,
-                    'pct'                        => $pct,
-                    'sort_order'                 => $sortOrder++,
-                ];
-            } else {
-                // Check if this ingredient is actually a finished good (with pack extension)
-                $fgComponentId = $fgMap[$ingCode] ?? null;
-                if ($fgComponentId === null) {
-                    $baseCode = strip_pack_extension($ingCode);
-                    if ($baseCode !== $ingCode) {
-                        $fgComponentId = $fgMap[$baseCode] ?? null;
-                    }
-                }
-
-                if ($fgComponentId !== null) {
-                    $lines[] = [
-                        'finished_good_component_id' => $fgComponentId,
-                        'pct'                        => $pct,
-                        'sort_order'                 => $sortOrder++,
-                    ];
-                } else {
-                    $rmId = $rmMap[$ingCode] ?? null;
-                    if ($rmId === null) {
-                        $results['errors'][] = "Formula for {$code}: raw material '{$ingCode}' not found.";
-                        continue;
-                    }
-                    $lines[] = [
-                        'raw_material_id' => $rmId,
-                        'pct'             => $pct,
-                        'sort_order'      => $sortOrder++,
-                    ];
-                }
-            }
+        $plan = self::planFormulaLines(
+            (string) $item['ItemCode'],
+            $ingredients,
+            $fgMap,
+            $rmMap,
+            fn(int $pk): array => $this->getRecipeIngredients($pk)
+        );
+        if ($plan['error'] !== null) {
+            $results['errors'][] = $plan['error'];
+            return [];
         }
 
-        return $lines;
+        return $plan['lines'];
     }
 
     /* ------------------------------------------------------------------
@@ -2057,20 +2403,24 @@ class CMSImportService
     /**
      * Determine if a recipe ingredient is a true finished good sub-component.
      *
-     * An ingredient is only a FG if it has a CostingRecipe whose RecipeNumber
-     * contains a dot (versioned formula like "E1202.03"). Ingredients whose
-     * CostingRecipe points to a pack extension (like "5545-1GT") return false
-     * here, but callers skip them as manufactured items — any CostingRecipe
-     * means the item is not a purchasable raw material.
+     * An ingredient is only a FG if it has a CostingRecipe that is a formula
+     * recipe (isFormulaRecipe(): a versioned formula like "E1202.03", or the
+     * dotless E1325 whose code has no pack extension). Ingredients whose
+     * CostingRecipe is a pack recipe (like "5545-1GT") return false here;
+     * callers resolve them to the finished good they are a pack size of, or
+     * to their contents (resolveRecipeLine()) — never to a raw material
+     * with their own code.
      */
-    private function isFinishedGoodIngredient(array $ing): bool
+    public static function isFinishedGoodIngredient(array $ing): bool
     {
-        if ($ing['ingredient_costing_recipe'] === null) {
+        if (($ing['ingredient_costing_recipe'] ?? null) === null) {
             return false;
         }
 
-        $recipeNumber = $ing['ingredient_recipe_number'] ?? '';
-        return str_contains($recipeNumber, '.');
+        return self::isFormulaRecipe(
+            (string) ($ing['ingredient_code'] ?? ''),
+            (string) ($ing['ingredient_recipe_number'] ?? '')
+        );
     }
 
     private function getExistingRawMaterialCodes(): array

@@ -6,7 +6,7 @@
     </div>
 
     <script src="/js/searchable-select.js"></script>
-    <script src="/js/app.js"></script>
+    <script src="/js/app.js?v=<?= (int) @filemtime(dirname(__DIR__, 3) . '/public/js/app.js') ?>"></script>
     <?php if (isset($_SESSION['_user'])): ?>
     <script>
     // Idle-logout timer config (see public/js/session-timeout.js).

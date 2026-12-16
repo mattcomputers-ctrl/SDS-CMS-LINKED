@@ -41,8 +41,11 @@
         </div>
 
         <!-- Error area -->
+        <!-- Shown and refilled by the script below: its x hides the box
+             (data-close-hides) instead of removing it. -->
         <div id="export-error" style="display: none; margin-top: 1.5rem;">
-            <div class="alert alert-danger">
+            <div class="alert alert-danger alert-dismissible">
+                <button type="button" class="btn-close" data-close-hides="export-error" aria-label="Close" title="Close">&times;</button>
                 <strong>Export Failed:</strong> <span id="error-message"></span>
             </div>
         </div>

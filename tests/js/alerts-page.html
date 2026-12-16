@@ -1,0 +1,31 @@
+<!-- Page body for tests/js/app-alerts.test.js. The flash messages are
+     flash_messages() output, byte for byte, and the error list is the
+     markup of src/Views/cms-import/results.php; tests/Services/
+     AlertDismissTest.php checks both against the PHP. -->
+<aside class="sidebar" id="sidebar"><ul class="sidebar-menu"><li><a href="/">Dashboard</a></li></ul></aside>
+<main class="content">
+<div class="alert alert-success alert-dismissible fade show" role="alert" data-auto-dismiss>Raw material saved.<button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close" title="Close">&times;</button></div><div class="alert alert-danger alert-dismissible fade show" role="alert">Could not save: code exists.<button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close" title="Close">&times;</button></div><div class="alert alert-warning alert-dismissible fade show" role="alert">Check the supplier SDS date.<button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close" title="Close">&times;</button></div><div class="alert alert-info alert-dismissible fade show" role="alert">Bulk publish is running.<button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close" title="Close">&times;</button></div>
+
+<div class="card"><table class="table"><tbody><tr><td>Formulas created (new)</td><td>2</td></tr></tbody></table></div>
+
+<div class="alert alert-warning alert-dismissible" id="import-errors" style="margin-bottom: 20px;">
+    <button type="button" class="btn-close" aria-label="Close" title="Close">&times;</button>
+    <strong>2 error(s) during import:</strong>
+    <ul style="margin-top: 8px;">
+        <li>Formula for E6143: raw material 'E4846-50' not found.</li>
+        <li>Formula for E6288: raw material 'E1062-1G' not found.</li>
+    </ul>
+</div>
+
+<div class="alert alert-warning" id="flagged" style="margin-bottom: 20px;">
+    <strong>CMS recipes use 1 item(s) marked No SDS required:</strong> 1GP.
+</div>
+
+<div id="publish-errors" style="display: none;">
+    <div class="alert alert-danger" id="worker-errors"><strong>Some items failed:</strong><ul id="error-list"></ul></div>
+</div>
+
+<div class="alert alert-info" id="page-info">Shipments are imported for the last 1095 days.</div>
+<div class="alert alert-success" id="page-success">All raw materials have details.</div>
+<div class="alert alert-muted" id="page-muted">No changes.</div>
+</main>

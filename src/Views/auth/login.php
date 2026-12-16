@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Sign In — <?= e(\SDS\Core\App::config('app.name', 'SDS System')) ?></title>
-    <link rel="stylesheet" href="/css/app.css">
+    <link rel="stylesheet" href="/css/app.css?v=<?= (int) @filemtime(dirname(__DIR__, 3) . '/public/css/app.css') ?>">
 </head>
 <body class="login-page">
     <div class="login-container">
@@ -46,5 +46,7 @@
             <a href="/rm-sds-book" class="btn btn-outline">RM SDS Book</a>
         </div>
     </div>
+    <!-- Alerts: the x closes a message; only a success message fades. -->
+    <script src="/js/app.js?v=<?= (int) @filemtime(dirname(__DIR__, 3) . '/public/js/app.js') ?>"></script>
 </body>
 </html>

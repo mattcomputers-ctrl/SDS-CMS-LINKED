@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="csrf-token" content="<?= e(\SDS\Core\CSRF::token()) ?>">
     <title><?= e($pageTitle ?? 'SDS System') ?> — <?= e(\SDS\Core\App::config('app.name', 'SDS System')) ?></title>
-    <link rel="stylesheet" href="/css/app.css">
+    <link rel="stylesheet" href="/css/app.css?v=<?= (int) @filemtime(dirname(__DIR__, 3) . '/public/css/app.css') ?>">
 </head>
 <body>
     <!-- Sidebar overlay for mobile -->

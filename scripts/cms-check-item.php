@@ -5,8 +5,9 @@
  * imported as a raw material.
  *
  * Shows the item's GL group, costing recipe, which recipes use it as
- * an ingredient, and how the import classifies it under the current
- * dot-rule versus a tightened "has any costing recipe" rule. Locally it
+ * an ingredient, and how the import classifies it (formula recipe =
+ * finished good; pack recipe = a pack size, with its contents; no
+ * recipe = raw material). Locally it
  * also shows the "No SDS required" flag (migration 064), whether the
  * item's base is ignored by aliases / labels / sends, and any CMS import
  * exclusion left by a delete (migration 063).
@@ -23,6 +24,7 @@ use SDS\Core\App;
 use SDS\Core\Database;
 use SDS\Models\RawMaterial;
 use SDS\Services\CMSDatabase;
+use SDS\Services\CMSImportService;
 
 $code = trim($argv[1] ?? '');
 if ($code === '') {
@@ -62,7 +64,9 @@ if ($item === null) {
 
 $hasRecipe   = $item['CostingRecipe'] !== null;
 $recipeNum   = (string) ($item['RecipeNumber'] ?? '');
-$dotRule     = $hasRecipe && str_contains($recipeNum, '.');
+// The import's rule (owner, 2026-12-16): a dot in the recipe number, or a
+// code with no pack extension (the dotless E1325), is a formula recipe.
+$formulaRule = $hasRecipe && CMSImportService::isFormulaRecipe((string) $item['ItemCode'], $recipeNum);
 
 echo "CMS item:\n";
 echo "  Description:    " . ($item['Description'] ?? '—') . "\n";
@@ -91,19 +95,40 @@ foreach ($parents as $p) {
 echo "\n";
 
 // ── 3. Classification verdicts ──
-echo "Import classification when seen as an ingredient:\n";
-echo "  Current rule (recipe number must contain a dot):\n";
-echo "    → treated as " . ($dotRule ? 'FINISHED GOOD (skipped as RM)' : 'RAW MATERIAL') . "\n";
-echo "  Tightened rule (any costing recipe = manufactured):\n";
-echo "    → treated as " . ($hasRecipe ? 'FINISHED GOOD (skipped as RM)' : 'RAW MATERIAL') . "\n\n";
-
-if (!$dotRule && $hasRecipe) {
-    echo "  ✔ Tightening the rule WOULD prevent this item from being\n";
-    echo "    created as a raw material.\n\n";
-} elseif (!$hasRecipe) {
-    echo "  ✘ This item has NO costing recipe in CMS — tightening the\n";
-    echo "    recipe rule would NOT help. The finished-good guard (base\n";
-    echo "    code match against finished_goods) is the only protection.\n\n";
+echo "Import classification (formula recipe = a dot in the recipe number,\n";
+echo "or an item code with no pack extension):\n";
+if ($formulaRule) {
+    echo "  → FINISHED GOOD: imported with a formula from recipe {$recipeNum}.\n";
+    echo "    As an ingredient it is a finished good sub-component.\n\n";
+} elseif ($hasRecipe) {
+    $packBase = strip_pack_extension((string) $item['ItemCode']);
+    echo "  → PACK SIZE (pack recipe {$recipeNum}): never a raw material itself.\n";
+    echo "    As an ingredient it stands for finished good '{$packBase}' when that\n";
+    echo "    is a finished good, else for the pack recipe's contents (its lines\n";
+    echo "    that are not Packaging, when they total 100%):\n";
+    $packTotal = 0.0;
+    foreach ($cms->fetchAll(
+        "SELECT ing.ItemCode, rd.QtyReqd, g.Description AS gl_group
+         FROM CMS.dbo.RecipeDetail rd
+         JOIN CMS.dbo.Item ing ON ing.Item = rd.Item
+         LEFT JOIN CMS.dbo.GLGroup g ON g.GLGroup = ing.GLGroup
+         WHERE rd.Recipe = ? AND rd.Context = 'UI'
+         ORDER BY rd.Line",
+        [(int) $item['CostingRecipe']]
+    ) as $line) {
+        $isPackaging = trim((string) ($line['gl_group'] ?? '')) === CMSImportService::PACKAGING_GL_GROUP;
+        if (!$isPackaging) {
+            $packTotal += (float) $line['QtyReqd'];
+        }
+        printf("      %-16s %8.4f%%  %s%s\n", $line['ItemCode'], (float) $line['QtyReqd'] * 100,
+            $line['gl_group'] ?? '—', $isPackaging ? ' (packaging, left out)' : '');
+    }
+    printf("    contents total %.4f%%%s\n\n", $packTotal * 100,
+        abs($packTotal - 1.0) <= CMSImportService::PACK_TOTAL_TOLERANCE ? '' : ' — NOT 100%: a recipe using it gets no formula');
+} else {
+    echo "  → RAW MATERIAL (no costing recipe).\n";
+    echo "    The finished-good guard (base code match against\n";
+    echo "    finished_goods) is the only protection.\n\n";
 }
 
 // ── 4. Local SDS system state ──

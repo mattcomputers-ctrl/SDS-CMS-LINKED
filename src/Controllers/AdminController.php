@@ -3973,7 +3973,9 @@ class AdminController
             if (!empty($results['failed'])) {
                 $msg .= ' ' . count($results['failed']) . ' failed.';
             }
-            $_SESSION['_flash']['success'] = $msg;
+            // Failures make it a warning: it stays until closed (only success
+            // messages fade).
+            $_SESSION['_flash'][empty($results['failed']) ? 'success' : 'warning'] = $msg;
         } catch (\Throwable $e) {
             $db->update('dataset_refresh_log', [
                 'finished_at'  => date('Y-m-d H:i:s'),
@@ -4958,7 +4960,9 @@ class AdminController
             $msg .= ' ' . count($result['errors']) . ' error(s): ' . implode('; ', array_slice($result['errors'], 0, 5));
         }
 
-        $_SESSION['_flash']['success'] = $msg;
+        // Errors make it a warning: it stays until closed (only success
+        // messages fade).
+        $_SESSION['_flash'][empty($result['errors']) ? 'success' : 'warning'] = $msg;
         redirect('/admin/sara313');
     }
 }

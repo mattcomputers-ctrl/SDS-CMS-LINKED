@@ -175,6 +175,89 @@ The sync runs at `7 * * * *` (every hour at HH:07). The
 `cms_sync.interval_hours` setting only enforces the gate when set to a value
 greater than 1, so `1` means "fire every cron tick".
 
+### Formula recipes and pack recipes (2026-12-16)
+
+A CMS item with a costing recipe is one of two things:
+
+- **A formula recipe.** The item is a product with a formula. The sync
+  imports it as a finished good. Rule: the recipe number has a dot
+  (`E6143.03`), or the item code has no pack extension (no `-`).
+- **A pack recipe.** The item is a pack size: packaging plus a product,
+  for example `E4846-50` (5 lb can) or `3UC47111-3G` (3.5 gallon pail).
+  Its recipe number is the item code. It is never a raw material itself.
+
+Why the second part of the rule: owner, 2026-12-16, "A dotless recipe is
+in error. It was a data entry error by a human, but we cannot change a
+recipe number once it has been created so it's stuck in the system
+forever." That is E1325 (recipe number `E1325`). It is the only item with
+a dotless recipe number and no pack extension. It is now a finished good
+with its formula (E1020-53 95%, FLR0802 4.2%, 2AK0100 0.8%), and its pack
+sizes E1325-50 and E1325-10 resolve to it.
+
+One function holds the rule: `CMSImportService::isFormulaRecipe()` (SQL
+form `formulaRecipeSql()`). The import, the preview and
+`scripts/cms-check-item.php` all use it.
+
+**A recipe line that is a pack size** resolves like this:
+
+1. The pack size of a finished good (code or base before the `-` is a
+   finished good) becomes that finished good. `3UC47111-3G` is the finished
+   good `3UC47111`. This is unchanged.
+2. Otherwise it becomes its contents: the pack recipe's lines that are not
+   in the Packaging GL group. `E4846-50` is the Resale item `E4846-3G`;
+   `E1062-1G` is the Resale item `E1062`. Each content line gets
+   (recipe line %) x (its share). The pieces of one line add up to exactly
+   that line (4 decimals; any rounding remainder goes on the largest piece).
+3. Contents are raw materials (made or matched like any recipe raw
+   material), finished goods, or pack sizes again (followed up to 5 deep).
+   A Resale item uses its own raw material if there is one. If not, it
+   uses the oldest raw material with the same code before the `-`. Before
+   30 July 2026 the sync made pack items like `E4846-50` and `E1062-1G` into
+   raw materials. Where those rows still exist, `E4846-3G` can map to
+   `E4846-50` and `E1062` to `E1062-1G`, so the formula shows those codes.
+4. The contents must total 100%. If they do not, or a line cannot be
+   resolved, the sync shows one error for the recipe and does not create
+   the formula. Made-up example: `Formula for X100: pack item 'X200-1G'
+   (recipe X200-1G) contents total 60.0000%, not 100% (packaging left
+   out). Formula not created.`
+5. The next sync tries that formula again, and shows the error again until
+   it works. This also holds for a new item: the preview lists it under
+   Revised Formulas with old recipe "—" until its formula is made.
+
+The same raw material can appear on two lines of a formula (992 CMS
+recipes already do this, with 1,014 repeated items). Calculations add the
+lines up, so pack contents are not merged into other lines.
+
+Check one item: `sudo -u www-data php scripts/cms-check-item.php E4846-50`
+shows whether it is a formula recipe or a pack size, and the pack recipe's
+lines with the contents total.
+
+### Messages on screen (2026-12-16)
+
+Owner, 2026-12-16: "Errors should be shown until they are dismissed."
+
+- A success message (green, at the top of the page) fades after 5 seconds.
+- Other messages at the top of the page (errors, warnings, notes) stay
+  until you close them with their **x** or leave the page. This includes
+  the sign-in page.
+- Error and warning boxes inside a page (for example the sync results
+  error list) also have an **x** and stay until you close them. The error
+  list text can be selected and copied.
+- Other boxes inside a page (blue notes, green and grey boxes) have no
+  **x**. They stay until you leave the page.
+- On Bulk SDS Publish and Export, the **x** hides the error box. The next
+  error shows in it again.
+- The Bulk SDS Publish summary turns red when the run failed or some items
+  failed. Then it has an **x** too. When it is green it has none.
+- The **x** is drawn in the box's own text colour at full strength, so it
+  is easy to see.
+- The sync results page (CMS Import → Run Import) lists the errors. The
+  cron sync and Run Full Sync show no errors on screen. They print them to
+  `storage/logs/cms-sync.log`.
+
+The layout loads `app.css` and `app.js` with `?v=<file time>`, so browsers
+pick up a new version after a deploy without a hard refresh.
+
 ---
 
 ## Notification emails

@@ -544,8 +544,21 @@ h1, h2, h3 { font-weight: 600; margin-bottom: 0.5rem; color: var(--text); }
 .alert-danger { background: #fadbd8; border-color: #f5b7b1; color: #922b21; }
 .alert-warning { background: #fef9e7; border-color: #f9e79f; color: #7d6608; }
 .alert-info { background: #d6eaf8; border-color: #aed6f1; color: #1a5276; }
-.alert .btn-close { position: absolute; right: 0.5rem; top: 0.5rem; background: none; border: none; font-size: 1.2rem; cursor: pointer; opacity: 0.5; }
-.alert .btn-close:hover { opacity: 1; }
+/* Close button (x): flash messages and error / warning alerts (app.js adds
+   one where the markup has none). The padding keeps the text clear of it;
+   user-select keeps the x out of copied text. The x is drawn at full
+   strength in the alert's own text colour: 4:1 or more on every alert
+   colour (WCAG 1.4.11 asks 3:1 for controls; the old opacity 0.6 gave
+   2.2-2.8:1). Hover / focus shades the square behind it. */
+.alert-dismissible { padding-right: 2.75rem; }
+.alert .btn-close {
+    position: absolute; right: 0.4rem; top: 0.45rem;
+    width: 1.75rem; height: 1.75rem; padding: 0;
+    background: none; border: none; border-radius: 4px;
+    color: inherit; font-size: 1.4rem; font-weight: 700; line-height: 1;
+    cursor: pointer; opacity: 1; user-select: none;
+}
+.alert .btn-close:hover, .alert .btn-close:focus-visible { background: rgba(0, 0, 0, 0.08); }
 
 /* ============================================================
    Pagination

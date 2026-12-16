@@ -189,7 +189,9 @@ class SDSSendQueueController
                 $msg .= ' Not published, so not sent: ' . implode(', ', array_map('strtoupper', $result['missing']))
                     . ($this->languageError !== null ? ' (' . $this->languageError . ')' : '') . '.';
             }
-            $_SESSION['_flash']['success'] = $msg;
+            // A language left out is a warning: it stays until closed (only
+            // success messages fade).
+            $_SESSION['_flash'][$result['missing'] !== [] ? 'warning' : 'success'] = $msg;
         } catch (\Throwable $e) {
             $_SESSION['_flash']['error'] = 'Send failed: ' . $e->getMessage()
                 . ($this->languageError !== null ? ' (' . $this->languageError . ')' : '');

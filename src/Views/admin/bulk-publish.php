@@ -109,18 +109,25 @@
 
         <!-- Complete area (hidden until done) -->
         <div id="publish-complete" style="display: none; margin-top: 1.5rem;">
+            <!-- These boxes are shown and refilled by the script below, so their
+                 x hides the box (data-close-hides) instead of removing it. The
+                 summary box's x shows only when the script turns it red (a
+                 failed run or failed items); a green summary has none. -->
             <div id="complete-alert" class="alert alert-success">
+                <button type="button" class="btn-close" id="complete-close" data-close-hides="complete-alert" aria-label="Close" title="Close" hidden>&times;</button>
                 <strong id="complete-heading">Bulk Publish Complete!</strong>
                 <span id="complete-message"></span>
             </div>
             <div id="publish-errors" style="display: none; margin-top: 0.5rem;">
-                <div class="alert alert-danger">
+                <div class="alert alert-danger alert-dismissible">
+                    <button type="button" class="btn-close" data-close-hides="publish-errors" aria-label="Close" title="Close">&times;</button>
                     <strong>Some items failed:</strong>
                     <ul id="error-list" style="margin: 0.5rem 0 0 0; padding-left: 1.5rem;"></ul>
                 </div>
             </div>
             <div id="publish-logs" style="display: none; margin-top: 0.5rem;">
-                <div class="alert alert-danger" style="padding-bottom: 0;">
+                <div class="alert alert-danger alert-dismissible" style="padding-bottom: 0;">
+                    <button type="button" class="btn-close" data-close-hides="publish-logs" aria-label="Close" title="Close">&times;</button>
                     <strong>Worker Logs</strong>
                     <div id="log-entries" style="margin-top: 0.5rem;"></div>
                 </div>
@@ -129,7 +136,8 @@
 
         <!-- Error area (hidden unless error) -->
         <div id="publish-error" style="display: none; margin-top: 1.5rem;">
-            <div class="alert alert-danger">
+            <div class="alert alert-danger alert-dismissible">
+                <button type="button" class="btn-close" data-close-hides="publish-error" aria-label="Close" title="Close">&times;</button>
                 <strong>Publish Failed:</strong> <span id="error-message"></span>
             </div>
         </div>
@@ -150,6 +158,7 @@
     var msgEl          = document.getElementById('progress-message');
     var completeEl     = document.getElementById('publish-complete');
     var completeAlert  = document.getElementById('complete-alert');
+    var completeClose  = document.getElementById('complete-close');
     var completeHeading = document.getElementById('complete-heading');
     var completeMsgEl  = document.getElementById('complete-message');
     var errorsEl       = document.getElementById('publish-errors');
@@ -258,7 +267,12 @@
                     pctEl.textContent = '100%';
 
                     completeHeading.textContent = (status === 'failed') ? 'Bulk Publish Failed' : 'Bulk Publish Complete!';
-                    completeAlert.className = 'alert ' + (hasProblem ? 'alert-danger' : 'alert-success');
+                    // Red summary: an x (hides this box only; the next run
+                    // shows it again). Green summary: no x, like other
+                    // success boxes in a page.
+                    completeAlert.className = 'alert ' + (hasProblem ? 'alert-danger alert-dismissible' : 'alert-success');
+                    completeClose.hidden = !hasProblem;
+                    completeAlert.style.display = '';
                     completeMsgEl.textContent = ' ' + pub + ' PDFs published'
                         + (failed > 0 ? ', ' + failed + ' failed' : '') + '.';
                     completeEl.style.display = 'block';

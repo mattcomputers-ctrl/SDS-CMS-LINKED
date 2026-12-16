@@ -70,7 +70,9 @@
 </div>
 
 <?php if (!empty($results['errors'])): ?>
-<div class="alert alert-warning" style="margin-bottom: 20px;">
+<!-- Owner, 2026-12-16: stays until closed (x), so the errors can be read and copied. -->
+<div class="alert alert-warning alert-dismissible" id="import-errors" style="margin-bottom: 20px;">
+    <button type="button" class="btn-close" aria-label="Close" title="Close">&times;</button>
     <strong><?= count($results['errors']) ?> error(s) during import:</strong>
     <ul style="margin-top: 8px;">
         <?php foreach ($results['errors'] as $error): ?>

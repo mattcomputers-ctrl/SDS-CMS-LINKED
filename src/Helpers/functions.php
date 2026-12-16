@@ -251,9 +251,12 @@ function flash_messages(): string
             $message  = $_SESSION['_flash'][$type];
             $bsClass  = ($type === 'error') ? 'danger' : $type;
             $escaped  = e($message);
-            $html    .= '<div class="alert alert-' . $bsClass . ' alert-dismissible fade show" role="alert">';
+            // Owner, 2026-12-16: only a success message fades out (app.js,
+            // after 5 s); errors, warnings and notes stay until closed.
+            $fade     = ($type === 'success') ? ' data-auto-dismiss' : '';
+            $html    .= '<div class="alert alert-' . $bsClass . ' alert-dismissible fade show" role="alert"' . $fade . '>';
             $html    .= $escaped;
-            $html    .= '<button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>';
+            $html    .= '<button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close" title="Close">&times;</button>';
             $html    .= '</div>';
             unset($_SESSION['_flash'][$type]);
         }

@@ -257,7 +257,8 @@ $supplierTds = static function (array $rm): string {
 <!-- Tab: In Inventory -->
 <div class="tab-panel" id="tab-inventory" style="display: none;">
     <?php if (!empty($inventoryError)): ?>
-        <div class="alert alert-warning"><?= e($inventoryError) ?></div>
+        <?php /* Hidden tab at load: app.js adds no x there, so it has its own. */ ?>
+        <div class="alert alert-warning alert-dismissible"><?= e($inventoryError) ?><button type="button" class="btn-close" aria-label="Close" title="Close">&times;</button></div>
     <?php elseif (empty($inventoryGaps)): ?>
         <div class="alert alert-success">
             Every raw material with stock on hand in CMS has constituent data and a vendor SDS uploaded.

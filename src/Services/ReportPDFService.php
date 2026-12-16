@@ -40,9 +40,11 @@ class ReportPDFService
      */
     public function generate(array $reportData, string $disclaimer = ''): string
     {
-        $this->disclaimer = $disclaimer;
+        $reportData = self::utf8($reportData);
+        $this->disclaimer = self::utf8($disclaimer);
 
         $pdf = new \TCPDF('L', 'mm', 'LETTER', true, 'UTF-8');
+        $this->plainPageNumbers($pdf);
 
         $pdf->SetCreator('SDS System');
         $pdf->SetAuthor(App::config('company.name', 'SDS System'));
@@ -77,9 +79,11 @@ class ReportPDFService
      */
     public function generateRoss(array $data, string $disclaimer = ''): string
     {
-        $this->disclaimer = $disclaimer;
+        $data = self::utf8($data);
+        $this->disclaimer = self::utf8($disclaimer);
 
         $pdf = new \TCPDF('P', 'mm', 'LETTER', true, 'UTF-8');
+        $this->plainPageNumbers($pdf);
         $pdf->SetCreator('SDS System');
         $pdf->SetAuthor(App::config('company.name', 'SDS System'));
         $pdf->SetTitle('IL EPA Ross Calculation Report');
@@ -173,10 +177,17 @@ class ReportPDFService
                 }
 
                 // Wrap long descriptions/codes — row height grows to fit.
+                // PdfTextMetrics: TCPDF 7's getStringHeight() only estimates
+                // and under-counts wrapped lines, so a wrapped description
+                // printed over the next row (2026-12-15); TCPDF 6 unchanged.
+                // An all-digit internal code ("5545") arrives as an int (PHP
+                // array key in ReportController::buildRossData()).
+                $code = (string) $dl['code'];
+                $desc = (string) $dl['desc'];
                 $rowH = max(
                     5,
-                    $pdf->getStringHeight($dw[0], $dl['code']),
-                    $pdf->getStringHeight($dw[1], $dl['desc'])
+                    PdfTextMetrics::stringHeight($pdf, $dw[0], $code, 1),
+                    PdfTextMetrics::stringHeight($pdf, $dw[1], $desc, 1)
                 );
 
                 if ($pdf->GetY() + $rowH > $pdf->getPageHeight() - self::MARGIN_BOTTOM) {
@@ -184,8 +195,8 @@ class ReportPDFService
                     $renderDetailHeader();
                 }
 
-                $pdf->MultiCell($dw[0], $rowH, $dl['code'], 1, 'L', $fill, 0);
-                $pdf->MultiCell($dw[1], $rowH, $dl['desc'], 1, 'L', $fill, 0);
+                $this->detailCell($pdf, $dw[0], $rowH, $code, $fill);
+                $this->detailCell($pdf, $dw[1], $rowH, $desc, $fill);
                 $pdf->MultiCell($dw[2], $rowH, number_format($dl['lbs'], 2), 1, 'R', $fill, 0);
                 $pdf->MultiCell($dw[3], $rowH, number_format($dl['voc_pct'], 2), 1, 'R', $fill, 0);
                 $pdf->MultiCell($dw[4], $rowH, number_format($dl['hap_pct'], 2), 1, 'R', $fill, 0);
@@ -220,9 +231,11 @@ class ReportPDFService
      */
     public function generateProp65(array $data, string $disclaimer = ''): string
     {
-        $this->disclaimer = $disclaimer;
+        $data = self::utf8($data);
+        $this->disclaimer = self::utf8($disclaimer);
 
         $pdf = new \TCPDF('L', 'mm', 'LETTER', true, 'UTF-8');
+        $this->plainPageNumbers($pdf);
         $pdf->SetCreator('SDS System');
         $pdf->SetAuthor(App::config('company.name', 'SDS System'));
         $pdf->SetTitle('California Prop 65 Shipping Report');
@@ -662,12 +675,72 @@ class ReportPDFService
         $pdf->SetTextColor(0, 0, 0);
     }
 
-    private function truncate(string $text, int $maxLen): string
+    /**
+     * TCPDF's default footer prints "{w_page} 1 / 3". TCPDF 6 has no language
+     * strings unless they are set, so the reports have always read "1 / 3";
+     * TCPDF 7 ships English defaults with w_page = 'page' ("page 1 / 3").
+     * Same defaults without w_page on TCPDF 7 (2026-12-15); nothing is set on
+     * TCPDF 6, whose output stays as it is.
+     */
+    /**
+     * A text cell of a Ross detail row. TCPDF 7's MultiCell() draws nothing
+     * at all for an empty string (no border, no zebra fill), which left a
+     * hole in the grid for an item with no description (2026-12-15); an
+     * empty cell is drawn with Cell() there, as PDFService::tableCell() does.
+     * TCPDF 6 keeps its MultiCell() call, so its output is unchanged.
+     */
+    private function detailCell(\TCPDF $pdf, float $w, float $h, string $text, bool $fill): void
     {
+        if ($text === '' && PdfTextMetrics::isTcpdf7()) {
+            $pdf->Cell($w, $h, '', 1, 0, 'L', $fill);
+            return;
+        }
+        $pdf->MultiCell($w, $h, $text, 1, 'L', $fill, 0);
+    }
+
+    private function plainPageNumbers(\TCPDF $pdf): void
+    {
+        if (PdfTextMetrics::isTcpdf7()) {
+            $pdf->setLanguageArray(['a_meta_charset' => 'UTF-8', 'a_meta_dir' => 'ltr', 'a_meta_language' => 'en']);
+        }
+    }
+
+    private function truncate(string|int|float|null $text, int $maxLen): string
+    {
+        $text = (string) $text;   // an all-digit item code can be an int (array key)
         if (mb_strlen($text) <= $maxLen) {
             return $text;
         }
         return mb_substr($text, 0, $maxLen - 1) . "\xE2\x80\xA6"; // ellipsis
+    }
+
+    /**
+     * Report text as UTF-8. Some report text comes straight from CMS (the
+     * Ross "missing" item codes and descriptions): SQL Server read over
+     * pdo_dblib without a client charset can return Windows-1252 bytes (°,
+     * ®, é). TCPDF 6 rendered such text (with a PHP warning); TCPDF 7 throws
+     * on any text that is not UTF-8 (2026-12-15). Strings, and string keys
+     * (item codes, CAS numbers), that are not valid UTF-8 are converted from
+     * Windows-1252, recursively; valid text is returned unchanged, so the
+     * output for it is the same as before on both versions.
+     *
+     * @template T
+     * @param T $value
+     * @return T
+     */
+    private static function utf8(mixed $value): mixed
+    {
+        if (is_string($value)) {
+            return mb_check_encoding($value, 'UTF-8') ? $value : mb_convert_encoding($value, 'UTF-8', 'Windows-1252');
+        }
+        if (!is_array($value)) {
+            return $value;
+        }
+        $out = [];
+        foreach ($value as $key => $item) {
+            $out[is_string($key) ? self::utf8($key) : $key] = self::utf8($item);
+        }
+        return $out;
     }
 
     private function resolveLogoPath(): string

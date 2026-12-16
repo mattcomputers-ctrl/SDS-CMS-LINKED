@@ -24,11 +24,172 @@ use SDS\Models\LabelTemplate;
  *   6. Supplier identification (name, address, phone)
  *
  * Plus: lot number, item code, optional net weight.
+ *
+ * Hazard and precautionary statements print as words only, without their
+ * H / P codes, in one combined statement area per label: one paragraph,
+ * "Hazard Statements:" and then "Precautionary Statements:" inline, as many
+ * statements as fit at 6 pt or more (owner, 2026-12-15; see
+ * statementLayout()).
  */
 class LabelPDFService
 {
-    /** Minimum font size (pt) for hazard and precautionary statements per OSHA requirements. */
+    /**
+     * Minimum font size (pt) for hazard and precautionary statements and
+     * their headings per OSHA requirements: the statement area shrinks from
+     * the label's normal size to fit, never below this (owner, 2026-12-15).
+     */
     private const MIN_STATEMENT_FONT_SIZE = 6.0;
+
+    /** Steps (pt) the statement area shrinks in. */
+    private const STATEMENT_SIZE_STEP = 0.25;
+
+    /**
+     * Smallest size (pt) of the net weight when "NET WT: ..." does not fit
+     * between the lot text and the colour block at 6 pt (review 2026-12-15:
+     * smaller rather than printed over the lot number).
+     */
+    private const NET_WEIGHT_MIN_FONT_SIZE = 4.0;
+
+    /**
+     * Smallest size (pt) of the "See SDS" note printed alone when not even
+     * "Hazard Statements: <note>" fits at 6 pt (owner: the note is not a
+     * statement, so it may shrink below 6 pt to fit).
+     */
+    private const NOTE_MIN_FONT_SIZE = 1.0;
+
+    /** Height tolerance (mm) for the lines of the statement area to fit its frames. */
+    private const FIT_EPSILON = 0.05;
+
+    /** Ascent and descent (1/1000 em) of the core Helvetica font files of both engines. */
+    private const HELVETICA_ASCENT = 931;
+    private const HELVETICA_DESCENT = 225;
+
+    /** Bold headings of the statement area, at the size of the statements. */
+    private const H_HEADING = 'Hazard Statements:';
+    private const P_HEADING = 'Precautionary Statements:';
+
+    /**
+     * Notes printed with the statements when they do not all fit (owner,
+     * 2026-12-15). H_NOTE_MORE follows the most severe hazard statements
+     * that fit; H_NOTE_NONE replaces them when not even one fits at 6 pt.
+     * P_NOTE_MORE follows the precautionary statements that fit;
+     * P_NOTE_NONE replaces them when not even one does.
+     */
+    private const H_NOTE_MORE = 'See SDS for more hazard statements, precautionary statements, and more information.';
+    private const H_NOTE_NONE = 'See SDS for hazard statements, precautionary statements, and more information.';
+    private const P_NOTE_MORE = 'See SDS for more precautionary statements.';
+    private const P_NOTE_NONE = 'See SDS for precautionary statements and more information.';
+
+    /**
+     * Advance widths (1/1000 em) of Helvetica and Helvetica-Bold for the
+     * WinAnsi codes 32-255: the Adobe core font metrics, which is what a PDF
+     * viewer prints the core fonts with. The statement area is measured with
+     * these, not with GetStringWidth(): TCPDF 6.11.3 measures a few of the
+     * characters differently from TCPDF 7 and from what prints ('°' 606
+     * instead of 400, ']' 277, '’' 221, '€' 655), and "50°C/122°F" is in the
+     * statements, so the two engines would wrap some lines differently.
+     * TCPDF 7's GetStringWidth() gives these widths. A character outside
+     * WinAnsi is laid out and printed as '?' (winAnsiText()), as both
+     * engines print it, or dropped when it prints nothing (tidyText()).
+     */
+    private const HELVETICA_WIDTHS = [
+        278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278,
+        556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556,
+        1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778,
+        667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556,
+        333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556,
+        556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584, 278,
+        556, 278, 222, 556, 333, 1000, 556, 556, 333, 1000, 667, 333, 1000, 278, 611, 278,
+        278, 222, 222, 333, 333, 350, 556, 1000, 333, 1000, 500, 333, 944, 278, 500, 667,
+        278, 333, 556, 556, 556, 556, 260, 556, 333, 737, 370, 556, 584, 333, 737, 333,
+        400, 584, 333, 333, 333, 556, 537, 278, 333, 333, 365, 556, 834, 834, 834, 611,
+        667, 667, 667, 667, 667, 667, 1000, 722, 667, 667, 667, 667, 278, 278, 278, 278,
+        722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611,
+        556, 556, 556, 556, 556, 556, 889, 500, 556, 556, 556, 556, 278, 278, 278, 278,
+        556, 556, 556, 556, 556, 556, 556, 584, 611, 556, 556, 556, 556, 500, 556, 500,
+    ];
+    private const HELVETICA_BOLD_WIDTHS = [
+        278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278,
+        556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584, 611,
+        975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778,
+        667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333, 278, 333, 584, 556,
+        333, 556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556, 278, 889, 611, 611,
+        611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584, 278,
+        556, 278, 278, 556, 500, 1000, 556, 556, 333, 1000, 667, 333, 1000, 278, 611, 278,
+        278, 278, 278, 500, 500, 350, 556, 1000, 333, 1000, 556, 333, 944, 278, 500, 667,
+        278, 333, 556, 556, 556, 556, 280, 556, 333, 737, 370, 556, 584, 333, 737, 333,
+        400, 584, 333, 333, 333, 611, 556, 278, 333, 333, 365, 556, 834, 834, 834, 611,
+        722, 722, 722, 722, 722, 722, 1000, 722, 667, 667, 667, 667, 278, 278, 278, 278,
+        722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611,
+        556, 556, 556, 556, 556, 556, 889, 556, 556, 556, 556, 556, 278, 278, 278, 278,
+        611, 611, 611, 611, 611, 611, 611, 584, 611, 611, 611, 611, 611, 556, 611, 556,
+    ];
+
+    /** WinAnsi codes 0x80-0x9F: Unicode code point => code. */
+    private const WIN_ANSI_HIGH = [
+        0x20AC => 0x80, 0x201A => 0x82, 0x0192 => 0x83, 0x201E => 0x84, 0x2026 => 0x85, 0x2020 => 0x86,
+        0x2021 => 0x87, 0x02C6 => 0x88, 0x2030 => 0x89, 0x0160 => 0x8A, 0x2039 => 0x8B, 0x0152 => 0x8C,
+        0x017D => 0x8E, 0x2018 => 0x91, 0x2019 => 0x92, 0x201C => 0x93, 0x201D => 0x94, 0x2022 => 0x95,
+        0x2013 => 0x96, 0x2014 => 0x97, 0x02DC => 0x98, 0x2122 => 0x99, 0x0161 => 0x9A, 0x203A => 0x9B,
+        0x0153 => 0x9C, 0x017E => 0x9E, 0x0178 => 0x9F,
+    ];
+
+    /**
+     * Statement areas already laid out (statementLayout()), by statements,
+     * frame sizes and base size: every label on a sheet prints the same.
+     *
+     * @var array<string,array{size:float,lines:list<array>,rule:string,text:string}>
+     */
+    private array $statementLayouts = [];
+
+    /**
+     * Widths (1/1000 em) of words in the statement area, by style and text.
+     *
+     * @var array<string,float>
+     */
+    private array $statementWidths = [];
+
+    /** Print resolution (dpi) pictograms are embedded at (the Image() $dpi argument). */
+    private const IMAGE_DPI = 300;
+
+    /** TCPDF 7 (the tc-lib-pdf facade) installed instead of TCPDF 6; resolved once. */
+    private static ?bool $tcpdf7 = null;
+
+    /**
+     * Where a line may break inside a word: after a hyphen that joins two
+     * letters ("Self-|heating"). The hyphens are tc-lib-pdf's
+     * Text::HYPHEN_BREAK_ORD (HYPHEN-MINUS, ARMENIAN HYPHEN, HYPHEN, FIGURE
+     * DASH, EN DASH); TCPDF 6 breaks after HYPHEN-MINUS the same way. The
+     * statement area (statementLines()) breaks words there too.
+     */
+    private const HYPHEN_BREAK_RE = '/(?<=\p{L}[\x{002D}\x{058A}\x{2010}\x{2012}\x{2013}])(?=\p{L})/u';
+
+    /** ZERO WIDTH SPACE: a line break opportunity the PDF engine does not print. */
+    private const ZWSP = "\u{200B}";
+
+    /**
+     * TCPDF 7 only: Image() source of each pictogram already resampled, keyed
+     * by path and pixel size (see imageSource()).
+     *
+     * @var array<string,string>
+     */
+    private array $resampledImages = [];
+
+    /**
+     * TCPDF 7 only: font sizes legacyFitFontSize() found, by text, box and
+     * starting size (every label on a sheet prints the same blocks).
+     *
+     * @var array<string,float>
+     */
+    private array $fittedSizes = [];
+
+    /**
+     * Each word split where a line may break inside it (see wordPieces()):
+     * the statement area on both engines, the supplier line on TCPDF 7.
+     *
+     * @var array<string,list<string>>
+     */
+    private array $wordPieces = [];
 
     /**
      * RGB fill values for the product-identification color block.
@@ -119,7 +280,10 @@ class LabelPDFService
         $hSpace = (float) $template['h_spacing'];
         $vSpace = (float) $template['v_spacing'];
         $defaultFont = (float) $template['default_font_size'];
-        $layout = LabelTemplate::decodeLayout($template);
+        // One statements field in place of the old hazard and precautionary
+        // fields (owner, 2026-12-15), also for a template not yet converted
+        // in the database.
+        $layout = LabelTemplate::mergeStatementFields($template) ?? LabelTemplate::decodeLayout($template);
 
         $labelsPerSheet = $cols * $rows;
 
@@ -206,6 +370,20 @@ class LabelPDFService
     ): void {
         $pad = 1.0; // mm padding inside label
 
+        // One statement area (owner, 2026-12-15): the 'statements' field,
+        // drawn where it comes; without one, the old hazard and
+        // precautionary statements fields, drawn where the first of them
+        // comes.
+        [$statementFrames, $statementSize, $oneField] = self::templateStatementFrames($layout, $labelX, $labelY, $labelW, $labelH, $pad, $defaultFont);
+        $statementsDrawn = false;
+        // y (mm) of the full-width divider lines drawn under the lot and net
+        // weight fields; no colour block crosses one (colorBlockSpan()).
+        $dividers = [];
+        // The net weight's room between the lot text and a colour block.
+        [$netLeft, $netRight, $netRightMost] = $netWeight !== ''
+            ? $this->netWeightLimits($pdf, $layout, $labelX, $labelY, $labelW, $labelH, $pad, $defaultFont, $lotNumber, $itemCode, $colorCode)
+            : [null, null, null];
+
         foreach ($layout as $fieldType => $pos) {
             // The color block is drawn last (below) so it's never covered by
             // another field and its z-order is deterministic.
@@ -234,12 +412,14 @@ class LabelPDFService
                 case 'lot_item_code':
                     $fieldBold = !isset($pos['bold']) || !empty($pos['bold']);
                     $this->renderLotItemCode($pdf, $fx, $fy, $fw, $fh, $fieldFont, $lotNumber, $itemCode, $fieldBold, $labelX + $pad, $labelW - 2 * $pad);
+                    $dividers[] = $fy + $fh;
                     break;
 
                 case 'net_weight':
                     if ($netWeight !== '') {
                         $fieldBold = !isset($pos['bold']) || !empty($pos['bold']);
-                        $this->renderNetWeight($pdf, $fx, $fy, $fw, $fh, $fieldFont, $netWeight, $fieldBold, $labelX + $pad, $labelW - 2 * $pad);
+                        $this->renderNetWeight($pdf, $fx, $fy, $fw, $fh, $fieldFont, $netWeight, $fieldBold, $labelX + $pad, $labelW - 2 * $pad, $netLeft, $netRight, $netRightMost);
+                        $dividers[] = $fy + $fh;
                     }
                     break;
 
@@ -253,12 +433,14 @@ class LabelPDFService
                     }
                     break;
 
+                case 'statements':
                 case 'hazard_statements':
-                    $this->renderStatements($pdf, $fx, $fy, $fw, $fh, $fieldFont, $hStatements, 'Hazard Statements:');
-                    break;
-
                 case 'precautionary_statements':
-                    $this->renderPStatements($pdf, $fx, $fy, $fw, $fh, $fieldFont, $pStatements);
+                    // With a 'statements' field the old fields print nothing.
+                    if (!$statementsDrawn && ($fieldType === 'statements') === $oneField) {
+                        $this->renderStatementArea($pdf, $statementFrames, $statementSize, $hStatements, $pStatements);
+                        $statementsDrawn = true;
+                    }
                     break;
 
                 case 'prop65_warning':
@@ -279,8 +461,69 @@ class LabelPDFService
 
         // ── Product-identification color block (drawn last, on top) ──────
         $this->renderColorBlockForLabel(
-            $pdf, $labelX, $labelY, $labelW, $labelH, $pad, $layout, $colorCode
+            $pdf, $labelX, $labelY, $labelW, $labelH, $pad, $layout, $colorCode, $dividers
         );
+    }
+
+    /**
+     * Top and height of a colour block at $by, $bh high, so that no divider
+     * line under the lot / net weight row crosses it (owner, 2026-12-15:
+     * "The bottom of the color box should align with the horizontal divider
+     * line"; OL800WX's and OL575WR's blocks ran 2-3 mm below it). A line
+     * crossing the block keeps its larger part: the part above (the usual
+     * case: the bottom moves up to the line) or, for a block mostly below
+     * the line, the part below (the top moves down to it). x and width
+     * stay. A block that ends at or above the line (OL835, OL2097WR), or lies
+     * wholly below it, is unchanged.
+     *
+     * @param list<float> $dividers y (mm) of the divider lines drawn
+     * @return array{0:float,1:float} [y, height]
+     */
+    private static function colorBlockSpan(float $by, float $bh, array $dividers): array
+    {
+        sort($dividers);
+        foreach ($dividers as $lineY) {
+            if ($lineY > $by + 1e-6 && $lineY < $by + $bh - 1e-6) {
+                $above = $lineY - $by;
+                $below = $by + $bh - $lineY;
+                if ($above >= $below) {
+                    $bh = $above;
+                } else {
+                    [$by, $bh] = [$lineY, $below];
+                }
+            }
+        }
+        return [$by, $bh];
+    }
+
+    /**
+     * Where the colour block of a label goes before colorBlockSpan(): a
+     * placed 'color_block' field (null under 1 mm either way), else the
+     * default top-right square when a real colour is chosen, else null.
+     *
+     * @return array{x:float,y:float,w:float,h:float}|null
+     */
+    private static function colorBlockRect(array $layout, float $labelX, float $labelY, float $labelW, float $labelH, float $pad, string $colorCode): ?array
+    {
+        $pos = $layout['color_block'] ?? null;
+        if (is_array($pos) && isset($pos['x'], $pos['y'], $pos['width'], $pos['height'])) {
+            $r = [
+                'x' => $labelX + $pad + ($pos['x'] / 100) * ($labelW - 2 * $pad),
+                'y' => $labelY + $pad + ($pos['y'] / 100) * ($labelH - 2 * $pad),
+                'w' => ($pos['width'] / 100) * ($labelW - 2 * $pad),
+                'h' => ($pos['height'] / 100) * ($labelH - 2 * $pad),
+            ];
+            return $r['w'] < 1 || $r['h'] < 1 ? null : $r;
+        }
+        // No placed field: only a default block when an actual color is
+        // selected (there is no block area to outline otherwise).
+        $key = strtolower(trim($colorCode));
+        if ($key === '' || $key === 'none') {
+            return null;
+        }
+        $size = min($labelW - 2 * $pad, $labelH - 2 * $pad) * 0.16;
+        $size = max(3.0, min($size, 8.0)); // clamp to a sensible 3–8 mm square
+        return ['x' => $labelX + $labelW - $pad - $size, 'y' => $labelY + $pad, 'w' => $size, 'h' => $size];
     }
 
     /**
@@ -294,38 +537,21 @@ class LabelPDFService
      *
      * When a block IS drawn, 'none' (or an unknown code) renders as a black
      * outline of the block area; a named color fills it with a thin border.
+     * Either way no divider line crosses it (colorBlockSpan()).
+     *
+     * @param list<float> $dividers y (mm) of the lot / net weight divider lines drawn
      */
     private function renderColorBlockForLabel(
         \TCPDF $pdf,
         float $labelX, float $labelY, float $labelW, float $labelH,
-        float $pad, array $layout, string $colorCode
+        float $pad, array $layout, string $colorCode, array $dividers = []
     ): void {
-        $pos = $layout['color_block'] ?? null;
-
-        if (is_array($pos) && isset($pos['x'], $pos['y'], $pos['width'], $pos['height'])) {
-            $bx = $labelX + $pad + ($pos['x'] / 100) * ($labelW - 2 * $pad);
-            $by = $labelY + $pad + ($pos['y'] / 100) * ($labelH - 2 * $pad);
-            $bw = ($pos['width'] / 100) * ($labelW - 2 * $pad);
-            $bh = ($pos['height'] / 100) * ($labelH - 2 * $pad);
-            if ($bw < 1 || $bh < 1) {
-                return;
-            }
-            $this->renderColorBlock($pdf, $bx, $by, $bw, $bh, $colorCode);
+        $block = self::colorBlockRect($layout, $labelX, $labelY, $labelW, $labelH, $pad, $colorCode);
+        if ($block === null) {
             return;
         }
-
-        // No placed field: only draw a default block when an actual color is
-        // selected (there is no block area to outline otherwise).
-        $key = strtolower(trim($colorCode));
-        if ($key === '' || $key === 'none') {
-            return;
-        }
-
-        $size = min($labelW - 2 * $pad, $labelH - 2 * $pad) * 0.16;
-        $size = max(3.0, min($size, 8.0)); // clamp to a sensible 3–8 mm square
-        $bx = $labelX + $labelW - $pad - $size;
-        $by = $labelY + $pad;
-        $this->renderColorBlock($pdf, $bx, $by, $size, $size, $colorCode);
+        [$by, $bh] = self::colorBlockSpan($block['y'], $block['h'], $dividers);
+        $this->renderColorBlock($pdf, $block['x'], $by, $block['w'], $bh, $colorCode);
     }
 
     /**
@@ -385,33 +611,139 @@ class LabelPDFService
         $pdf->SetLineWidth(0.2);
     }
 
-    private function renderNetWeight(\TCPDF $pdf, float $x, float $y, float $w, float $h, float $baseFontSize, string $netWeight, bool $bold = true, ?float $labelX = null, ?float $labelW = null): void
+    /**
+     * Right end (mm) of the lot line's text, as renderLotItemCode() prints
+     * it in a field at $x, $w wide and $h high: the cell padding, "LOT: "
+     * and the lot number with its item code at the fitted size.
+     */
+    private function lotTextEnd(\TCPDF $pdf, float $x, float $w, float $h, float $baseFontSize, string $lotNumber, string $itemCode, bool $bold): float
     {
-        // Net weight — right-aligned for at-a-glance reading
+        $valueStyle = $bold ? 'B' : '';
+        $fontSize = $this->fitFontSize($pdf, 'LOT: ' . $lotNumber . $itemCode, $w, $h * 0.85, $baseFontSize, $valueStyle);
+        $pdf->SetFont('helvetica', '', $fontSize);
+        $prefixW = $pdf->GetStringWidth('LOT: ');
+        $pdf->SetFont('helvetica', $valueStyle, $fontSize);
+        return $x + self::cellPadding($pdf)['L'] + $prefixW + $pdf->GetStringWidth($lotNumber . $itemCode);
+    }
+
+    /**
+     * The room the net weight text has in its row (review 2026-12-15):
+     * [left, right, rightMost]. left: 1 mm right of the lot text when the lot
+     * field shares the row and starts left of the net weight field. right:
+     * 0.5 mm before a colour block (placed or default) that shares the row
+     * right of the net weight field's start. rightMost: how far the text may
+     * run past its field into free space when it does not fit otherwise:
+     * 0.5 mm before the colour block or the next field to the right in the
+     * row, else the label's right content edge. Null where there is no such
+     * neighbour (rightMost is never null when there is a net weight field).
+     *
+     * @return array{0:?float,1:?float,2:?float}
+     */
+    private function netWeightLimits(\TCPDF $pdf, array $layout, float $labelX, float $labelY, float $labelW, float $labelH, float $pad, float $defaultFont, string $lotNumber, string $itemCode, string $colorCode): array
+    {
+        $rect = static function ($pos) use ($labelX, $labelY, $labelW, $labelH, $pad): ?array {
+            if (!is_array($pos) || !isset($pos['x'], $pos['y'], $pos['width'], $pos['height'])) {
+                return null;
+            }
+            $r = [
+                'x' => $labelX + $pad + ($pos['x'] / 100) * ($labelW - 2 * $pad),
+                'y' => $labelY + $pad + ($pos['y'] / 100) * ($labelH - 2 * $pad),
+                'w' => ($pos['width'] / 100) * ($labelW - 2 * $pad),
+                'h' => ($pos['height'] / 100) * ($labelH - 2 * $pad),
+            ];
+            return $r['w'] < 1 || $r['h'] < 1 ? null : $r;
+        };
+        $sameRow = static fn(array $a, array $b): bool => $a['y'] < $b['y'] + $b['h'] - 1e-6 && $b['y'] < $a['y'] + $a['h'] - 1e-6;
+        $nw = $rect($layout['net_weight'] ?? null);
+        if ($nw === null) {
+            return [null, null, null];
+        }
+        $left = null;
+        $lotPos = $layout['lot_item_code'] ?? null;
+        $lot = $rect($lotPos);
+        if ($lot !== null && $sameRow($lot, $nw) && $lot['x'] <= $nw['x'] + 1e-6) {
+            $lotFont = isset($lotPos['font_size']) && (float) $lotPos['font_size'] > 0 ? (float) $lotPos['font_size'] : $defaultFont;
+            $lotBold = !isset($lotPos['bold']) || !empty($lotPos['bold']);
+            $left = $this->lotTextEnd($pdf, $lot['x'], $lot['w'], $lot['h'], $lotFont, $lotNumber, $itemCode, $lotBold) + 1.0;
+        }
+        $right = null;
+        $rightMost = $labelX + $labelW - $pad;
+        $block = self::colorBlockRect($layout, $labelX, $labelY, $labelW, $labelH, $pad, $colorCode);
+        if ($block !== null && $sameRow($block, $nw) && $block['x'] > $nw['x'] + 1e-6) {
+            $right = $block['x'] - 0.5;
+            $rightMost = min($rightMost, $right);
+        }
+        foreach ($layout as $field => $pos) {
+            if (in_array($field, ['net_weight', 'lot_item_code', 'color_block'], true)) {
+                continue;
+            }
+            $f = $rect($pos);
+            if ($f !== null && $sameRow($f, $nw) && $f['x'] >= $nw['x'] + $nw['w'] - 1e-6) {
+                $rightMost = min($rightMost, $f['x'] - 0.5);
+            }
+        }
+        return [$left, $right, $rightMost];
+    }
+
+    private function renderNetWeight(\TCPDF $pdf, float $x, float $y, float $w, float $h, float $baseFontSize, string $netWeight, bool $bold = true, ?float $labelX = null, ?float $labelW = null, ?float $leftLimit = null, ?float $rightLimit = null, ?float $rightMost = null): void
+    {
+        // Net weight — right-aligned for at-a-glance reading. The text ends
+        // one cell padding (1 mm) inside the field's right edge, as the lot
+        // number starts one padding inside its field's left edge, and never
+        // under a colour block in its row ($rightLimit) (2026-12-15: it
+        // printed from the cells' left padding on, 1 mm past the field).
         $labelPrefix = 'NET WT: ';
         $fullText = $labelPrefix . $netWeight;
+        $pad = self::cellPadding($pdf);
+        $textEnd = $x + $w - $pad['R'];
+        if ($rightLimit !== null) {
+            $textEnd = min($textEnd, $rightLimit);
+        }
+        $left = max($labelX ?? $x, $leftLimit ?? -INF);
 
         $valueStyle = $bold ? 'B' : '';
-        $fontSize = $this->fitFontSize($pdf, $fullText, $w, $h * 0.85, $baseFontSize, $valueStyle);
+        $fontSize = $this->fitFontSize($pdf, $fullText, $textEnd - $x, $h * 0.85, $baseFontSize, $valueStyle);
 
         // Measure widths for right-alignment
-        $pdf->SetFont('helvetica', $valueStyle, $fontSize);
-        $valueW = $pdf->GetStringWidth($netWeight);
-        $pdf->SetFont('helvetica', '', $fontSize);
-        $prefixW = $pdf->GetStringWidth($labelPrefix);
+        $measure = static function (float $size) use ($pdf, $valueStyle, $netWeight, $labelPrefix): array {
+            $pdf->SetFont('helvetica', $valueStyle, $size);
+            $valueW = $pdf->GetStringWidth($netWeight);
+            $pdf->SetFont('helvetica', '', $size);
+            return [$pdf->GetStringWidth($labelPrefix), $valueW];
+        };
+        [$prefixW, $valueW] = $measure($fontSize);
+        // Wider than the room between the lot text and the field's end even
+        // at 6 pt (a narrow field right beside the lot field): it may run on
+        // past the field into free space up to $rightMost (the colour block
+        // or the next field), and only then gets smaller, down to
+        // NET_WEIGHT_MIN_FONT_SIZE, rather than printing over the lot number.
+        $roomEnd = $textEnd;
+        if ($prefixW + $valueW > $textEnd - $left + 1e-9 && $rightMost !== null) {
+            $roomEnd = max($textEnd, $rightMost);
+            while ($prefixW + $valueW > $roomEnd - $left + 1e-9 && $fontSize > self::NET_WEIGHT_MIN_FONT_SIZE + 1e-9) {
+                $fontSize = max(self::NET_WEIGHT_MIN_FONT_SIZE, $fontSize - self::STATEMENT_SIZE_STEP);
+                [$prefixW, $valueW] = $measure($fontSize);
+            }
+        }
         $totalW = $prefixW + $valueW;
 
-        // Right-align the whole block within the field
-        $startX = $x + $w - $totalW;
-        $startX = max($x, $startX); // Don't overflow left
+        // Right-align the whole block at the field's end. Text too wide for
+        // the field even at the 6 pt floor (OL800WX's 11.7 mm field) runs on
+        // to the left, into the free space before the field, never right
+        // into the colour block; it stops 1 mm after the lot text (else at
+        // the label's left content edge), and only then runs on to the right.
+        $startX = max($left, $textEnd - $totalW);
 
+        // Each cell starts one left padding before its text and is wide
+        // enough for padding + text + padding, so the text lands exactly at
+        // $startX on both TCPDF engines.
         $pdf->SetFont('helvetica', '', $fontSize);
-        $pdf->SetXY($startX, $y);
-        $pdf->Cell($prefixW, $h, $labelPrefix, 0, 0, 'L', false, '', 0, false, 'T', 'C');
+        $pdf->SetXY($startX - $pad['L'], $y);
+        $pdf->Cell($pad['L'] + $prefixW + $pad['R'], $h, $labelPrefix, 0, 0, 'L', false, '', 0, false, 'T', 'C');
 
         $pdf->SetFont('helvetica', $valueStyle, $fontSize);
-        $pdf->SetXY($startX + $prefixW, $y);
-        $pdf->Cell($valueW, $h, $netWeight, 0, 0, 'L', false, '', 0, false, 'T', 'C');
+        $pdf->SetXY($startX + $prefixW - $pad['L'], $y);
+        $pdf->Cell($pad['L'] + $valueW + $pad['R'], $h, $netWeight, 0, 0, 'L', false, '', 0, false, 'T', 'C');
 
         // Draw divider line spanning the full label width
         $lineX = $labelX ?? $x;
@@ -437,7 +769,7 @@ class LabelPDFService
         $prop65Png = PictogramHelper::getPngPath('PROP65');
         $textOffsetX = 0.0;
         if ($prop65Png !== '') {
-            $pdf->Image($prop65Png, $ix, $iy, $pictoSize, $pictoSize, '', '', '', true, 300, '', false, false, 0);
+            $pdf->Image($this->imageSource($prop65Png, $pictoSize, $pictoSize), $ix, $iy, $pictoSize, $pictoSize, '', '', '', true, self::IMAGE_DPI, '', false, false, 0);
             $textOffsetX = $pictoSize + 0.5;
         }
 
@@ -457,6 +789,9 @@ class LabelPDFService
         $htmlContent = '<span style="font-weight: bold; font-size: ' . $headerSize . 'pt;">WARNING:</span> '
             . '<span style="font-size: ' . $bodyFontSize . 'pt;">' . htmlspecialchars($bodyText) . '</span>';
 
+        // The HTML takes its font from the current one: set it here, not
+        // left to whatever field was drawn before.
+        $pdf->SetFont('helvetica', '', $bodyFontSize);
         $pdf->SetXY($textX, $iy);
         $pdf->writeHTMLCell($textW, $textH, $textX, $iy, $htmlContent, 0, 0, false, true, 'L', true);
     }
@@ -506,7 +841,7 @@ class LabelPDFService
             for ($col = 0; $col < $itemsThisRow; $col++) {
                 $path = $paths[$idx++];
                 if ($path !== '') {
-                    $pdf->Image($path, $startX, $curY, $pictoSize, $pictoSize, '', '', '', true, 300, '', false, false, 0);
+                    $pdf->Image($this->imageSource($path, $pictoSize, $pictoSize), $startX, $curY, $pictoSize, $pictoSize, '', '', '', true, self::IMAGE_DPI, '', false, false, 0);
                 }
                 $startX += $pictoSize + $gap;
             }
@@ -514,83 +849,155 @@ class LabelPDFService
         }
     }
 
-    private function renderStatements(\TCPDF $pdf, float $x, float $y, float $w, float $h, float $baseFontSize, array $statements, string $header): void
+    /**
+     * The frames of a template's statement area (owner, 2026-12-15, S1), its
+     * normal statement size, and whether it is the 'statements' field. Each
+     * field is placed as renderTemplateLabel() places every field (a field
+     * under 1 mm either way is left out).
+     *
+     * The 'statements' field is the whole area (one frame; size: its
+     * font_size, else the template default); the old hazard and
+     * precautionary fields are then ignored. Without it (a template whose
+     * two old fields have another field between them, see
+     * LabelTemplate::mergeStatementFields()), the two old fields are linked
+     * frames: the text fills the hazard field first and continues in the
+     * precautionary field; a template with one of the two has that one.
+     * When the fields overlap, or the precautionary field is above the
+     * hazard field, the frames are taken top to bottom, then left to right,
+     * and a later frame that overlaps an earlier one keeps only its largest
+     * part clear of it (none when no part of 1 mm x 1 mm is left), so no two
+     * lines are ever drawn over each other. The size is the first field's
+     * font_size, else the template default.
+     *
+     * @return array{0:list<array{x:float,y:float,w:float,h:float}>,1:float,2:bool}
+     */
+    private static function templateStatementFrames(array $layout, float $labelX, float $labelY, float $labelW, float $labelH, float $pad, float $defaultFont): array
     {
-        if (empty($statements)) return;
-
-        $minFont = self::MIN_STATEMENT_FONT_SIZE;
-        $headerSize = max($minFont, $baseFontSize);
-        $headerH = $headerSize * 0.45;
-        $bodyH = $h - $headerH;
-        $bodyFontSize = max($minFont, $baseFontSize);
-
-        // Try fitting all statements; prioritize if they don't fit
-        $fullText = $this->formatStatements($statements);
-        if ($fullText === '') return;
-
-        $testSize = $this->fitMultilineFontSize($pdf, $fullText, $w, $bodyH, $bodyFontSize);
-
-        if ($testSize >= $minFont) {
-            $text = $fullText;
-            $bodySize = $testSize;
-        } else {
-            $seeMore = 'See SDS for more hazard statements.';
-            $text = $this->buildPrioritizedHStatements($pdf, $statements, $w, $bodyFontSize, $bodyH, $seeMore);
-            $bodySize = max($minFont, $this->fitMultilineFontSize($pdf, $text, $w, $bodyH, $bodyFontSize));
+        $pos = $layout['statements'] ?? null;
+        if (is_array($pos) && isset($pos['x'], $pos['y'], $pos['width'], $pos['height'])) {
+            $frame = [
+                'x' => $labelX + $pad + ($pos['x'] / 100) * ($labelW - 2 * $pad),
+                'y' => $labelY + $pad + ($pos['y'] / 100) * ($labelH - 2 * $pad),
+                'w' => ($pos['width'] / 100) * ($labelW - 2 * $pad),
+                'h' => ($pos['height'] / 100) * ($labelH - 2 * $pad),
+            ];
+            if ($frame['w'] >= 1 && $frame['h'] >= 1) {
+                $size = isset($pos['font_size']) && (float) $pos['font_size'] > 0 ? (float) $pos['font_size'] : $defaultFont;
+                return [[$frame], $size, true];
+            }
         }
 
-        // Header
-        $pdf->SetFont('helvetica', 'B', $headerSize);
-        $pdf->SetXY($x, $y);
-        $pdf->Cell($w, $headerH, $header, 0, 0, 'L');
-
-        // Body
-        $pdf->SetFont('helvetica', '', $bodySize);
-        $lineH = $bodySize * 0.42;
-        $pdf->SetXY($x, $y + $headerH);
-        $pdf->MultiCell($w, $lineH, $text, 0, 'L', false, 1, $x, $y + $headerH, true, 0, false, true, max(0, $bodyH), 'T', true);
+        $frames = [];
+        $size = null;
+        foreach (['hazard_statements', 'precautionary_statements'] as $field) {
+            $pos = $layout[$field] ?? null;
+            if (!is_array($pos) || !isset($pos['x'], $pos['y'], $pos['width'], $pos['height'])) {
+                continue;
+            }
+            $frame = [
+                'x' => $labelX + $pad + ($pos['x'] / 100) * ($labelW - 2 * $pad),
+                'y' => $labelY + $pad + ($pos['y'] / 100) * ($labelH - 2 * $pad),
+                'w' => ($pos['width'] / 100) * ($labelW - 2 * $pad),
+                'h' => ($pos['height'] / 100) * ($labelH - 2 * $pad),
+            ];
+            if ($frame['w'] < 1 || $frame['h'] < 1) {
+                continue;
+            }
+            $frames[] = $frame;
+            $size ??= isset($pos['font_size']) && (float) $pos['font_size'] > 0 ? (float) $pos['font_size'] : $defaultFont;
+        }
+        if (count($frames) === 2 && (self::framesOverlap($frames[0], $frames[1]) || $frames[1]['y'] < $frames[0]['y'] - 1e-9)) {
+            usort($frames, static fn(array $a, array $b): int => [round($a['y'], 6), round($a['x'], 6)] <=> [round($b['y'], 6), round($b['x'], 6)]);
+            if (self::framesOverlap($frames[0], $frames[1])) {
+                $clear = self::clearPart($frames[1], $frames[0]);
+                $frames = $clear === null ? [$frames[0]] : [$frames[0], $clear];
+            }
+        }
+        return [$frames, $size ?? $defaultFont, false];
     }
 
-    private function renderPStatements(\TCPDF $pdf, float $x, float $y, float $w, float $h, float $baseFontSize, array $pStatements): void
+    /** Whether two frames share an area (touching edges do not). */
+    private static function framesOverlap(array $a, array $b): bool
     {
-        if (empty($pStatements)) return;
+        return min($a['x'] + $a['w'], $b['x'] + $b['w']) - max($a['x'], $b['x']) > 1e-9
+            && min($a['y'] + $a['h'], $b['y'] + $b['h']) - max($a['y'], $b['y']) > 1e-9;
+    }
 
-        $minFont = self::MIN_STATEMENT_FONT_SIZE;
-        $headerSize = max($minFont, $baseFontSize);
-        $headerH = $headerSize * 0.45;
-        $bodyH = $h - $headerH;
-        $bodyFontSize = max($minFont, $baseFontSize);
-
-        // Try fitting all P-statements; prioritize if they don't fit
-        $fullText = $this->formatStatements($pStatements);
-        $testSize = $this->fitMultilineFontSize($pdf, $fullText, $w, $bodyH, $bodyFontSize);
-
-        if ($testSize >= $minFont) {
-            $pText = $fullText;
-            $bodySize = $testSize;
-        } else {
-            $seeMore = 'See SDS for more precautionary statements.';
-            $prioritizedText = $this->buildPrioritizedPStatements($pdf, $pStatements, $w, $bodyFontSize, $bodyH, $seeMore);
-            $bodySize = max($minFont, $this->fitMultilineFontSize($pdf, $prioritizedText, $w, $bodyH, $bodyFontSize));
-            $pText = $prioritizedText;
+    /**
+     * The largest part of frame $f clear of frame $taken: its part below,
+     * right of, left of or above $taken; null when none is 1 mm x 1 mm.
+     */
+    private static function clearPart(array $f, array $taken): ?array
+    {
+        $right = $f['x'] + $f['w'];
+        $bottom = $f['y'] + $f['h'];
+        $tRight = $taken['x'] + $taken['w'];
+        $tBottom = $taken['y'] + $taken['h'];
+        $parts = [
+            ['x' => $f['x'], 'y' => max($f['y'], $tBottom), 'w' => $f['w'], 'h' => $bottom - max($f['y'], $tBottom)],
+            ['x' => max($f['x'], $tRight), 'y' => $f['y'], 'w' => $right - max($f['x'], $tRight), 'h' => $f['h']],
+            ['x' => $f['x'], 'y' => $f['y'], 'w' => min($right, $taken['x']) - $f['x'], 'h' => $f['h']],
+            ['x' => $f['x'], 'y' => $f['y'], 'w' => $f['w'], 'h' => min($bottom, $taken['y']) - $f['y']],
+        ];
+        $best = null;
+        foreach ($parts as $p) {
+            if ($p['w'] >= 1 && $p['h'] >= 1 && ($best === null || $p['w'] * $p['h'] > $best['w'] * $best['h'] + 1e-9)) {
+                $best = $p;
+            }
         }
+        return $best;
+    }
 
-        // Header
-        $pdf->SetFont('helvetica', 'B', $headerSize);
-        $pdf->SetXY($x, $y);
-        $pdf->Cell($w, $headerH, 'Precautionary Statements:', 0, 0, 'L');
-
-        // Body
-        $pdf->SetFont('helvetica', '', $bodySize);
-        $lineH = $bodySize * 0.42;
-        $pdf->SetXY($x, $y + $headerH);
-        $pdf->MultiCell($w, $lineH, $pText, 0, 'L', false, 1, $x, $y + $headerH, true, 0, false, true, max(0, $bodyH), 'T', true);
+    /**
+     * Draw the statement area of a label in $frames (absolute, mm):
+     * statementLayout() for the statements, each line run by run at the
+     * left of its frame (inside the cell padding), with Cell() at an
+     * explicit position: no MultiCell() wrapping or fitting, so TCPDF 6 and
+     * TCPDF 7 print the same lines at the same places.
+     *
+     * @param list<array{x:float,y:float,w:float,h:float}> $frames
+     */
+    private function renderStatementArea(\TCPDF $pdf, array $frames, float $baseSize, array $hStatements, array $pStatements): void
+    {
+        if ($frames === []) {
+            return;
+        }
+        $dims = array_map(static fn(array $f): array => [$f['w'], $f['h']], $frames);
+        $layout = $this->statementLayout($pdf, $hStatements, $pStatements, $dims, $baseSize);
+        if ($layout['lines'] === []) {
+            return;
+        }
+        $pad = self::cellPadding($pdf);
+        $lineH = self::linePitch($pdf, $layout['size']);
+        // Baseline in the line where a Cell() of the line's height centres
+        // regular Helvetica (ascent 931, descent 225 / 1000 em): 0.978 em
+        // below the top at a cell height ratio of 1.25. Every run is drawn
+        // on it (calign 'L'), so bold and regular words share the baseline.
+        $baseline = ($lineH + (self::HELVETICA_ASCENT - self::HELVETICA_DESCENT) / 1000 * $layout['size'] / self::scaleFactor($pdf)) / 2;
+        foreach ($layout['lines'] as $line) {
+            $frame = $frames[$line['frame']];
+            $y = $frame['y'] + $pad['T'] + $line['line'] * $lineH + $baseline;
+            foreach ($line['runs'] as $run) {
+                $pdf->SetFont('helvetica', $run['style'], $layout['size']);
+                // Cell() prints its text inside the left padding; the cell
+                // is wider than the text, so neither engine squeezes it. A
+                // no-break space (kept in the layout so the line does not
+                // break there) is written as a space, the same width:
+                // TCPDF 6 Cell() does that itself, TCPDF 7 would write
+                // U+00A0.
+                $pdf->SetXY($frame['x'] + $run['x'], $y);
+                $pdf->Cell($run['w'] / 0.9 + $pad['L'] + $pad['R'] + 1.0, $lineH, str_replace("\u{00A0}", ' ', $run['text']), 0, 0, 'L', false, '', 0, false, 'L', 'T');
+            }
+        }
     }
 
     private function renderSupplierInfo(\TCPDF $pdf, float $x, float $y, float $w, float $h, float $baseFontSize, string $name, string $address, string $phone, string $align = 'C', bool $dividerTop = true): void
     {
         // Draw divider at top (skip when supplier info is placed at top of label)
         if ($dividerTop) {
+            // Its own width: TCPDF 6's Cell() leaves the line width at 0
+            // (review 2026-12-15: a hairline on labels 2+ on TCPDF 6).
+            $pdf->SetLineWidth(0.2);
             $pdf->Line($x, $y, $x + $w, $y);
         }
 
@@ -606,10 +1013,100 @@ class LabelPDFService
         $pdf->SetFont('helvetica', '', $fontSize);
         $lineH = $fontSize * 0.42;
         $pdf->SetXY($x, $y + 0.3);
-        $pdf->MultiCell($w, $lineH, $line, 0, $align, false, 1, $x, $y + 0.3, true, 0, false, true, $h - 0.3, 'T', true);
+        $this->fitTextInBox($pdf, $x, $y + 0.3, $w, $lineH, $h - 0.3, $line, $align);
     }
 
     // ── Auto-fit helpers ─────────────────────────────────────────────────
+
+    /**
+     * Print wrapped text in a box of max($lineH, $maxH) at ($x, $y), shrinking
+     * the font only if the text would not fit (MultiCell fitcell).
+     *
+     * The box is passed as both MultiCell $h and $maxh, as TCPDF documents for
+     * fitcell. TCPDF 6 fits into max($h, $maxh) either way, so its output is
+     * unchanged; TCPDF 7 (the tc-lib-pdf facade) fits into $h alone, and with a
+     * line height as $h it shrank whole statement blocks to its 4 pt floor
+     * (below the 6 pt label minimum). The line pitch is the font's own in both.
+     *
+     * TCPDF 7 also shrinks by its own measure and stops at 4 pt, past which the
+     * text runs out of the box onto the next block (TCPDF 6 keeps shrinking and
+     * never prints below the box), so there the size TCPDF 6 would pick is set
+     * first and the facade's fit is only a safety net. While fitting, TCPDF 7
+     * does not break a word wider than the line (TCPDF 6 does, between
+     * characters) but shrinks the whole block until it fits, so those words
+     * get break opportunities first (breakLongWords()).
+     *
+     * Used for the supplier line; the statement area is laid out by
+     * statementLayout() and drawn line by line (renderStatementArea()).
+     */
+    private function fitTextInBox(\TCPDF $pdf, float $x, float $y, float $w, float $lineH, float $maxH, string $text, string $align): void
+    {
+        $boxH = max($lineH, $maxH);
+        $size = (float) $pdf->getFontSizePt();
+        $fitted = self::usesTcpdf7() ? $this->legacyFitFontSize($pdf, $text, $w, $boxH) : $size;
+        if ($fitted !== $size) {
+            $pdf->setFontSize($fitted);
+        }
+        if (self::usesTcpdf7()) {
+            $text = $this->breakLongWords($pdf, $text, $w);
+        }
+        $pdf->MultiCell($w, $boxH, $text, 0, $align, false, 1, $x, $y, true, 0, false, true, $boxH, 'T', true);
+        if ($fitted !== $size) {
+            // TCPDF 6 restores the size after a fitcell MultiCell too.
+            $pdf->setFontSize($size);
+        }
+    }
+
+    /**
+     * TCPDF 7: the font size TCPDF 6's MultiCell fitcell prints $text at in a
+     * box $boxH high and $w wide: the current size when the wrapped text fits
+     * (lines x font size x cell height ratio), else the result of its binary
+     * search between 1 pt and the current size to one point of height
+     * (tcpdf.php 6.11.3, MultiCell()). The current font size is left as found.
+     */
+    private function legacyFitFontSize(\TCPDF $pdf, string $text, float $w, float $boxH): float
+    {
+        $start = (float) $pdf->getFontSizePt();
+        $key = $pdf->getFontFamily() . '|' . $pdf->getFontStyle() . '|' . $start . '|' . $w . '|' . $boxH . '|' . $text;
+        if (isset($this->fittedSizes[$key])) {
+            return $this->fittedSizes[$key];
+        }
+        $k = (float) $pdf->getScaleFactor();
+        $ratio = (float) $pdf->getCellHeightRatio();
+        $padding = $pdf->getCellPaddings();
+        $height = function (float $pt) use ($pdf, $text, $w, $k, $ratio, $padding): float {
+            $pdf->setFontSize($pt, false);
+            return $this->countWrappedLines($pdf, $text, $w) * ($pt / $k) * $ratio
+                + (float) $padding['T'] + (float) $padding['B'];
+        };
+
+        $fitted = $start;
+        if ($start > 1 && $height($start) > $boxH) {
+            $fmin = 1.0;
+            $fmax = $start;
+            $fmid = $start;
+            $epsilon = 1 / $k;
+            $maxit = 2 * min(100, max(10, (int) $start));
+            while ($maxit >= 0) {
+                $fmid = ($fmax + $fmin) / 2;
+                $diff = $boxH - $height($fmid);
+                if ($diff >= 0) {
+                    if ($diff <= $epsilon) {
+                        break;
+                    }
+                    $fmin = $fmid;
+                } else {
+                    $fmax = $fmid;
+                }
+                --$maxit;
+            }
+            // No break: the largest size tried that fits.
+            $fitted = $maxit < 0 ? $fmin : $fmid;
+        }
+        $pdf->setFontSize($start, false);
+
+        return $this->fittedSizes[$key] = $fitted;
+    }
 
     /**
      * Render single-line text auto-fitted to a box.
@@ -804,7 +1301,7 @@ class LabelPDFService
                 for ($c = 0; $c < $itemsThisRow; $c++) {
                     $pictoPath = $availPictos[$idx++];
                     if ($pictoPath !== '') {
-                        $pdf->Image($pictoPath, $pictoX, $curY, $pictoSize, $pictoSize, '', '', '', true, 300, '', false, false, 0);
+                        $pdf->Image($this->imageSource($pictoPath, $pictoSize, $pictoSize), $pictoX, $curY, $pictoSize, $pictoSize, '', '', '', true, self::IMAGE_DPI, '', false, false, 0);
                     }
                     $pictoX += $pictoSize + $gap;
                 }
@@ -812,65 +1309,15 @@ class LabelPDFService
             }
         }
 
-        // ── Hazard Statements ──
+        // ── Hazard and precautionary statements ──
+        // One statement area (owner, 2026-12-15): from below the pictograms
+        // to 1 mm above the supplier line (the foot of the label when it
+        // is a private label), the full inner width; see statementLayout().
         $maxBottom = $y + $h - $pad;
-        $hTextFull = $this->formatStatements($hStatements);
-
         $supplierH = $privateLabel ? 0 : ($isBig ? 6 : 5);
         $availH = $maxBottom - $curY - $supplierH - 1;
-
-        if ($hTextFull !== '') {
-            $headerH = $isBig ? 2.5 : 2;
-            $hSpaceForText = $availH - $headerH - 0.5;
-            $hFullNeeded = $this->getTextHeight($pdf, $hTextFull, $innerW, $tinySize);
-
-            if ($hFullNeeded <= $hSpaceForText) {
-                $hText = $hTextFull;
-            } else {
-                $seeMore = 'See SDS for more hazard statements.';
-                $hText = $this->buildPrioritizedHStatements($pdf, $hStatements, $innerW, $tinySize, $hSpaceForText, $seeMore);
-            }
-
-            $pdf->SetFont('helvetica', 'B', $tinySize);
-            $pdf->SetXY($innerX, $curY);
-            $pdf->Cell($innerW, $headerH, 'Hazard Statements:', 0, 0, 'L');
-            $curY += $headerH;
-
-            $pdf->SetFont('helvetica', '', $tinySize);
-            $pdf->SetXY($innerX, $curY);
-
-            $hNeeded = $this->getTextHeight($pdf, $hText, $innerW, $tinySize);
-            $hAlloc = min($availH, $hNeeded);
-            $pdf->MultiCell($innerW, $isBig ? 2.2 : 1.8, $hText, 0, 'L', false, 1, $innerX, $curY, true, 0, false, true, $hAlloc, 'T', true);
-            $curY += $hAlloc;
-        }
-
-        // ── Precautionary Statements ──
-        $availForP = $maxBottom - $curY - $supplierH - 1;
-        if (count($pStatements) > 0 && $availForP > ($isBig ? 4 : 3)) {
-            $headerH = $isBig ? 2.5 : 2;
-
-            $pTextFull = $this->formatStatements($pStatements);
-            $pFullNeeded = $this->getTextHeight($pdf, $pTextFull, $innerW, $tinySize);
-            $pSpaceForText = $availForP - $headerH - 0.5;
-
-            if ($pFullNeeded <= $pSpaceForText) {
-                $pText = $pTextFull;
-            } else {
-                $seeMore = 'See SDS for more precautionary statements.';
-                $pText = $this->buildPrioritizedPStatements($pdf, $pStatements, $innerW, $tinySize, $pSpaceForText, $seeMore);
-            }
-
-            $pdf->SetFont('helvetica', 'B', $tinySize);
-            $pdf->SetXY($innerX, $curY);
-            $pdf->Cell($innerW, $headerH, 'Precautionary Statements:', 0, 0, 'L');
-            $curY += $headerH;
-
-            $pdf->SetFont('helvetica', '', $tinySize);
-            $pdf->SetXY($innerX, $curY);
-            $pAlloc = $maxBottom - $curY - $supplierH - 0.5;
-            $pdf->MultiCell($innerW, $isBig ? 2.2 : 1.8, $pText, 0, 'L', false, 1, $innerX, $curY, true, 0, false, true, max(0, $pAlloc), 'T', true);
-            $curY = min($curY + $pAlloc, $maxBottom - $supplierH - 0.5);
+        if ($availH >= 1 && $innerW >= 1) {
+            $this->renderStatementArea($pdf, [['x' => $innerX, 'y' => $curY, 'w' => $innerW, 'h' => $availH]], $tinySize, $hStatements, $pStatements);
         }
 
         // ── Supplier info ──
@@ -888,7 +1335,7 @@ class LabelPDFService
             }
 
             $pdf->SetXY($innerX, $supplierY);
-            $pdf->MultiCell($innerW, $isBig ? 2 : 1.6, $supplierLine, 0, 'C', false, 1, $innerX, $supplierY, true, 0, false, true, $supplierH, 'T', true);
+            $this->fitTextInBox($pdf, $innerX, $supplierY, $innerW, $isBig ? 2 : 1.6, $supplierH, $supplierLine, 'C');
         }
     }
 
@@ -900,9 +1347,11 @@ class LabelPDFService
      * translated 'statement' (A12(c) OSHA Combustible Dust, set by
      * SDSGenerator::localizeCombustibleDustClass()). Without it a dust product's label
      * would print the signal word Warning with no hazard statement (29 CFR
-     * 1910.1200(f)(1)). Code-less entries go first and buildPrioritizedHStatements()
-     * keeps them in the priority group, so truncation never drops them. formatStatements()
-     * joins with '. ', so the trailing period is trimmed. Exact duplicate texts skipped.
+     * 1910.1200(f)(1)). Code-less entries go first and stay first in both orders
+     * statementLayout() prints in (HazardStatementRank), so the statements that do not
+     * fit are cut after them (one is dropped only when not all of them fit, last first).
+     * The trailing period is trimmed (sentences() ends
+     * every statement with one). Exact duplicate texts skipped.
      *
      * @return array<int,array{code:string,text:string}>
      */
@@ -937,22 +1386,617 @@ class LabelPDFService
         return array_merge($classStatements, array_values($hStatements));
     }
 
-    private function formatStatements(array $statements): string
+    // ── Statement area (owner, 2026-12-15) ───────────────────────────────
+
+    /**
+     * What the statement area of a label prints, owner's rules (2026-12-15),
+     * laid out for frames $dims ([width, height] mm, in the order the text
+     * fills them) as ['size' (pt), 'lines', 'rule', 'text']:
+     *
+     * One paragraph (S2): bold "Hazard Statements:", a space, the hazard
+     * statements, then straight after the last of them, on the same line
+     * when it fits, bold "Precautionary Statements:" and the precautionary
+     * statements. The headings are at the size of the statements. Words
+     * only, each text once, as sentences (sentences()), a full stop before
+     * every "See SDS" note.
+     *
+     * Content (S4), chosen at the 6 pt minimum:
+     *  a. Every hazard statement fits with its heading: all of them in H code
+     *     order (HazardStatementRank::byCode(), code-less statements first).
+     *     Then the precautionary statements in the space left: all, in their
+     *     given order; else the longest run of them, P2xx / P3xx first
+     *     (precautionaryPriority()), that fits with "See SDS for more
+     *     precautionary statements."; else "Precautionary Statements: See
+     *     SDS for precautionary statements and more information."; else
+     *     that note without its heading; else the hazard statements alone.
+     *  b. Not all fit: most to least hazardous (HazardStatementRank::
+     *     bySeverity(), code-less statements first, so no coded statement
+     *     prints in place of one), the longest run that fits with "See SDS
+     *     for more hazard statements, precautionary statements, and more
+     *     information." (down to one statement), and no precautionary
+     *     statements.
+     *  c. Not even one fits: "Hazard Statements: See SDS for hazard
+     *     statements, precautionary statements, and more information.";
+     *     when that does not fit at 6 pt either, the note alone, shrunk below
+     *     6 pt as far as needed (down to NOTE_MIN_FONT_SIZE; it is not a
+     *     statement).
+     *  d. No hazard statements: the precautionary statements as in a., from
+     *     the start of the paragraph; when not even the note without its
+     *     heading fits at 6 pt, the note alone shrinks as in c.
+     * A statement with a code but no words (statementTexts()) counts as not
+     * printed: its list does not all fit, so the "more" note follows (and,
+     * for a hazard statement, no precautionary statements print); it is
+     * logged.
+     *
+     * Size (S3): the largest from $baseSize down to 6 pt, in 0.25 pt steps,
+     * at which the chosen content fits.
+     *
+     * Lines (S6): statementLines(). Memoised by statements, frame sizes and
+     * size: every label on a sheet prints the same.
+     *
+     * @param list<array{0:float,1:float}> $dims
+     * @return array{size:float,lines:list<array{frame:int,line:int,runs:list<array{style:string,text:string,x:float,w:float}>}>,rule:string,text:string}
+     */
+    private function statementLayout(\TCPDF $pdf, array $hStatements, array $pStatements, array $dims, float $baseSize): array
     {
-        $parts = [];
-        foreach ($statements as $stmt) {
-            $code = $stmt['code'] ?? '';
-            $text = $stmt['text'] ?? '';
-            if ($code === '' && $text === '') continue;
-            if ($code !== '' && $text !== '') {
-                $parts[] = $code . ': ' . $text;
-            } elseif ($code !== '') {
-                $parts[] = $code;
-            } else {
-                $parts[] = $text;
+        $key = md5(serialize([$hStatements, $pStatements, array_map(static fn(array $d): array => [round($d[0], 6), round($d[1], 6)], $dims), $baseSize]));
+        if (isset($this->statementLayouts[$key])) {
+            return $this->statementLayouts[$key];
+        }
+        [$h, $hMissing] = self::statementTexts($hStatements, 'H');
+        [$p, $pMissing] = self::statementTexts($pStatements, 'P');
+        if ($hMissing !== [] || $pMissing !== []) {
+            error_log('GHS label: no words for statement code(s) ' . implode(', ', array_merge($hMissing, $pMissing))
+                . '; counted as not printed, the label refers to the SDS.');
+        }
+        $layout = $this->chooseStatementLayout($pdf, $h, $hMissing !== [], $p, $pMissing !== [], $dims, $baseSize);
+        if ($layout['lines'] === [] && ($h !== [] || $p !== [] || $hMissing !== [] || $pMissing !== [])) {
+            error_log('GHS label: the statement area (' . implode(', ', array_map(static fn(array $d): string => sprintf('%.1f x %.1f mm', $d[0], $d[1]), $dims))
+                . ') is too small for even the "See SDS" note; no statements printed.');
+        }
+        return $this->statementLayouts[$key] = $layout;
+    }
+
+    /**
+     * statementLayout()'s content rules (a. to d.) for statements already
+     * resolved (statementTexts()).
+     *
+     * @param list<array{code:string,text:string}> $h
+     * @param list<array{code:string,text:string}> $p
+     * @param list<array{0:float,1:float}> $dims
+     */
+    private function chooseStatementLayout(\TCPDF $pdf, array $h, bool $hMissing, array $p, bool $pMissing, array $dims, float $baseSize): array
+    {
+        $fits = fn(array $segments): bool => $this->statementLines($pdf, $segments, $dims, self::MIN_STATEMENT_FONT_SIZE) !== null;
+        $hHead = ['B', self::H_HEADING];
+
+        if ($h !== [] || $hMissing) {
+            // a. Every hazard statement, by H code.
+            $allH = [$hHead, ['', self::sentences(self::uniqueTexts(HazardStatementRank::byCode($h)))]];
+            if (!$hMissing && $fits($allH)) {
+                if ($p !== [] || $pMissing) {
+                    foreach ($this->precautionaryOptions($p, $pMissing, $allH) as [$rule, $segments]) {
+                        if ($fits($segments)) {
+                            return $this->sizedStatementLayout($pdf, 'a: all H, ' . $rule, $segments, $dims, $baseSize);
+                        }
+                    }
+                }
+                return $this->sizedStatementLayout($pdf, 'a: all H' . ($p !== [] || $pMissing ? ', no room for P' : ''), $allH, $dims, $baseSize);
+            }
+            // b. The most severe that fit, then the note; no precautionary
+            // statements. Code-less statements come first in this order, so
+            // every coded statement is cut before any of them.
+            $bySeverity = self::uniqueTexts(HazardStatementRank::bySeverity($h));
+            for ($n = $hMissing ? count($bySeverity) : count($bySeverity) - 1; $n >= 1; $n--) {
+                $segments = [$hHead, ['', self::sentences(array_slice($bySeverity, 0, $n)) . ' ' . self::H_NOTE_MORE]];
+                if ($fits($segments)) {
+                    return $this->sizedStatementLayout($pdf, "b: {$n} H by severity + note", $segments, $dims, $baseSize);
+                }
+            }
+            // c. Not even one.
+            $segments = [$hHead, ['', self::H_NOTE_NONE]];
+            if ($fits($segments)) {
+                return $this->sizedStatementLayout($pdf, 'c: H heading + note', $segments, $dims, $baseSize);
+            }
+            return $this->noteLayout($pdf, 'c: H note alone', self::H_NOTE_NONE, $dims, $baseSize);
+        }
+
+        // d. No hazard statements: the precautionary statements start the paragraph.
+        if ($p === [] && !$pMissing) {
+            return ['size' => max(self::MIN_STATEMENT_FONT_SIZE, $baseSize), 'lines' => [], 'rule' => 'no statements', 'text' => ''];
+        }
+        foreach ($this->precautionaryOptions($p, $pMissing, []) as [$rule, $segments]) {
+            if ($fits($segments)) {
+                return $this->sizedStatementLayout($pdf, 'd: ' . $rule, $segments, $dims, $baseSize);
             }
         }
-        return implode('. ', $parts);
+        return $this->noteLayout($pdf, 'd: P note alone', self::P_NOTE_NONE, $dims, $baseSize);
+    }
+
+    /**
+     * The precautionary contents rule a. tries after $lead (the hazard
+     * statements, or nothing), most first: all of them; the longest runs in
+     * priority order with P_NOTE_MORE, longest first; the heading with
+     * P_NOTE_NONE; after hazard statements, P_NOTE_NONE without the heading.
+     *
+     * @param list<array{code:string,text:string}> $p
+     * @param list<array{0:string,1:string}> $lead
+     * @return \Generator<int, array{0:string,1:list<array{0:string,1:string}>}>
+     */
+    private function precautionaryOptions(array $p, bool $pMissing, array $lead): \Generator
+    {
+        $pHead = ['B', self::P_HEADING];
+        $given = self::uniqueTexts($p);
+        if (!$pMissing && $given !== []) {
+            yield ['all P', [...$lead, $pHead, ['', self::sentences($given)]]];
+        }
+        $priority = self::precautionaryPriority($given);
+        for ($n = $pMissing ? count($priority) : count($priority) - 1; $n >= 1; $n--) {
+            yield ["{$n} P + note", [...$lead, $pHead, ['', self::sentences(array_slice($priority, 0, $n)) . ' ' . self::P_NOTE_MORE]]];
+        }
+        yield ['P heading + note', [...$lead, $pHead, ['', self::P_NOTE_NONE]]];
+        if ($lead !== []) {
+            $last = array_pop($lead);
+            yield ['P note without heading', [...$lead, [$last[0], $last[1] . ' ' . self::P_NOTE_NONE]]];
+        }
+    }
+
+    /**
+     * $segments (known to fit at 6 pt) at the largest size that fits
+     * (statementSizes()).
+     *
+     * @param list<array{0:string,1:string}> $segments
+     */
+    private function sizedStatementLayout(\TCPDF $pdf, string $rule, array $segments, array $dims, float $baseSize): array
+    {
+        $lines = null;
+        $size = self::MIN_STATEMENT_FONT_SIZE;
+        foreach (self::statementSizes($baseSize, self::MIN_STATEMENT_FONT_SIZE) as $size) {
+            $lines = $this->statementLines($pdf, $segments, $dims, $size);
+            if ($lines !== null) {
+                break;
+            }
+        }
+        return ['size' => $size, 'lines' => $lines ?? [], 'rule' => $rule, 'text' => self::segmentsText($segments)];
+    }
+
+    /**
+     * A "See SDS" note alone, no heading, at the largest size from
+     * $baseSize down that fits, below 6 pt too (down to NOTE_MIN_FONT_SIZE);
+     * no lines when it does not fit even there.
+     */
+    private function noteLayout(\TCPDF $pdf, string $rule, string $note, array $dims, float $baseSize): array
+    {
+        $segments = [['', $note]];
+        foreach (self::statementSizes($baseSize, self::NOTE_MIN_FONT_SIZE) as $size) {
+            $lines = $this->statementLines($pdf, $segments, $dims, $size);
+            if ($lines !== null) {
+                return ['size' => $size, 'lines' => $lines, 'rule' => $rule, 'text' => $note];
+            }
+        }
+        return ['size' => self::NOTE_MIN_FONT_SIZE, 'lines' => [], 'rule' => $rule . ' (does not fit)', 'text' => ''];
+    }
+
+    /**
+     * Font sizes to try, largest first: from max($baseSize, 6 pt) down in
+     * 0.25 pt steps to 6 pt, then on down to $floor.
+     *
+     * @return list<float>
+     */
+    private static function statementSizes(float $baseSize, float $floor): array
+    {
+        $min = self::MIN_STATEMENT_FONT_SIZE;
+        $sizes = [];
+        for ($s = max($baseSize, $min); $s > $min + 1e-9; $s -= self::STATEMENT_SIZE_STEP) {
+            $sizes[] = round($s, 4);
+        }
+        for ($s = $min; $s >= $floor - 1e-9; $s -= self::STATEMENT_SIZE_STEP) {
+            $sizes[] = round($s, 4);
+        }
+        return $sizes;
+    }
+
+    /**
+     * The lines of the paragraph $segments ([style, text]: '' regular, 'B'
+     * bold) at $size pt in frames $dims, or null when it does not fit them
+     * (S6). Greedy: each line takes the most words that fit the frame's
+     * width less the cell padding, measured with statementTextWidth(); a
+     * word may break after a hyphen between letters (wordPieces()), and a
+     * word wider than a line breaks between characters. A frame holds as
+     * many lines as fit its height less the cell padding at the engine's
+     * line pitch (linePitch()), FIT_EPSILON tolerated; the text fills the
+     * frames in order. Each line is ['frame' (index in $dims), 'line' (in
+     * that frame), 'runs': ['style', 'text', 'x' (mm from the start of the
+     * line), 'w' (mm)]], words of one style on a line making one run.
+     *
+     * @param list<array{0:string,1:string}> $segments
+     * @param list<array{0:float,1:float}> $dims
+     * @return list<array{frame:int,line:int,runs:list<array{style:string,text:string,x:float,w:float}>}>|null
+     */
+    private function statementLines(\TCPDF $pdf, array $segments, array $dims, float $size): ?array
+    {
+        $pad = self::cellPadding($pdf);
+        $lineH = self::linePitch($pdf, $size);
+        $mm = $size / 1000 / self::scaleFactor($pdf);   // mm per 1/1000 em
+        $tokens = $this->statementTokens($segments);
+        if ($tokens === []) {
+            return [];
+        }
+        // A frame narrower than the widest character of the text at this
+        // size is skipped, as a frame with no width is: the text goes to the
+        // other frame instead of nothing printing (review 2026-12-15: a
+        // 2.2 mm hazard field beside a 58 mm one blanked the whole area).
+        $widest = 0.0;
+        foreach ($tokens as [$style, $text]) {
+            foreach (self::graphemes($text) as $char) {
+                $widest = max($widest, $this->statementTextWidth($char, $style) * $mm);
+            }
+        }
+        $frames = [];
+        foreach ($dims as $i => [$w, $h]) {
+            $maxW = $w - $pad['L'] - $pad['R'];
+            $n = (int) floor(($h - $pad['T'] - $pad['B'] + self::FIT_EPSILON) / $lineH);
+            if ($maxW > 0 && $maxW + 1e-9 >= $widest && $n > 0) {
+                $frames[] = ['frame' => $i, 'maxW' => $maxW, 'n' => $n];
+            }
+        }
+        if ($frames === []) {
+            return null;
+        }
+
+        $tol = 1e-9;
+        $spaceW = $this->statementTextWidth(' ', '') * $mm;
+        $lines = [];
+        $runs = [];
+        $lineW = 0.0;
+        $f = 0;
+        $li = 0;
+        $maxW = $frames[0]['maxW'];
+        // Ends the current line; false when no line is left in the frames.
+        $newLine = static function () use (&$lines, &$runs, &$lineW, &$f, &$li, &$maxW, $frames): bool {
+            $lines[] = ['frame' => $frames[$f]['frame'], 'line' => $li, 'runs' => $runs];
+            $runs = [];
+            $lineW = 0.0;
+            if (++$li >= $frames[$f]['n']) {
+                if (++$f >= count($frames)) {
+                    return false;
+                }
+                $li = 0;
+                $maxW = $frames[$f]['maxW'];
+            }
+            return true;
+        };
+        foreach ($tokens as [$style, $text, $space]) {
+            $w = $this->statementTextWidth($text, $style) * $mm;
+            $sep = $space && $runs !== [] ? $spaceW : 0.0;
+            if ($runs !== [] && $lineW + $sep + $w <= $maxW + $tol) {
+                self::addRun($runs, $style, $text, $lineW + $sep, $w, $sep > 0);
+                $lineW += $sep + $w;
+                continue;
+            }
+            if ($runs !== [] && !$newLine()) {
+                return null;
+            }
+            if ($w <= $maxW + $tol) {
+                self::addRun($runs, $style, $text, 0.0, $w, false);
+                $lineW = $w;
+                continue;
+            }
+            // A word wider than a line: as many characters on each line as fit.
+            foreach (self::graphemes($text) as $char) {
+                $cw = $this->statementTextWidth($char, $style) * $mm;
+                if ($runs !== [] && $lineW + $cw > $maxW + $tol && !$newLine()) {
+                    return null;
+                }
+                // A character wider than a whole line does not fit at this
+                // size (a very narrow field): try a smaller one.
+                if ($cw > $maxW + $tol) {
+                    return null;
+                }
+                self::addRun($runs, $style, $char, $lineW, $cw, false);
+                $lineW += $cw;
+            }
+        }
+        if ($runs !== []) {
+            $lines[] = ['frame' => $frames[$f]['frame'], 'line' => $li, 'runs' => $runs];
+        }
+        return $lines;
+    }
+
+    /**
+     * Add a word (piece) at $x on a line: to the line's last run when it has
+     * the same style (after a space when $space), else as a new run.
+     *
+     * @param list<array{style:string,text:string,x:float,w:float}> $runs
+     */
+    private static function addRun(array &$runs, string $style, string $text, float $x, float $w, bool $space): void
+    {
+        $last = count($runs) - 1;
+        if ($last >= 0 && $runs[$last]['style'] === $style) {
+            $runs[$last]['text'] .= ($space ? ' ' : '') . $text;
+            $runs[$last]['w'] = $x + $w - $runs[$last]['x'];
+            return;
+        }
+        $runs[] = ['style' => $style, 'text' => $text, 'x' => $x, 'w' => $w];
+    }
+
+    /**
+     * The words of $segments as [style, piece, space before], as they print
+     * (winAnsiText()): split at spaces, and after a hyphen between letters
+     * (wordPieces(); no space before such a piece).
+     *
+     * @param list<array{0:string,1:string}> $segments
+     * @return list<array{0:string,1:string,2:bool}>
+     */
+    private function statementTokens(array $segments): array
+    {
+        $tokens = [];
+        foreach ($segments as [$style, $text]) {
+            foreach (explode(' ', self::winAnsiText($text)) as $word) {
+                if ($word === '') {
+                    continue;
+                }
+                foreach ($this->wordPieces($word) as $k => $piece) {
+                    if ($piece !== '') {
+                        $tokens[] = [$style, $piece, $k === 0 && $tokens !== []];
+                    }
+                }
+            }
+        }
+        return $tokens;
+    }
+
+    /**
+     * $text with every character outside WinAnsi, the core Helvetica's
+     * encoding, as '?': what TCPDF 6 and TCPDF 7 both print for it ('≥',
+     * '→', 'CO₂' -> 'CO?'). The statement area lays out and prints this
+     * text, so the width it measures (statementTextWidth()) is the width
+     * that prints on both engines; their GetStringWidth() differ for such
+     * characters (TCPDF 7 278 for '₂', 549 for '≥'; TCPDF 6 556) and
+     * neither is the '?' that prints.
+     */
+    private static function winAnsiText(string $text): string
+    {
+        return (string) preg_replace_callback('/[^\x{20}-\x{7E}\x{A0}-\x{FF}]/u',
+            static fn(array $m): string => isset(self::WIN_ANSI_HIGH[mb_ord($m[0], 'UTF-8')]) ? $m[0] : '?', $text);
+    }
+
+    /**
+     * Width of $text in Helvetica ($style 'B': Helvetica-Bold), in 1/1000
+     * em: HELVETICA_WIDTHS / HELVETICA_BOLD_WIDTHS, identical on both
+     * engines and what prints. The statement area measures only WinAnsi
+     * characters (winAnsiText()); any other one is measured as the '?' it
+     * prints as, never with GetStringWidth().
+     */
+    private function statementTextWidth(string $text, string $style): float
+    {
+        $key = $style . '|' . $text;
+        if (isset($this->statementWidths[$key])) {
+            return $this->statementWidths[$key];
+        }
+        $table = $style === 'B' ? self::HELVETICA_BOLD_WIDTHS : self::HELVETICA_WIDTHS;
+        $em = 0.0;
+        foreach (mb_str_split($text, 1, 'UTF-8') as $char) {
+            $cp = mb_ord($char, 'UTF-8');
+            $code = ($cp >= 32 && $cp <= 126) || ($cp >= 160 && $cp <= 255) ? $cp : (self::WIN_ANSI_HIGH[$cp] ?? ord('?'));
+            $em += $table[$code - 32];
+        }
+        return $this->statementWidths[$key] = $em;
+    }
+
+    /** The document's scale factor (points per mm), to 9 decimals (the engines differ in the 15th). */
+    private static function scaleFactor(\TCPDF $pdf): float
+    {
+        return round((float) $pdf->getScaleFactor(), 9);
+    }
+
+    /** Line pitch (mm) of text at $size pt: the font size times the cell height ratio, as the engines draw a line. */
+    private static function linePitch(\TCPDF $pdf, float $size): float
+    {
+        return $size / self::scaleFactor($pdf) * round((float) $pdf->getCellHeightRatio(), 6);
+    }
+
+    /**
+     * The cell padding (mm), to 6 decimals.
+     *
+     * @return array{L:float,T:float,R:float,B:float}
+     */
+    private static function cellPadding(\TCPDF $pdf): array
+    {
+        $p = $pdf->getCellPaddings();
+        return ['L' => round((float) $p['L'], 6), 'T' => round((float) $p['T'], 6), 'R' => round((float) $p['R'], 6), 'B' => round((float) $p['B'], 6)];
+    }
+
+    /**
+     * The statements of a label as it prints them, words only (no H / P
+     * codes on labels; the code is kept to order them), and the codes that
+     * have no words: each text with its spaces tidied (tidyText()); a
+     * statement without words (no text, or a text of only punctuation such
+     * as '.' or ':', hasWords()) takes the English text of its code
+     * (statementWords()), and with none counts as having no words. A
+     * statement with neither a code nor words is left out.
+     *
+     * @param string $kind 'H' or 'P'
+     * @return array{0:list<array{code:string,text:string}>,1:list<string>}
+     */
+    private static function statementTexts(array $statements, string $kind): array
+    {
+        $out = [];
+        $missing = [];
+        foreach ($statements as $stmt) {
+            if (!is_array($stmt)) {
+                continue;
+            }
+            $code = trim((string) ($stmt['code'] ?? ''));
+            $text = self::tidyText((string) ($stmt['text'] ?? ''));
+            if (!self::hasWords($text)) {
+                $text = $code === '' ? '' : self::tidyText(self::statementWords($code, $kind));
+                $text = self::hasWords($text) ? $text : '';
+            }
+            if ($text !== '') {
+                $out[] = ['code' => $code, 'text' => $text];
+            } elseif ($code !== '') {
+                $missing[] = $code;
+            }
+        }
+        return [$out, $missing];
+    }
+
+    /**
+     * English words of statement code $code: GHSStatements, the GHS
+     * sub-codes (H350i, H360FD, H360Fd ...) included; a combined code
+     * GHSStatements does not have (P280+P264), the words of its parts as
+     * sentences; any other sub-code (H373xyz), the words of its base code.
+     * '' when there are none.
+     *
+     * @param string $kind 'H' or 'P'
+     */
+    private static function statementWords(string $code, string $kind): string
+    {
+        $text = trim($kind === 'P' ? GHSStatements::pText($code) : GHSStatements::hText($code));
+        if ($text === '' && $kind === 'H') {
+            $text = trim(GHSStatements::subCodeHText($code));
+        }
+        if ($text !== '') {
+            return $text;
+        }
+        if (str_contains($code, '+')) {
+            $parts = [];
+            foreach (explode('+', $code) as $part) {
+                $words = trim($part) === '' ? '' : self::statementWords(trim($part), $kind);
+                if ($words === '') {
+                    return '';
+                }
+                $parts[] = rtrim($words, '.');
+            }
+            return implode('. ', $parts);
+        }
+        if (preg_match('/^([HP]\d{3})(?!\d)./i', $code, $m)) {
+            return self::statementWords(strtoupper($m[1]), $kind);
+        }
+        return '';
+    }
+
+    /**
+     * $text as valid UTF-8 with its white space (Unicode spaces and line
+     * separators too) as single spaces, and without the characters that
+     * print nothing: control and format characters (soft hyphen, zero-width
+     * space, BOM ...) and U+FFFD, which TCPDF 6 prints partly as '?' and
+     * TCPDF 7 not at all. The no-break spaces U+2007 / U+202F become U+00A0
+     * (keeping their words on one line); a run of spaces and no-break
+     * spaces is one (a no-break space only when all of it is), and there is
+     * none at either end, so no gap prints twice as wide and a text ending
+     * in one is the text without it. Other characters outside WinAnsi stay
+     * (the text is compared and punctuated as written) and print as '?'
+     * (winAnsiText()).
+     */
+    private static function tidyText(string $text): string
+    {
+        if (!mb_check_encoding($text, 'UTF-8')) {
+            $text = (string) mb_convert_encoding($text, 'UTF-8', 'UTF-8');
+        }
+        $text = (string) preg_replace('/[\t\n\v\f\r\x{85}\x{1680}\x{2000}-\x{2006}\x{2008}-\x{200A}\x{2028}\x{2029}\x{205F}\x{3000}]/u', ' ', $text);
+        $text = (string) preg_replace('/[\x{2007}\x{202F}]/u', "\u{00A0}", $text);
+        $text = (string) preg_replace('/[\p{Cc}\p{Cf}\x{FFFD}]/u', '', $text);
+        $text = (string) preg_replace_callback('/[ \x{00A0}]{2,}/u', static fn(array $m): string => str_contains($m[0], ' ') ? ' ' : "\u{00A0}", $text);
+        return (string) preg_replace('/^[ \x{00A0}]+|[ \x{00A0}]+$/u', '', $text);
+    }
+
+    /** Whether $text has words: a letter or a digit (not only punctuation such as '.' or ':'). */
+    private static function hasWords(string $text): bool
+    {
+        return preg_match('/[\p{L}\p{N}]/u', $text) === 1;
+    }
+
+    /**
+     * $statements with each text once: texts that print as the same sentence
+     * (sentence()), ignoring case, white space before the closing
+     * punctuation, a no-break space for a space and the trailing full stop,
+     * are one statement ("Wear eye protection", "Wear eye protection.",
+     * "Wear eye protection ." and "Wear eye protection:" all print "Wear eye
+     * protection."), printed where it first comes in this order.
+     *
+     * @param list<array{code:string,text:string}> $statements
+     * @return list<array{code:string,text:string}>
+     */
+    private static function uniqueTexts(array $statements): array
+    {
+        $out = [];
+        $seen = [];
+        foreach ($statements as $stmt) {
+            $key = mb_strtolower((string) preg_replace('/[\s\x{00A0}.]+$/u', '', str_replace("\u{00A0}", ' ', self::sentence($stmt['text']))));
+            if (!isset($seen[$key])) {
+                $seen[$key] = true;
+                $out[] = $stmt;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Statements as sentences (sentence()), one space between them ("Causes
+     * skin irritation. Causes serious eye irritation.").
+     *
+     * @param list<array{code:string,text:string}> $statements
+     */
+    private static function sentences(array $statements): string
+    {
+        return implode(' ', array_map(static fn(array $stmt): string => self::sentence($stmt['text']), $statements));
+    }
+
+    /**
+     * A statement as a sentence ending with exactly one full stop, unless it
+     * ends with '!', '?' or an ellipsis. The punctuation and white space
+     * (no-break spaces too) at its end are taken together, without the
+     * white space ("Keep cool ." -> "Keep cool."): up to a last '!', '?' or
+     * '…' they are kept ("Danger!." -> "Danger!"); exactly "..." is kept;
+     * any other run of '.', ':', ';' and ',' is one full stop ("Wash
+     * hands:", "Wash hands..", "Wash hands.:" -> "Wash hands.").
+     */
+    private static function sentence(string $text): string
+    {
+        if (!preg_match('/[\s\x{00A0}.:;,!?…]+$/u', $text, $m)) {
+            return $text . '.';
+        }
+        $body = substr($text, 0, -strlen($m[0]));
+        $end = (string) preg_replace('/[\s\x{00A0}]+/u', '', $m[0]);
+        if ($end === '...') {
+            return $body . $end;
+        }
+        return $body . (preg_match('/^.*[!?…]/u', $end, $k) ? $k[0] : '.');
+    }
+
+    /**
+     * Precautionary statements in the order they are cut from when they do
+     * not all fit: P2xx / P3xx (prevention, response; a combined code by its
+     * first) first, then the others, each group in the given order.
+     *
+     * @param list<array{code:string,text:string}> $statements
+     * @return list<array{code:string,text:string}>
+     */
+    private static function precautionaryPriority(array $statements): array
+    {
+        $priority = [];
+        $secondary = [];
+        foreach ($statements as $stmt) {
+            $num = preg_match('/^P(\d{3})/i', $stmt['code'], $m) ? (int) $m[1] : 0;
+            if ($num >= 200 && $num < 400) {
+                $priority[] = $stmt;
+            } else {
+                $secondary[] = $stmt;
+            }
+        }
+        return array_merge($priority, $secondary);
+    }
+
+    /**
+     * The paragraph of $segments as plain text.
+     *
+     * @param list<array{0:string,1:string}> $segments
+     */
+    private static function segmentsText(array $segments): string
+    {
+        return implode(' ', array_column($segments, 1));
     }
 
     private function getAvailablePictograms(array $pictogramCodes): array
@@ -965,6 +2009,55 @@ class LabelPDFService
             }
         }
         return $paths;
+    }
+
+    /**
+     * The image to pass to Image() for a picture printed $w x $h mm.
+     *
+     * Image() is called with $resize = true at IMAGE_DPI: TCPDF 6 then embeds
+     * each pictogram resampled to 300 dpi at its printed size (83 x 83 px for
+     * a 7 mm pictogram, a few KB). TCPDF 7 ignores $resize and $dpi and embeds
+     * the 800 x 800 px source with a separate alpha mask, so a label sheet
+     * with six pictograms grew from 26 KB to 270 KB (each image is still
+     * embedded once per document, not once per label). On TCPDF 7 the same
+     * resampling is done here with GD, as TCPDF 6 does it (only ever reducing,
+     * onto a white background, which is the label stock), and the PNG is
+     * passed as '@' data: one resampled copy per file and size, so every label
+     * on the sheet shares one image object. Without GD, or for a picture that
+     * is not larger than that, the path is passed as before. TCPDF 6 always
+     * gets the path, unchanged.
+     */
+    private function imageSource(string $path, float $w, float $h): string
+    {
+        if (!self::usesTcpdf7() || !function_exists('imagecreatefromstring')) {
+            return $path;
+        }
+        // Pixel size as TCPDF 6 computes it: user units (mm) at IMAGE_DPI.
+        $pixW = (int) round($w * self::IMAGE_DPI / 25.4);
+        $pixH = (int) round($h * self::IMAGE_DPI / 25.4);
+        $key = $path . '|' . $pixW . 'x' . $pixH;
+        if (isset($this->resampledImages[$key])) {
+            return $this->resampledImages[$key];
+        }
+
+        $source = $path;
+        $data = is_file($path) ? file_get_contents($path) : false;
+        $src = (is_string($data) && $data !== '' && getimagesizefromstring($data) !== false)
+            ? imagecreatefromstring($data)
+            : false;
+        if ($src !== false && $pixW > 0 && $pixH > 0 && $pixW * $pixH < imagesx($src) * imagesy($src)) {
+            $dst = imagecreatetruecolor($pixW, $pixH);
+            imagefill($dst, 0, 0, (int) imagecolorallocate($dst, 255, 255, 255));
+            imagecopyresampled($dst, $src, 0, 0, 0, 0, $pixW, $pixH, imagesx($src), imagesy($src));
+            ob_start();
+            imagepng($dst);
+            $png = (string) ob_get_clean();
+            if ($png !== '') {
+                $source = '@' . $png;
+            }
+        }
+
+        return $this->resampledImages[$key] = $source;
     }
 
     private function truncateText(\TCPDF $pdf, string $text, float $maxWidth, float $fontSize): string
@@ -981,95 +2074,167 @@ class LabelPDFService
         return $text;
     }
 
-    private function buildPrioritizedHStatements(\TCPDF $pdf, array $hStatements, float $width, float $fontSize, float $maxHeight, string $truncationNotice = ''): string
-    {
-        $priority = [];
-        $secondary = [];
-
-        foreach ($hStatements as $stmt) {
-            $code = $stmt['code'] ?? '';
-            $num = (int) substr($code, 1);
-            // Prioritize health hazards (H300-H399) and physical hazards (H200-H299).
-            // A12(c): a code-less class statement (OSHA Combustible Dust) is a physical
-            // hazard too, so it is never the one cut behind the "See SDS" notice.
-            if (($num >= 200 && $num < 400) || ($code === '' && trim((string) ($stmt['text'] ?? '')) !== '')) {
-                $priority[] = $stmt;
-            } else {
-                $secondary[] = $stmt;
-            }
-        }
-
-        $ordered = array_merge($priority, $secondary);
-        $included = [];
-        $wasTruncated = false;
-
-        foreach ($ordered as $stmt) {
-            $candidate = array_merge($included, [$stmt]);
-            $candidateText = $this->formatStatements($candidate);
-            if ($truncationNotice !== '') {
-                $candidateText .= ' ' . $truncationNotice;
-            }
-            $needed = $this->getTextHeight($pdf, $candidateText, $width, $fontSize);
-            if ($needed > $maxHeight && count($included) > 0) {
-                $wasTruncated = true;
-                break;
-            }
-            $included[] = $stmt;
-        }
-
-        $text = $this->formatStatements($included);
-        if ($wasTruncated && $truncationNotice !== '') {
-            $text .= ' ' . $truncationNotice;
-        }
-
-        return $text;
-    }
-
-    private function buildPrioritizedPStatements(\TCPDF $pdf, array $pStatements, float $width, float $fontSize, float $maxHeight, string $truncationNotice = ''): string
-    {
-        $priority = [];
-        $secondary = [];
-
-        foreach ($pStatements as $stmt) {
-            $code = $stmt['code'] ?? '';
-            $num = (int) substr($code, 1);
-            if ($num >= 200 && $num < 400) {
-                $priority[] = $stmt;
-            } else {
-                $secondary[] = $stmt;
-            }
-        }
-
-        $ordered = array_merge($priority, $secondary);
-        $included = [];
-        $wasTruncated = false;
-
-        foreach ($ordered as $stmt) {
-            $candidate = array_merge($included, [$stmt]);
-            $candidateText = $this->formatStatements($candidate);
-            if ($truncationNotice !== '') {
-                $candidateText .= ' ' . $truncationNotice;
-            }
-            $needed = $this->getTextHeight($pdf, $candidateText, $width, $fontSize);
-            if ($needed > $maxHeight && count($included) > 0) {
-                $wasTruncated = true;
-                break;
-            }
-            $included[] = $stmt;
-        }
-
-        $text = $this->formatStatements($included);
-        if ($wasTruncated && $truncationNotice !== '') {
-            $text .= ' ' . $truncationNotice;
-        }
-
-        return $text;
-    }
-
     private function getTextHeight(\TCPDF $pdf, string $text, float $width, float $fontSize): float
     {
         $pdf->SetFont('helvetica', '', $fontSize);
-        $lines = $pdf->getNumLines($text, $width);
+        // TCPDF 7's getNumLines() is an estimate (total text width / line
+        // width, MAPPING.md "greedy-wrap approximation") that can be a line
+        // or more short for wrapped statements, so boxes sized from it would
+        // be too small and the text would shrink or crowd the next block.
+        // Count the wrapped lines there; TCPDF 6 keeps its own exact count.
+        $lines = self::usesTcpdf7()
+            ? $this->countWrappedLines($pdf, $text, $width)
+            : $pdf->getNumLines($text, $width);
         return $lines * $fontSize * 0.45;
+    }
+
+    /**
+     * TCPDF 7: number of lines MultiCell($width, ...) wraps $text into in the
+     * current font, counted as TCPDF 6's getNumLines() counts them. Lines break
+     * at spaces, line feeds and after a hyphen that joins two letters (as in
+     * the engine, tc-lib-pdf Text::splitLines()); a line takes the most pieces
+     * whose width (a space between words, nothing after a hyphen) fits the cell
+     * width less its left and right padding. A piece wider than that starts a
+     * line of its own and breaks between characters, each line taking as many
+     * as fit. fitTextInBox() gives the engine those character breaks
+     * (breakLongWords()), where it prints such a word in this many lines or
+     * fewer, as TCPDF 6 does. When only the hyphen of a piece overflows,
+     * TCPDF 6 lets it hang past the line and counts a line less; the engine
+     * moves the piece on, and this counts what the engine prints.
+     */
+    private function countWrappedLines(\TCPDF $pdf, string $text, float $width): int
+    {
+        $padding = $pdf->getCellPaddings();
+        $maxW = $width - (float) $padding['L'] - (float) $padding['R'];
+        $spaceW = (float) $pdf->GetStringWidth(' ');
+        $lines = 0;
+        foreach (explode("\n", str_replace(["\r\n", "\r"], "\n", $text)) as $paragraph) {
+            $lines++;
+            $lineW = null; // width of the text on the current line, null while empty
+            foreach (explode(' ', $paragraph) as $word) {
+                foreach ($this->wordPieces($word) as $i => $piece) {
+                    $pieceW = $piece === '' ? 0.0 : (float) $pdf->GetStringWidth($piece);
+                    $sepW = $i === 0 ? $spaceW : 0.0;
+                    if ($pieceW > $maxW + 1e-6) {
+                        if ($lineW !== null) {
+                            $lines++;
+                        }
+                        $lineW = 0.0;
+                        foreach (self::graphemes($piece) as $char) {
+                            $charW = (float) $pdf->GetStringWidth($char);
+                            if ($lineW > 0 && $lineW + $charW > $maxW + 1e-6) {
+                                $lines++;
+                                $lineW = $charW;
+                            } else {
+                                $lineW += $charW;
+                            }
+                        }
+                    } elseif ($lineW === null) {
+                        $lineW = $pieceW;
+                    } elseif ($lineW + $sepW + $pieceW > $maxW + 1e-6) {
+                        $lines++;
+                        $lineW = $pieceW;
+                    } else {
+                        $lineW += $sepW + $pieceW;
+                    }
+                }
+            }
+        }
+        return max(1, $lines);
+    }
+
+    /**
+     * TCPDF 7: $text with a ZERO WIDTH SPACE wherever TCPDF 6's MultiCell
+     * breaks a word between characters in a cell $w wide at the current font,
+     * so the engine, which does not break words while fitting text to a cell,
+     * prints those lines as TCPDF 6 does instead of shrinking the whole block
+     * and running the word out of the cell. TCPDF 6 (Write()) fills the rest of
+     * the current line with the characters of a word piece (see wordPieces())
+     * when the text from the break before it to the end of the word is wider
+     * than the cell; otherwise a piece wider than the line starts a new line
+     * and breaks there. Other words are left as they are.
+     */
+    private function breakLongWords(\TCPDF $pdf, string $text, float $w): string
+    {
+        $padding = $pdf->getCellPaddings();
+        $maxW = $w - (float) $padding['L'] - (float) $padding['R'];
+        $changed = false;
+        $paragraphs = explode("\n", $text);
+        foreach ($paragraphs as $p => $paragraph) {
+            $words = explode(' ', $paragraph);
+            foreach ($words as $i => $word) {
+                if ($word === '' || (float) $pdf->GetStringWidth($word) <= $maxW + 1e-6) {
+                    continue;
+                }
+                $pieces = $original = $this->wordPieces($word);
+                $broken = false;
+                foreach ($original as $k => $piece) {
+                    // TCPDF 6 measures from its last break: the space before the
+                    // word, or the hyphen that ends the previous piece.
+                    $rest = $k === 0 ? $word : mb_substr($original[$k - 1], -1) . implode('', array_slice($original, $k));
+                    $chars = self::graphemes($piece);
+                    if ((float) $pdf->GetStringWidth($rest) > $w) {
+                        $pieces[$k] = implode(self::ZWSP, $chars);
+                        $broken = true;
+                    } elseif ((float) $pdf->GetStringWidth($piece) > $maxW + 1e-6) {
+                        $lineW = 0.0;
+                        $n = 0;
+                        foreach ($chars as $char) {
+                            $charW = (float) $pdf->GetStringWidth($char);
+                            if ($n > 0 && $lineW + $charW > $maxW + 1e-6) {
+                                break;
+                            }
+                            $lineW += $charW;
+                            $n++;
+                        }
+                        $pieces[$k] = implode('', array_slice($chars, 0, $n)) . self::ZWSP . implode(self::ZWSP, array_slice($chars, $n));
+                        $broken = true;
+                    }
+                }
+                if ($broken) {
+                    // A ZWSP after each hyphen break too: with a ZWSP before
+                    // the hyphen the engine would not find the letter there.
+                    $words[$i] = implode(self::ZWSP, $pieces);
+                    $changed = true;
+                }
+            }
+            $paragraphs[$p] = implode(' ', $words);
+        }
+        return $changed ? implode("\n", $paragraphs) : $text;
+    }
+
+    /**
+     * TCPDF 7: $word split after each hyphen that joins two letters, the
+     * hyphen kept at the end of the piece before it (HYPHEN_BREAK_RE).
+     *
+     * @return list<string>
+     */
+    private function wordPieces(string $word): array
+    {
+        if (isset($this->wordPieces[$word])) {
+            return $this->wordPieces[$word];
+        }
+        $pieces = preg_split(self::HYPHEN_BREAK_RE, $word);
+        return $this->wordPieces[$word] = is_array($pieces) ? $pieces : [$word];
+    }
+
+    /**
+     * The characters (grapheme clusters, so a combining mark stays with its
+     * letter) of $text.
+     *
+     * @return list<string>
+     */
+    private static function graphemes(string $text): array
+    {
+        return preg_match_all('/\X/u', $text, $m) ? $m[0] : mb_str_split($text);
+    }
+
+    /**
+     * Whether TCPDF 7 (the tc-lib-pdf facade) is installed instead of TCPDF 6.
+     */
+    private static function usesTcpdf7(): bool
+    {
+        return self::$tcpdf7 ??= class_exists(\Composer\InstalledVersions::class)
+            && \Composer\InstalledVersions::isInstalled('tecnickcom/tc-lib-pdf');
     }
 }

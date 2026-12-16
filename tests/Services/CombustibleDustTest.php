@@ -35,6 +35,7 @@ define('K_TCPDF_THROW_EXCEPTION_ERROR', true);
 define('PDF_IMAGE_SCALE_RATIO', 1.25);
 
 require_once $basePath . '/vendor/autoload.php';
+require_once $basePath . '/tests/Support/PdfText.php';
 
 // Bootstrap App static properties without a DB connection
 $ref = new ReflectionClass(\SDS\Core\App::class);
@@ -52,6 +53,7 @@ use SDS\Services\HazardEngine;
 use SDS\Services\SDSGenerator;
 use SDS\Services\SDSReadinessService;
 use SDS\Services\TranslationService;
+use SDS\Tests\Support\PdfText;
 
 $failures = 0;
 $checks   = 0;
@@ -254,9 +256,16 @@ try {
     $rs2 = new ReflectionMethod($svc, 'renderSection2');
     $rs2->setAccessible(true);
     $rs2->invoke($svc, $pdf, $s2payload['en']);
-    $raw = $pdf->Output('', 'S');
-    check(str_contains($raw, 'Combustible Dust: May form combustible dust concentrations in air.'), 'PDF prints "Combustible Dust: May form combustible dust concentrations in air."');
-    check(!str_contains($raw, 'Not a hazardous substance or mixture.'), 'PDF: no "Not a hazardous substance or mixture."');
+    // The printed lines, read back from the PDF (TCPDF 7 always compresses
+    // and writes text differently from TCPDF 6, so the raw bytes are not
+    // searched). The class and its statement print on one line.
+    $printed = PdfText::fromString($pdf->Output('', 'S'))->text();
+    $onOneLine = false;
+    foreach (explode("\n", str_replace("\f", "\n", $printed)) as $l) {
+        $onOneLine = $onOneLine || str_contains($l, 'Combustible Dust: May form combustible dust concentrations in air.');
+    }
+    check($onOneLine, 'PDF prints "Combustible Dust: May form combustible dust concentrations in air."', $printed);
+    check(str_contains($printed, 'Combustible Dust') && !str_contains($printed, 'Not a hazardous substance or mixture.'), 'PDF: no "Not a hazardous substance or mixture."', $printed);
 } catch (\Throwable $e) {
     check(false, 'PDF render threw: ' . get_class($e) . ': ' . $e->getMessage());
 }

@@ -14,6 +14,55 @@ if (defined('SDS_HELPERS_LOADED')) {
 define('SDS_HELPERS_LOADED', true);
 
 /* ------------------------------------------------------------------
+ *  TCPDF settings (2026-12-14)
+ *
+ *  Defined here because this file is loaded (Composer "files") before any
+ *  TCPDF class, and TCPDF's autoconfig keeps constants defined earlier.
+ *
+ *  TCPDF 7 (a facade over tc-lib-pdf, composer.lock):
+ *  - K_PATH_FONTS: the core font metrics (Helvetica, Courier, ...) ship in
+ *    resources/fonts/tcpdf/core. tc-lib-pdf-font does not include them and
+ *    would otherwise need a font build after every composer install.
+ *  - K_ALLOWED_PATHS: TCPDF 7 reads local files only from an allowlist (its
+ *    own folders, the working directory and the script's folder). Logos,
+ *    uploads and pictograms live under public/, which is the working
+ *    directory of web requests but not of cron and bulk publish workers.
+ *  - K_TCPDF_THROW_EXCEPTION_ERROR: a TCPDF error throws instead of die(),
+ *    so a failed render is reported instead of ending the request.
+ *  - Remote loading stays off (K_ALLOWED_HOSTS empty, TCPDF 7's default).
+ *  These only apply when TCPDF 7 is installed, so the code keeps working
+ *  with TCPDF 6 (6.11.3 would warn on the redefined exception constant).
+ *
+ *  Both versions: K_CURLOPTS limits TCPDF's curl to file://, so no remote
+ *  image, SVG or font is fetched (TCPDF 6 advisory PKSA-2q83-1815-s24b:
+ *  redirects followed when loading a remote resource).
+ * ----------------------------------------------------------------*/
+if (class_exists(\Composer\InstalledVersions::class)
+    && \Composer\InstalledVersions::isInstalled('tecnickcom/tc-lib-pdf')) {
+    $sdsBase = dirname(__DIR__, 2);
+    if (!defined('K_PATH_FONTS')) {
+        define('K_PATH_FONTS', $sdsBase . '/resources/fonts/tcpdf/');
+    }
+    if (!defined('K_ALLOWED_PATHS')) {
+        define('K_ALLOWED_PATHS', [$sdsBase . '/public/', $sdsBase . '/resources/', $sdsBase . '/storage/']);
+    }
+    if (!defined('K_TCPDF_THROW_EXCEPTION_ERROR')) {
+        define('K_TCPDF_THROW_EXCEPTION_ERROR', true);
+    }
+    unset($sdsBase);
+}
+if (extension_loaded('curl') && !defined('K_CURLOPTS')) {
+    define('K_CURLOPTS', [
+        CURLOPT_PROTOCOLS       => CURLPROTO_FILE,
+        CURLOPT_REDIR_PROTOCOLS => CURLPROTO_FILE,
+        CURLOPT_FOLLOWLOCATION  => false,
+        CURLOPT_MAXREDIRS       => 0,
+        CURLOPT_CONNECTTIMEOUT  => 2,
+        CURLOPT_TIMEOUT         => 5,
+    ]);
+}
+
+/* ------------------------------------------------------------------
  *  HTTP helpers
  * ----------------------------------------------------------------*/
 

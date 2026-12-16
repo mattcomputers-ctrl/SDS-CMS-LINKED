@@ -3,9 +3,9 @@
     "description": "Safety Data Sheet Authoring & Generation System for Ink/Coatings Manufacturers",
     "type": "project",
     "require": {
-        "php": ">=8.1",
-        "tecnickcom/tcpdf": "^6.6",
-        "phpmailer/phpmailer": "^6.9"
+        "php": ">=8.2",
+        "tecnickcom/tcpdf": "^7.0.33",
+        "phpmailer/phpmailer": "^7.5"
     },
     "autoload": {
         "psr-4": {
@@ -16,6 +16,9 @@
         ]
     },
     "config": {
-        "optimize-autoloader": true
+        "optimize-autoloader": true,
+        "platform": {
+            "php": "8.2.0"
+        }
     }
 }

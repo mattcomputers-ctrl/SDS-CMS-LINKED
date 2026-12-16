@@ -106,7 +106,7 @@ if ($fh === false) {
 $header = null;
 $rows   = [];
 $lineNo = 0;
-while (($data = fgetcsv($fh)) !== false) {
+while (($data = fgetcsv($fh, escape: '\\')) !== false) {
     $lineNo++;
     // Skip empty rows (all cells blank — ECHA inserts these between
     // the disclaimer preamble and the actual header).

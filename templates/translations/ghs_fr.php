@@ -270,6 +270,7 @@ return [
         'P402+P404' => 'Stocker dans un endroit sec. Stocker dans un récipient fermé.',
         'P403+P233' => 'Stocker dans un endroit bien ventilé. Maintenir le récipient fermé de manière étanche.',
         'P403+P235' => 'Stocker dans un endroit bien ventilé. Tenir au frais.',
+        'P235+P410' => 'Tenir au frais. Protéger du rayonnement solaire.',
         'P410+P403' => 'Protéger du rayonnement solaire. Stocker dans un endroit bien ventilé.',
         'P410+P412' => 'Protéger du rayonnement solaire. Ne pas exposer à une température supérieure à 50 °C/122 °F.',
         'P411+P235' => 'Stocker à une température ne dépassant pas ... °C/... °F. Tenir au frais.',

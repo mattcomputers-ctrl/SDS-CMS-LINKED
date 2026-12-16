@@ -210,12 +210,12 @@ $prop65File = $seedDir . '/prop65.csv';
 if (file_exists($prop65File)) {
     out("[1/10] Loading Prop 65 data...", $quiet);
     $handle = fopen($prop65File, 'r');
-    fgetcsv($handle); // skip header
+    fgetcsv($handle, escape: '\\'); // skip header
     $inserted = 0;
     $updated  = 0;
     $errors   = 0;
 
-    while (($row = fgetcsv($handle)) !== false) {
+    while (($row = fgetcsv($handle, escape: '\\')) !== false) {
         $cas = trim($row[0] ?? '');
         if ($cas === '' || !preg_match('/^\d+-\d+-\d+$/', $cas)) {
             continue;
@@ -272,13 +272,13 @@ $carcFile = $seedDir . '/carcinogens.csv';
 if (file_exists($carcFile)) {
     out("[2/10] Loading carcinogen registry data...", $quiet);
     $handle = fopen($carcFile, 'r');
-    fgetcsv($handle); // skip header
+    fgetcsv($handle, escape: '\\'); // skip header
     $inserted = 0;
     $updated  = 0;
     $errors   = 0;
     $seenCarc = [];   // #22: (CAS, agency) pairs already loaded this run
 
-    while (($row = fgetcsv($handle)) !== false) {
+    while (($row = fgetcsv($handle, escape: '\\')) !== false) {
         $cas    = trim($row[0] ?? '');
         $agency = strtoupper(trim($row[2] ?? ''));
         if ($cas === '' || !preg_match('/^\d+-\d+-\d+$/', $cas) || $agency === '') {
@@ -343,12 +343,12 @@ $hapFile = $seedDir . '/hap.csv';
 if (file_exists($hapFile)) {
     out("[3/10] Loading Hazardous Air Pollutant (HAP) data...", $quiet);
     $handle = fopen($hapFile, 'r');
-    fgetcsv($handle); // skip header
+    fgetcsv($handle, escape: '\\'); // skip header
     $inserted = 0;
     $updated  = 0;
     $errors   = 0;
 
-    while (($row = fgetcsv($handle)) !== false) {
+    while (($row = fgetcsv($handle, escape: '\\')) !== false) {
         $cas = trim($row[0] ?? '');
         if ($cas === '' || !preg_match('/^\d+-\d+-\d+$/', $cas)) {
             continue;
@@ -397,12 +397,12 @@ $saraFile = $seedDir . '/sara313.csv';
 if (file_exists($saraFile)) {
     out("[4/10] Loading SARA 313 / TRI data...", $quiet);
     $handle = fopen($saraFile, 'r');
-    fgetcsv($handle); // skip header
+    fgetcsv($handle, escape: '\\'); // skip header
     $inserted = 0;
     $updated  = 0;
     $errors   = 0;
 
-    while (($row = fgetcsv($handle)) !== false) {
+    while (($row = fgetcsv($handle, escape: '\\')) !== false) {
         $cas = trim($row[0] ?? '');
         if ($cas === '' || !preg_match('/^\d+-\d+-\d+$/', $cas)) {
             continue;
@@ -520,12 +520,12 @@ $casMasterFile = $seedDir . '/cas_master.csv';
 if (file_exists($casMasterFile)) {
     out("[8/10] Loading CAS master chemical identity data...", $quiet);
     $handle = fopen($casMasterFile, 'r');
-    fgetcsv($handle); // skip header
+    fgetcsv($handle, escape: '\\'); // skip header
     $inserted = 0;
     $updated  = 0;
     $errors   = 0;
 
-    while (($row = fgetcsv($handle)) !== false) {
+    while (($row = fgetcsv($handle, escape: '\\')) !== false) {
         $cas = trim($row[0] ?? '');
         if ($cas === '' || !preg_match('/^\d+-\d+-\d+$/', $cas)) {
             continue;

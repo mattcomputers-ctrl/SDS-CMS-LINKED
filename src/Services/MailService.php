@@ -32,6 +32,10 @@ class MailService
         }
 
         $mail = new PHPMailer(true);
+        // Our text is UTF-8 (em dashes, accented names). PHPMailer's default
+        // charset is ISO-8859-1, which labelled UTF-8 bytes as Latin-1, so
+        // mail clients showed "â€”" for "—" in subjects and bodies.
+        $mail->CharSet = PHPMailer::CHARSET_UTF8;
 
         try {
             $mail->isSMTP();

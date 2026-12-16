@@ -317,7 +317,7 @@ if ($csv === false) {
 fputcsv($csv, [
     'sds_version_id', 'product_code', 'version', 'language', 'published_at',
     'diff_type', 'field', 'old_value', 'new_value', 'notes',
-]);
+], escape: '\\');
 
 $counters = [
     'processed'  => 0,
@@ -368,7 +368,7 @@ foreach ($idList as $sdsIdRaw) {
                     $sdsId, $productCode, $version, $language, $publishedAt,
                     'trade_secret_skipped', '', '', '',
                     'snapshot mode cannot replay trade-secret composition; re-run with --mode=live for this SDS',
-                ]);
+                ], escape: '\\');
                 continue;
             }
         } else { // live
@@ -379,7 +379,7 @@ foreach ($idList as $sdsIdRaw) {
                     $sdsId, $productCode, $version, $language, $publishedAt,
                     'error', 'formula', '', '',
                     'no current formula for finished_good_id=' . $row['finished_good_id'],
-                ]);
+                ], escape: '\\');
                 continue;
             }
         }
@@ -432,7 +432,7 @@ foreach ($idList as $sdsIdRaw) {
                 fputcsv($csv, [
                     $sdsId, $productCode, $version, $language, $publishedAt,
                     $diffType, $field, '', $v, '',
-                ]);
+                ], escape: '\\');
             }
             foreach ($removed as $v) {
                 $sdsHadDiff = true;
@@ -441,7 +441,7 @@ foreach ($idList as $sdsIdRaw) {
                 fputcsv($csv, [
                     $sdsId, $productCode, $version, $language, $publishedAt,
                     $diffType, $field, $v, '', '',
-                ]);
+                ], escape: '\\');
             }
         }
 
@@ -451,7 +451,7 @@ foreach ($idList as $sdsIdRaw) {
             fputcsv($csv, [
                 $sdsId, $productCode, $version, $language, $publishedAt,
                 'signal_word_changed', 'signal_word', $old['signal_word'], $new['signal_word'], '',
-            ]);
+            ], escape: '\\');
         }
 
         if ($sdsHadDiff) {
@@ -465,7 +465,7 @@ foreach ($idList as $sdsIdRaw) {
             $sdsId, $productCode, $version, $language, $publishedAt,
             'error', '', '', '',
             get_class($e) . ': ' . $e->getMessage(),
-        ]);
+        ], escape: '\\');
     }
 }
 

@@ -88,7 +88,7 @@ class NIOSHConnector implements FederalDataInterface
         return $row['last_refresh'] ?? null;
     }
 
-    public function refreshAll(array $casList, callable $progressCallback = null): array
+    public function refreshAll(array $casList, ?callable $progressCallback = null): array
     {
         $success = [];
         $failed  = [];

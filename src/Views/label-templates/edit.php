@@ -3,14 +3,15 @@
 <?php
 $isEdit = $template !== null;
 $action = $isEdit ? '/label-templates/' . (int) $template['id'] : '/label-templates';
+// LabelTemplateController::edit() has put one statements field in place of
+// the old hazard and precautionary fields where it can.
 $layout = $isEdit ? json_decode($template['field_layout'], true) : [];
 
 $fieldIcons = [
     'lot_item_code'            => '&#127991;',
     'pictograms'               => '&#9888;',
     'signal_word'              => '&#9888;',
-    'hazard_statements'        => '&#128308;',
-    'precautionary_statements' => '&#128309;',
+    'statements'               => '&#128308;',
     'net_weight'               => '&#9878;',
     'supplier_info'            => '&#127963;',
     'color_block'              => '&#127912;',
@@ -100,6 +101,7 @@ $fieldIcons = [
             <div style="flex: 0 0 220px;">
                 <h3 style="margin-bottom: 0.75rem;">Fields</h3>
                 <p class="text-muted" style="font-size: 0.85rem; margin-bottom: 0.75rem;">Drag fields onto the label, or click to add. Resize by dragging edges.</p>
+                <p class="text-muted" style="font-size: 0.85rem; margin-bottom: 0.75rem;">Hazard and precautionary statements print together in the Hazard &amp; Precautionary Statements field.</p>
                 <div id="fieldPalette">
                     <?php foreach (\SDS\Models\LabelTemplate::fieldTypes() as $key => $label): ?>
                     <div class="template-field-palette-item" data-field-type="<?= $key ?>" draggable="true">
@@ -262,12 +264,16 @@ $fieldIcons = [
 }
 </style>
 
-<script src="/js/label-template-editor.js"></script>
+<?php // The file's time in the URL: after an update the browser loads the new script, not an old cached copy (an old copy drops a kept template's old statement fields when saving). ?>
+<script src="/js/label-template-editor.js?v=<?= (int) @filemtime(dirname(__DIR__, 3) . '/public/js/label-template-editor.js') ?>"></script>
 <script>
 document.addEventListener('DOMContentLoaded', function() {
     var initialLayout = <?= json_encode($layout ?: new \stdClass()) ?>;
     var fieldTypes = <?= json_encode(\SDS\Models\LabelTemplate::fieldTypes()) ?>;
-    window.labelTemplateEditor = new LabelTemplateEditor('labelCanvas', 'fieldLayoutInput', 'fieldPalette', initialLayout, fieldTypes);
+    // The old statement fields: not in the palette, but a template that
+    // keeps them shows them and saving keeps them.
+    var legacyFieldTypes = <?= json_encode(\SDS\Models\LabelTemplate::legacyFieldTypes()) ?>;
+    window.labelTemplateEditor = new LabelTemplateEditor('labelCanvas', 'fieldLayoutInput', 'fieldPalette', initialLayout, fieldTypes, legacyFieldTypes);
 });
 </script>
 

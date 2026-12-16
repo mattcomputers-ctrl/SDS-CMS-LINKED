@@ -270,6 +270,7 @@ return [
         'P402+P404' => 'An einem trockenen Ort aufbewahren. In einem geschlossenen Behälter aufbewahren.',
         'P403+P233' => 'An einem gut belüfteten Ort aufbewahren. Behälter dicht verschlossen halten.',
         'P403+P235' => 'An einem gut belüfteten Ort aufbewahren. Kühl halten.',
+        'P235+P410' => 'Kühl halten. Vor Sonnenbestrahlung schützen.',
         'P410+P403' => 'Vor Sonnenbestrahlung schützen. An einem gut belüfteten Ort aufbewahren.',
         'P410+P412' => 'Vor Sonnenbestrahlung schützen. Nicht Temperaturen über 50 °C/122 °F aussetzen.',
         'P411+P235' => 'Bei Temperaturen von nicht mehr als ... °C/... °F aufbewahren. Kühl halten.',

@@ -7,8 +7,9 @@
  * that column too, or the second line is cut off in the PDF while the HTML
  * preview shows the whole label.
  *
- * Renders one Section 3 row per language into an uncompressed PDF and looks
- * for the second word / line in the page content. Same TCPDF bootstrap as
+ * Renders one Section 3 row per language and reads the CAS column back from
+ * the PDF (tests/Support/PdfText.php, TCPDF 6 and 7): every line of the
+ * label printed, inside the row's border. Same TCPDF bootstrap as
  * PDFServiceGenerateToFileTest.php. Run:
  *   docker run --rm -v "<repo>:/app" -w /app sds-php:8.1-gd php tests/Services/PDFSection3RowHeightTest.php
  * Exit code: 0 = passed, 1 = failed.
@@ -23,6 +24,9 @@ define('K_TCPDF_THROW_EXCEPTION_ERROR', true);
 define('PDF_IMAGE_SCALE_RATIO', 1.25);
 
 require_once $basePath . '/vendor/autoload.php';
+require_once $basePath . '/tests/Support/PdfText.php';
+
+use SDS\Tests\Support\PdfText;
 
 $ref = new ReflectionClass(\SDS\Core\App::class);
 $bp = $ref->getProperty('basePath');
@@ -56,7 +60,7 @@ $render->setAccessible(true);
 $langP = new ReflectionProperty($svc, 'language');
 $langP->setAccessible(true);
 
-/** Raw (uncompressed) PDF bytes for one Section 3 trade-secret row. */
+/** PDF bytes for one Section 3 trade-secret row. */
 $pdfFor = static function (string $lang, string $cas, string $name) use ($svc, $render, $langP): string {
     $langP->setValue($svc, $lang);
     $pdf = new \SDS\Services\SDSTcpdf('P', 'mm', 'LETTER', true, 'UTF-8');
@@ -76,6 +80,23 @@ $pdfFor = static function (string $lang, string $cas, string $name) use ($svc, $
     return $pdf->Output('', 'S');
 };
 
+/**
+ * What the CAS column prints, read back from the PDF (tests/Support/PdfText.php;
+ * TCPDF 7 always compresses, so the raw bytes cannot be searched): the body
+ * cell (the lowest 25 mm bordered rectangle at x = 15; the header cell is
+ * above it)
+ * and every text run that starts in the column below the header.
+ *
+ * @return array{0: ?array, 1: list<array>}
+ */
+$casColumn = static function (string $raw): array {
+    $doc   = PdfText::fromString($raw);
+    $cells = array_values(array_filter($doc->borders(1), static fn(array $r): bool => abs($r['x'] - 15) < 0.2 && abs($r['w'] - 25) < 0.2));
+    usort($cells, static fn(array $a, array $b): int => $b['y'] <=> $a['y']);
+    $cell = $cells[0] ?? null;
+    return [$cell, $cell === null ? [] : $doc->runsInBox(1, 15.0, $cell['y'], 40.0, 1000.0)];
+};
+
 echo "Section 3 trade-secret CAS label is never clipped\n";
 foreach ([
     'es' => ['SECRETO COMERCIAL', 'Secreto comercial', 'COMERCIAL'],
@@ -83,8 +104,18 @@ foreach ([
     'de' => ['GESCHÄFTSGEHEIMNIS', 'Geschäftsgeheimnis', 'HEIMNIS'],
     'en' => ['TRADE SECRET', 'Trade Secret', 'SECRET'],
 ] as $lang => [$cas, $name, $tail]) {
-    $raw = $pdfFor($lang, $cas, $name);
-    check(str_contains($raw, $tail), "{$lang}: '{$cas}' printed in full (second line '{$tail}' present)");
+    [$cell, $runs] = $casColumn($pdfFor($lang, $cas, $name));
+    $printed = implode(' ', array_column($runs, 'text'));
+    // Every line of the label is printed (a line TCPDF drops for lack of
+    // row height is simply missing) ...
+    $full = $cell !== null && str_replace(' ', '', $printed) === str_replace(' ', '', $cas) && str_contains($printed, $tail);
+    // ... and inside the row's border (glyphs down to the Helvetica
+    // descender, 0.207 em, above the bottom edge), not over the next row.
+    $inside = $cell !== null && $runs !== [];
+    foreach ($runs as $r) {
+        $inside = $inside && $r['y'] > $cell['y'] && $r['y'] + 0.207 * $r['size'] / PdfText::PT_PER_MM <= $cell['y'] + $cell['h'] + 0.05;
+    }
+    check($full && $inside, "{$lang}: '{$cas}' printed in full (second line '{$tail}' present) inside its cell", ['cell' => $cell, 'printed' => array_map(static fn(array $r): string => sprintf('%s @ y=%.2f', $r['text'], $r['y']), $runs)]);
 }
 
 $src = (string) file_get_contents($basePath . '/src/Services/PDFService.php');

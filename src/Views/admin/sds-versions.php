@@ -38,7 +38,7 @@
                         <button type="submit" class="btn btn-sm btn-outline">Restore</button>
                     </form>
                 <?php else: ?>
-                    <a href="/sds/trace/<?= (int) $v['id'] ?>" class="btn btn-sm btn-outline">Trace</a>
+                    <a href="/sds/version/<?= (int) $v['id'] ?>/trace" class="btn btn-sm btn-outline">Trace</a>
                     <form method="POST" action="/admin/sds-versions/<?= (int) $v['id'] ?>/delete" class="inline-form"
                           onsubmit="return confirm('Soft-delete this SDS version?')">
                         <?= csrf_field() ?>

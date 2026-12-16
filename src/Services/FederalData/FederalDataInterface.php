@@ -42,5 +42,5 @@ interface FederalDataInterface
      * @param  callable|null $progressCallback fn(string $cas, int $index, int $total): void
      * @return array                           ['success' => [...], 'failed' => [...]]
      */
-    public function refreshAll(array $casList, callable $progressCallback = null): array;
+    public function refreshAll(array $casList, ?callable $progressCallback = null): array;
 }

@@ -190,12 +190,12 @@ class SARA313Service
             return ['inserted' => 0, 'updated' => 0, 'errors' => ['Could not open file']];
         }
 
-        $header   = fgetcsv($handle);
+        $header   = fgetcsv($handle, escape: '\\');
         $inserted = 0;
         $updated  = 0;
         $errors   = [];
 
-        while (($row = fgetcsv($handle)) !== false) {
+        while (($row = fgetcsv($handle, escape: '\\')) !== false) {
             if (count($row) < 2) {
                 continue;
             }

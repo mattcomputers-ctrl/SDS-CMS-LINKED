@@ -5,6 +5,7 @@
  */
 
 require __DIR__ . '/../vendor/autoload.php';
+require_once __DIR__ . '/Support/PdfText.php';
 
 // Bootstrap App static properties without DB connection
 $ref = new ReflectionClass(\SDS\Core\App::class);
@@ -581,22 +582,17 @@ try {
 
         // [18] Pages 2+ carry no header, so their body must start in the
         // normal 15 mm top margin, not under the 30 mm first-page band. The
-        // first text baseline per page is read from the raw page buffer
-        // ("BT x y Td", y in points from the bottom edge) BEFORE Output(),
-        // which destroys the buffers. Expected ~18-20 mm; the old layout
-        // gave ~33-35 mm. The check is never vacuous: the fixture must be
-        // at least two pages.
-        $build = new \ReflectionMethod($pdfService, 'buildPdf');
-        $build->setAccessible(true);
-        $doc = $build->invoke($pdfService, $sdsData);
-        $getBuf = new \ReflectionMethod(\TCPDF::class, 'getPageBuffer');
-        $getBuf->setAccessible(true);
-        $pageCount = $doc->getNumPages();
+        // first (topmost) text baseline of each page is read back from the
+        // rendered PDF (tests/Support/PdfText.php, mm from the top edge; the
+        // same on TCPDF 6 and 7 — TCPDF 7 has no getPageBuffer() and always
+        // compresses). Expected ~18-20 mm; the old layout gave ~33-35 mm.
+        // The check is never vacuous: the fixture must be at least two pages.
+        $doc = \SDS\Tests\Support\PdfText::fromString($pdfString);
+        $pageCount = $doc->pageCount();
         $tops = [];
         for ($p = 2; $p <= $pageCount; $p++) {
-            preg_match_all('/BT -?[\d.]+ (-?[\d.]+) Td \[\(/', (string) $getBuf->invoke($doc, $p), $mm);
-            $ys = array_map('floatval', $mm[1]);
-            $tops[$p] = $ys ? round($doc->getPageHeight() - max($ys) / $doc->getScaleFactor(), 2) : null;
+            $ys = array_column($doc->lines($p), 'y');
+            $tops[$p] = $ys ? round(min($ys), 2) : null;
         }
         $bandOk = $pageCount >= 2;
         foreach ($tops as $t) {

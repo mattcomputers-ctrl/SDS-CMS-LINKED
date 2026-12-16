@@ -20,6 +20,10 @@ class PDFService
     /** Pages 2+: no header (the product code is in the footer), so the body starts at the normal margin (audit #41). */
     private const MARGIN_TOP_CONTINUATION = 15;
     private const MARGIN_RIGHT  = 15;
+    /** Smallest size a title bar is set at before it wraps (titleBar()). */
+    private const BAR_MIN_FONT_SIZE = 8.0;
+    /** Section 8 exposure-limit table column widths (mm). */
+    private const S8_WIDTHS = [22, 42, 22, 20, 17, 15, 37];
     /** labelValue(): value column (mm from the label's x), tab-stop step and minimum value width (2026-10-19). */
     private const VALUE_COLUMN    = 50;
     private const VALUE_TAB       = 25;
@@ -93,6 +97,14 @@ class PDFService
 
     /** @var string Language code for GHS translations */
     private string $language = 'en';
+
+    /**
+     * TCPDF 7: [page, y] where the furthest cell so far of a table row
+     * taller than a page ended (tallRowCell()); null between rows.
+     *
+     * @var array{0: int, 1: float}|null
+     */
+    private ?array $tallRowEnd = null;
 
     /**
      * Generate a PDF from SDS data and return the file path.
@@ -327,13 +339,12 @@ class PDFService
         $title = $section['title'] ?? $this->text("section{$sectionNum}.title");
         $sectionPrefix = SDSDocumentStrings::resolve($this->document, 'section_prefix');
 
-        // Section header
-        $pdf->SetFont('helvetica', 'B', 11);
-        $pdf->SetFillColor(0, 51, 102);
-        $pdf->SetTextColor(255, 255, 255);
         // mb_strtoupper: strtoupper() leaves accented letters lower-case ("IDENTIFICACIóN") (#37)
-        $pdf->Cell(0, 7, mb_strtoupper($sectionPrefix, 'UTF-8') . " {$sectionNum}: " . mb_strtoupper($title, 'UTF-8'), 0, 1, 'L', true);
-        $pdf->SetTextColor(0, 0, 0);
+        $barText = mb_strtoupper($sectionPrefix, 'UTF-8') . " {$sectionNum}: " . mb_strtoupper($title, 'UTF-8');
+
+        // Section header, kept with what the section prints first.
+        $this->keepWithNext($pdf, fn(): float => $this->titleBarHeight($pdf, $barText, 11) + 2 + $this->firstBlockHeight($pdf, $sectionNum, $section));
+        $this->titleBar($pdf, $barText, 11);
         $pdf->Ln(2);
 
         $pdf->SetFont('helvetica', '', 9);
@@ -390,6 +401,7 @@ class PDFService
         $this->labelValue($pdf, $this->label('recommended_use'), $s['recommended_use'] ?? '');
         $this->labelValue($pdf, $this->label('restrictions'), $s['restrictions'] ?? '');
         $pdf->Ln(2);
+        $this->keepWithNext($pdf, 5 + 5);
         $pdf->SetFont('helvetica', 'B', 9);
         $pdf->Cell(0, 5, $this->label('manufacturer_info'), 0, 1);
         $pdf->SetFont('helvetica', '', 9);
@@ -421,7 +433,7 @@ class PDFService
         // signal word / pictograms / classes / H-statements (#63).
         if (!SDSGenerator::section2IsClassified($s)) {
             $pdf->SetFont('helvetica', '', 9);
-            $pdf->MultiCell(0, 5, $s['not_classified_text'] ?? $this->text('section2.not_classified'), 0, 'L');
+            $this->flowText($pdf, 5, (string) ($s['not_classified_text'] ?? $this->text('section2.not_classified')));
         }
 
         // Signal word: reads "Signal Word: Danger" on one line, the word right
@@ -490,6 +502,7 @@ class PDFService
                 return 9999;
             };
 
+            $this->keepWithNext($pdf, 5 + 5 + 4);
             $pdf->SetFont('helvetica', 'B', 9);
             $pdf->Cell(0, 5, $this->label('ghs_classification') . ':', 0, 1);
 
@@ -509,6 +522,7 @@ class PDFService
             $indentedMargin = $origLeftMargin + 4; // ~4mm hanging indent
 
             foreach ($groupLabels as $groupKey => $groupLabel) {
+                $this->keepWithNext($pdf, 5 + 4);
                 $pdf->SetFont('helvetica', 'B', 9);
                 $pdf->Cell(0, 5, $groupLabel . ':', 0, 1);
                 $pdf->SetFont('helvetica', '', 9);
@@ -517,7 +531,7 @@ class PDFService
                 $pdf->SetX($indentedMargin);
 
                 if (empty($grouped[$groupKey])) {
-                    $pdf->MultiCell(0, 4, $this->label('none'), 0, 'L');
+                    $this->flowText($pdf, 4, $this->label('none'));
                 } else {
                     $sorted = $grouped[$groupKey];
                     usort($sorted, function ($a, $b) use ($firstHCodeNum) {
@@ -544,7 +558,7 @@ class PDFService
                         }
                         if ($line !== '' && !isset($seen[$line])) {
                             $seen[$line] = true;
-                            $pdf->MultiCell(0, 4, $line, 0, 'L');
+                            $this->flowText($pdf, 4, $line);
                         }
                     }
                 }
@@ -560,6 +574,7 @@ class PDFService
         // Same helper as the HTML preview.
         $uncoveredH = GHSStatements::uncoveredHStatements($s['hazard_classes'] ?? [], $s['h_statements'] ?? []);
         if (!empty($uncoveredH)) {
+            $this->keepWithNext($pdf, 5 + 4);
             $pdf->SetFont('helvetica', 'B', 9);
             $pdf->Cell(0, 5, $this->label('hazard_statements') . ':', 0, 1);
             $pdf->SetFont('helvetica', '', 9);
@@ -570,7 +585,7 @@ class PDFService
             foreach ($uncoveredH as $stmt) {
                 $code = (string) ($stmt['code'] ?? '');
                 $text = (string) ($stmt['text'] ?? '');
-                $pdf->MultiCell(0, 4, $text !== '' ? $code . ': ' . $text : $code, 0, 'L');
+                $this->flowText($pdf, 4, $text !== '' ? $code . ': ' . $text : $code);
             }
             $pdf->SetLeftMargin($origLeftMargin);
             $pdf->Ln(1);
@@ -580,6 +595,7 @@ class PDFService
         // hazard rows so long statements that wrap keep their indent on
         // every wrapped line.
         if (!empty($s['p_statements'])) {
+            $this->keepWithNext($pdf, 5 + 4);
             $pdf->SetFont('helvetica', 'B', 9);
             $pdf->Cell(0, 5, $this->label('precautionary_statements') . ':', 0, 1);
             $pdf->SetFont('helvetica', '', 9);
@@ -595,7 +611,7 @@ class PDFService
                 if ($text !== '') {
                     $line .= ': ' . $text;
                 }
-                $pdf->MultiCell(0, 4, $line, 0, 'L');
+                $this->flowText($pdf, 4, (string) $line);
             }
 
             $pdf->SetLeftMargin($origLeftMargin);
@@ -608,6 +624,8 @@ class PDFService
                || !empty($ppe['eye_protection']) || !empty($ppe['skin_protection']);
         if ($hasPPE) {
             $pdf->Ln(1);
+            // With the pictogram row (renderPPEPictogramRow() needs 21 mm).
+            $this->keepWithNext($pdf, 5 + 21);
             $pdf->SetFont('helvetica', 'B', 9);
             $pdf->Cell(0, 5, $this->label('ppe_recommendations') . ':', 0, 1);
 
@@ -679,7 +697,7 @@ class PDFService
             foreach ($pictogramCodes as $code) {
                 $labels[] = $code . ' (' . GHSStatements::pictogramName($code, $this->language) . ')';
             }
-            $pdf->MultiCell(0, 5, implode(', ', $labels), 0, 'L');
+            $this->flowText($pdf, 5, implode(', ', $labels));
             return;
         }
 
@@ -781,7 +799,7 @@ class PDFService
             $pdf->Ln(2);
             if ($s['mixture_notes'] ?? true) {   // #36(3): not on Substance sheets
                 $pdf->SetFont('helvetica', 'I', 8);
-                $pdf->MultiCell(0, 4, $this->label('hazardous_only_note'), 0, 'L');
+                $this->flowText($pdf, 4, $this->label('hazardous_only_note'));
                 $pdf->Ln(1);
             }
 
@@ -798,17 +816,23 @@ class PDFService
                 $pdf->Cell($w[3], 5, $this->label('h_codes'), 1, 1, 'C', true);
                 $pdf->SetFont('helvetica', '', 8);
             };
+            $cellsOf = static fn(array $comp): array => [
+                (string) ($comp['cas_number'] ?? ''),
+                (string) ($comp['chemical_name'] ?? ''),
+                (string) ($comp['concentration_range'] ?? ''),
+                (!empty($comp['h_codes']) && is_array($comp['h_codes'])) ? implode(', ', $comp['h_codes']) : '',
+            ];
+            // The header row stays with the first component row.
+            $this->keepWithNext($pdf, function () use ($pdf, $w, $s, $cellsOf): float {
+                $pdf->SetFont('helvetica', '', 8);
+                return 5 + $this->firstRowNeed($pdf, $this->rowFitHeight($pdf, $w, $cellsOf((array) reset($s['components']))));
+            });
             $s3Header();
 
             foreach ($s['components'] as $comp) {
-                $hCodes = (!empty($comp['h_codes']) && is_array($comp['h_codes']))
-                    ? implode(', ', $comp['h_codes'])
-                    : '';
-                $cas   = (string) ($comp['cas_number'] ?? '');
-                $name  = (string) ($comp['chemical_name'] ?? '');
-                $conc  = (string) ($comp['concentration_range'] ?? '');
+                [$cas, $name, $conc, $hCodes] = $cellsOf((array) $comp);
 
-                // Use TCPDF's getStringHeight to compute the true rendered
+                // Use the measured text height (fitHeight()) to compute the true rendered
                 // height (accounts for cellHeightRatio × font size × actual
                 // wrap behaviour). Previously used `getNumLines * 4mm`
                 // which underestimated at 8pt — MultiCell with $maxh too
@@ -826,30 +850,30 @@ class PDFService
                 );
                 $this->breakBeforeRow($pdf, $rowH, $s3Header);
 
-                $pdf->MultiCell($w[0], $rowH, $cas,    1, 'C', false, 0, '', '', true, 0, false, true, $rowH, 'M');
-                $pdf->MultiCell($w[1], $rowH, $name,   1, 'L', false, 0, '', '', true, 0, false, true, $rowH, 'T');
-                $pdf->MultiCell($w[2], $rowH, $conc,   1, 'C', false, 0, '', '', true, 0, false, true, $rowH, 'M');
-                $pdf->MultiCell($w[3], $rowH, $hCodes, 1, 'C', false, 1, '', '', true, 0, false, true, $rowH, 'M');
+                $this->tableCell($pdf, $w[0], $rowH, $cas, 'C', 0);
+                $this->tableCell($pdf, $w[1], $rowH, $name, 'L', 0, 'T');
+                $this->tableCell($pdf, $w[2], $rowH, $conc, 'C', 0);
+                $this->tableCell($pdf, $w[3], $rowH, $hCodes, 'C', 1);
             }
         } elseif ($s['mixture_notes'] ?? true) {
             // #37: generator-chosen note (classified products explain Section 2);
             // older snapshots without the key fall back to the label.
             $pdf->SetFont('helvetica', 'I', 8);
-            $pdf->MultiCell(0, 4, (string) ($s['empty_note'] ?? $this->label('no_hazardous_note')), 0, 'L');
+            $this->flowText($pdf, 4, (string) ($s['empty_note'] ?? $this->label('no_hazardous_note')));
         }
 
         // Trade secret / concentration withheld statement
         if (!empty($s['trade_secret_note'])) {
             $pdf->Ln(2);
             $pdf->SetFont('helvetica', 'I', 8);
-            $pdf->MultiCell(0, 4, $s['trade_secret_note'], 0, 'L');
+            $this->flowText($pdf, 4, (string) $s['trade_secret_note']);
         }
     }
 
     private function renderSection8(\TCPDF $pdf, array $s): void
     {
         if (!empty($s['exposure_limits'])) {
-            $w = [22, 42, 22, 20, 17, 15, 37];
+            $w = self::S8_WIDTHS;
             $s8Header = function () use ($pdf, $w): void {
                 $pdf->SetFont('helvetica', 'B', 7);
                 $pdf->SetFillColor(230, 230, 230);
@@ -862,52 +886,53 @@ class PDFService
                 $pdf->Cell($w[6], 5, $this->label('el_notes'), 1, 1, 'C', true);
                 $pdf->SetFont('helvetica', '', 7);
             };
+            // The header row stays with the first limit row.
+            $this->keepWithNext($pdf, fn(): float => $this->firstBlockHeight($pdf, 8, $s));
             $s8Header();
 
             foreach ($s['exposure_limits'] as $el) {
-                $cas     = (string) ($el['cas_number']   ?? '');
-                $name    = (string) ($el['chemical_name'] ?? '');
-                $ltype   = (string) ($el['limit_type']   ?? '');
-                $value   = (string) ($el['value']         ?? '');
-                $units   = (string) ($el['units']         ?? '');
-                // Prescribed-range band attached by SDSGenerator::section8()
-                // (same band as the Section 3 row for this CAS). Never print
-                // the exact percentage here; snapshots older than this change
-                // carry no band and render an empty cell instead.
-                $concPct = (string) ($el['concentration_range'] ?? '');
-                $notes   = (string) ($el['notes']         ?? '');
+                [$cas, $name, $ltype, $value, $units, $concPct, $notes] = self::section8Cells((array) $el);
 
-                // getStringHeight gives the actual rendered height — using
+                // fitHeight() gives the actual rendered height — using
                 // getNumLines * 4 underestimated at 7pt, causing MultiCell
                 // to silently truncate long names/notes and overflow.
+                // Every column is measured (2026-12-15): a type or unit that
+                // wraps in its narrow column ("ACGIH TLV-STEL" at 22 mm) in a
+                // row whose name fits one line lost its second line on
+                // TCPDF 6 ("ACGIH TLV-") and printed over the borders on
+                // TCPDF 7.
                 $rowH = max(
                     5,
                     $this->fitHeight($pdf, $w[0], $cas),
                     $this->fitHeight($pdf, $w[1], $name),
+                    $this->fitHeight($pdf, $w[2], $ltype),
+                    $this->fitHeight($pdf, $w[3], $value),
+                    $this->fitHeight($pdf, $w[4], $units),
+                    $this->fitHeight($pdf, $w[5], $concPct),
                     $this->fitHeight($pdf, $w[6], $notes)
                 );
                 $this->breakBeforeRow($pdf, $rowH, $s8Header);
 
-                $pdf->MultiCell($w[0], $rowH, $cas,     1, 'C', false, 0, '', '', true, 0, false, true, $rowH, 'M');
-                $pdf->MultiCell($w[1], $rowH, $name,    1, 'L', false, 0, '', '', true, 0, false, true, $rowH, 'M');
-                $pdf->MultiCell($w[2], $rowH, $ltype,   1, 'C', false, 0, '', '', true, 0, false, true, $rowH, 'M');
-                $pdf->MultiCell($w[3], $rowH, $value,   1, 'C', false, 0, '', '', true, 0, false, true, $rowH, 'M');
-                $pdf->MultiCell($w[4], $rowH, $units,   1, 'C', false, 0, '', '', true, 0, false, true, $rowH, 'M');
-                $pdf->MultiCell($w[5], $rowH, $concPct, 1, 'C', false, 0, '', '', true, 0, false, true, $rowH, 'M');
-                $pdf->MultiCell($w[6], $rowH, $notes,   1, 'L', false, 1, '', '', true, 0, false, true, $rowH, 'M');
+                $this->tableCell($pdf, $w[0], $rowH, $cas, 'C', 0);
+                $this->tableCell($pdf, $w[1], $rowH, $name, 'L', 0);
+                $this->tableCell($pdf, $w[2], $rowH, $ltype, 'C', 0);
+                $this->tableCell($pdf, $w[3], $rowH, $value, 'C', 0);
+                $this->tableCell($pdf, $w[4], $rowH, $units, 'C', 0);
+                $this->tableCell($pdf, $w[5], $rowH, $concPct, 'C', 0);
+                $this->tableCell($pdf, $w[6], $rowH, $notes, 'L', 1);
             }
             // A4(b): Skin-notation sentence under the table (pre-A4 snapshots carry no key).
             if (trim((string) ($s['skin_notation_note'] ?? '')) !== '') {
                 $pdf->Ln(1);
                 $pdf->SetFont('helvetica', 'I', 8);
-                $pdf->MultiCell(0, 4, (string) $s['skin_notation_note'], 0, 'L');
+                $this->flowText($pdf, 4, (string) $s['skin_notation_note']);
                 $pdf->SetFont('helvetica', '', 9);
             }
             $pdf->Ln(2);
         } elseif (trim((string) ($s['exposure_limits_none'] ?? '')) !== '') {
             // #64: no exposure-limit rows -> one translated sentence (pre-#64 snapshots carry no key).
             $pdf->SetFont('helvetica', 'I', 8);
-            $pdf->MultiCell(0, 4, (string) $s['exposure_limits_none'], 0, 'L');
+            $this->flowText($pdf, 4, (string) $s['exposure_limits_none']);
             $pdf->SetFont('helvetica', '', 9);
             $pdf->Ln(1);
         }
@@ -971,16 +996,17 @@ class PDFService
             // Heading + intro + table header + first row stay on one page.
             $pdf->SetFont('helvetica', '', 9);
             $introH = (string) ($s['carcinogen_intro'] ?? '') !== ''
-                ? $pdf->getStringHeight(0, (string) $s['carcinogen_intro']) + 1 : 0;
+                ? PdfTextMetrics::stringHeight($pdf, 0, (string) $s['carcinogen_intro']) + 1 : 0;
             $this->ensureSpace($pdf, 5 + $introH + 18);
         }
+        $this->keepWithNext($pdf, 5 + 4);
         $pdf->SetFont('helvetica', 'B', 9);
         $pdf->Cell(0, 5, $this->label('carcinogenicity') . ':', 0, 1);
         $pdf->SetFont('helvetica', '', 9);
         if (is_array($carcRows) && $carcRows !== []) {
             $intro = (string) ($s['carcinogen_intro'] ?? '');
             if ($intro !== '') {
-                $pdf->MultiCell(0, 4, $intro, 0, 'L');
+                $this->flowText($pdf, 4, $intro);
                 $pdf->Ln(1);
             }
             $rows = [];
@@ -1007,7 +1033,7 @@ class PDFService
         } else {
             $carcinogenText = $s['carcinogenicity'] ?? '';
             if ($carcinogenText !== '') {
-                $pdf->MultiCell(0, 4, $carcinogenText, 0, 'L');
+                $this->flowText($pdf, 4, (string) $carcinogenText);
             }
         }
 
@@ -1115,11 +1141,11 @@ class PDFService
             $pdf->Cell(0, 5, $this->label('component_ecotox_data') . ':', 0, 1);
 
             $lastHeader = count($headers) - 1;
-            $s12Header = static function () use ($pdf, $w, $headers, $headH, $lastHeader): void {
+            $s12Header = function () use ($pdf, $w, $headers, $headH, $lastHeader): void {
                 $pdf->SetFont('helvetica', 'B', 7);
                 $pdf->SetFillColor(230, 230, 230);
                 foreach ($headers as $i => $text) {
-                    $pdf->MultiCell($w[$i], $headH, $text, 1, 'C', true, $i === $lastHeader ? 1 : 0, '', '', true, 0, false, true, $headH, 'M');
+                    $this->tableCell($pdf, $w[$i], $headH, $text, 'C', $i === $lastHeader ? 1 : 0, 'M', true);
                 }
                 $pdf->SetFont('helvetica', '', 7);
             };
@@ -1139,16 +1165,17 @@ class PDFService
                     5,
                     $this->fitHeight($pdf, $w[0], $name),
                     $this->fitHeight($pdf, $w[1], $cas),
+                    $this->fitHeight($pdf, $w[2], $concPct),
                     $this->fitHeight($pdf, $w[3], $acute),
                     $this->fitHeight($pdf, $w[4], $chronic)
                 );
                 $this->breakBeforeRow($pdf, $rowH, $s12Header);
 
-                $pdf->MultiCell($w[0], $rowH, $name,    1, 'L', false, 0, '', '', true, 0, false, true, $rowH, 'M');
-                $pdf->MultiCell($w[1], $rowH, $cas,     1, 'C', false, 0, '', '', true, 0, false, true, $rowH, 'M');
-                $pdf->MultiCell($w[2], $rowH, $concPct, 1, 'C', false, 0, '', '', true, 0, false, true, $rowH, 'M');
-                $pdf->MultiCell($w[3], $rowH, $acute,   1, 'C', false, 0, '', '', true, 0, false, true, $rowH, 'M');
-                $pdf->MultiCell($w[4], $rowH, $chronic, 1, 'C', false, 1, '', '', true, 0, false, true, $rowH, 'M');
+                $this->tableCell($pdf, $w[0], $rowH, $name, 'L', 0);
+                $this->tableCell($pdf, $w[1], $rowH, $cas, 'C', 0);
+                $this->tableCell($pdf, $w[2], $rowH, $concPct, 'C', 0);
+                $this->tableCell($pdf, $w[3], $rowH, $acute, 'C', 0);
+                $this->tableCell($pdf, $w[4], $rowH, $chronic, 'C', 1);
             }
             $pdf->SetFont('helvetica', '', 9);
             $pdf->Ln(2);
@@ -1193,13 +1220,14 @@ class PDFService
             if (!empty($sara['reportable'])) {
                 // Title + statement + table header + first row stay on one page.
                 $pdf->SetFont('helvetica', '', 8);
-                $this->ensureSpace($pdf, 5 + $pdf->getStringHeight(0, $this->label('sara_313_statement')) + 1 + 18);
+                $this->ensureSpace($pdf, 5 + PdfTextMetrics::stringHeight($pdf, 0, $this->label('sara_313_statement')) + 1 + 18);
             }
+            $this->keepWithNext($pdf, 5 + 4);
             $pdf->SetFont('helvetica', 'B', 9);
             $pdf->Cell(0, 5, $this->label('sara_313_title') . ':', 0, 1);
             $pdf->SetFont('helvetica', '', 8);
             if (!empty($sara['reportable'])) {
-                $pdf->MultiCell(0, 4, $this->label('sara_313_statement'), 0, 'L');
+                $this->flowText($pdf, 4, $this->label('sara_313_statement'));
                 $pdf->Ln(1);
                 // 2026-10-19: one table row per reportable chemical.
                 $rows = [];
@@ -1228,10 +1256,10 @@ class PDFService
                     8.0
                 );
                 $pdf->SetFont('helvetica', 'I', 7);
-                $pdf->MultiCell(0, 3, $this->label('sara_313_range_note'), 0, 'L');
+                $this->flowText($pdf, 3, $this->label('sara_313_range_note'));
                 $pdf->SetFont('helvetica', '', 8);
             } else {
-                $pdf->MultiCell(0, 4, $this->label('sara_313_none'), 0, 'L');
+                $this->flowText($pdf, 4, $this->label('sara_313_none'));
             }
             $pdf->Ln(2);
         }
@@ -1239,6 +1267,7 @@ class PDFService
         // Hazardous Air Pollutants (HAPs)
         $hap = $s['hap'] ?? [];
         if (!empty($hap['has_haps'])) {
+            $this->keepWithNext($pdf, 5 + 5 + 5);   // title, table header, first row
             $pdf->SetFont('helvetica', 'B', 9);
             $pdf->Cell(0, 5, $this->label('hap_title') . ':', 0, 1);
             $pdf->SetFont('helvetica', '', 8);
@@ -1269,16 +1298,18 @@ class PDFService
             }
             $pdf->Ln(2);
         } elseif (isset($hap['has_haps'])) {
+            $this->keepWithNext($pdf, 5 + 4);
             $pdf->SetFont('helvetica', 'B', 9);
             $pdf->Cell(0, 5, $this->label('hap_title') . ':', 0, 1);
             $pdf->SetFont('helvetica', '', 8);
-            $pdf->MultiCell(0, 4, $this->label('hap_none'), 0, 'L');
+            $this->flowText($pdf, 4, $this->label('hap_none'));
             $pdf->Ln(2);
         }
 
         // SNUR (Significant New Use Rules)
         $snur = $s['snur'] ?? [];
         if (!empty($snur['has_snur'])) {
+            $this->keepWithNext($pdf, 5 + 4);
             $pdf->SetFont('helvetica', 'B', 9);
             $pdf->Cell(0, 5, $this->label('snur_title') . ':', 0, 1);
             $pdf->SetFont('helvetica', '', 8);
@@ -1287,11 +1318,11 @@ class PDFService
                 if (!empty($chem['rule_citation'])) {
                     $text .= ' — ' . $chem['rule_citation'];
                 }
-                $pdf->MultiCell(0, 4, "\xE2\x80\xA2 " . $text, 0, 'L');
+                $this->flowText($pdf, 4, "\xE2\x80\xA2 " . $text);
                 if (!empty($chem['description'])) {
                     $pdf->SetFont('helvetica', 'I', 7);
                     $pdf->Cell(5, 4, '', 0, 0);
-                    $pdf->MultiCell(0, 3, $chem['description'], 0, 'L');
+                    $this->flowText($pdf, 3, (string) $chem['description']);
                     $pdf->SetFont('helvetica', '', 8);
                 }
             }
@@ -1301,6 +1332,7 @@ class PDFService
         // California Prop 65
         $prop65 = $s['prop65'] ?? [];
         if (!empty($prop65['requires_warning'])) {
+            $this->keepWithNext($pdf, 5 + 15);   // title + the pictogram / warning block below
             $pdf->SetFont('helvetica', 'B', 9);
             $pdf->Cell(0, 5, $this->label('prop65_title') . ':', 0, 1);
             $pdf->SetFont('helvetica', '', 8);
@@ -1319,7 +1351,7 @@ class PDFService
                 $pdf->SetX($pdf->GetX() + 12);
             }
 
-            $pdf->MultiCell(0, 4, $prop65['warning_text'] ?? '', 0, 'L');
+            $this->flowText($pdf, 4, (string) ($prop65['warning_text'] ?? ''));
 
             // Ensure cursor is below the pictogram image (10mm) + padding
             $minY = $imgStartY + 12;
@@ -1329,19 +1361,21 @@ class PDFService
             // Listed chemicals with their OEHHA listing type(s) (audit #42).
             // No NSRL / MADL / listing dates.
             if (!empty($prop65['listed_lines']) && is_array($prop65['listed_lines'])) {
+                $this->keepWithNext($pdf, 4 + 4);
                 $pdf->SetFont('helvetica', 'B', 8);
                 $pdf->Cell(0, 4, $this->label('prop65_listed') . ':', 0, 1);
                 $pdf->SetFont('helvetica', '', 8);
                 foreach ($prop65['listed_lines'] as $line) {
-                    $pdf->MultiCell(0, 4, "\xE2\x80\xA2 " . (string) $line, 0, 'L');
+                    $this->flowText($pdf, 4, "\xE2\x80\xA2 " . (string) $line);
                 }
             }
             $pdf->Ln(1);
         } else {
+            $this->keepWithNext($pdf, 5 + 4);
             $pdf->SetFont('helvetica', 'B', 9);
             $pdf->Cell(0, 5, $this->label('prop65_title') . ':', 0, 1);
             $pdf->SetFont('helvetica', '', 8);
-            $pdf->MultiCell(0, 4, $this->label('prop65_none'), 0, 'L');
+            $this->flowText($pdf, 4, $this->label('prop65_none'));
             $pdf->Ln(1);
         }
 
@@ -1359,7 +1393,7 @@ class PDFService
         // the shared footnote replaced, so it is not printed.
         if (!empty($s['note']) && array_key_exists('ghs_note', $s)) {
             $pdf->SetFont('helvetica', 'I', 7);
-            $pdf->MultiCell(0, 3, $s['note'], 0, 'L');
+            $this->flowText($pdf, 3, (string) $s['note']);
         }
     }
 
@@ -1394,7 +1428,7 @@ class PDFService
         $pdf->Ln(1);
         $pdf->SetFont('helvetica', 'I', 7);
         $pdf->SetTextColor(90, 90, 90);
-        $pdf->MultiCell(0, 3, $note, 0, 'L');
+        $this->flowText($pdf, 3, $note);
         $pdf->SetTextColor(0, 0, 0);
         $pdf->SetFont('helvetica', '', 9);
     }
@@ -1478,19 +1512,26 @@ class PDFService
         if ($lineW - $col >= self::VALUE_MIN_WIDTH) {
             $pdf->Cell($col, 5, $labelText, 0, 0, 'L', false, '', 0, false, 'T', 'T');
             $pdf->SetFont('helvetica', '', 9);
-            $pdf->MultiCell(0, 5, $value, 0, 'L');
+            $this->flowText($pdf, 5, $value);
             return;
         }
-        $pdf->MultiCell(0, 5, $labelText, 0, 'L');
+        // TCPDF 7 (2026-12-15): a label on its own line is never left at the
+        // foot of a page with its value overleaf. Not on TCPDF 6, which keeps
+        // its output unchanged (the split is possible there within 10 mm of
+        // the bottom margin).
+        if (PdfTextMetrics::isTcpdf7()) {
+            $this->ensureSpace($pdf, max(5.0, PdfTextMetrics::stringHeight($pdf, 0, $labelText)) + 5.0);
+        }
+        $this->flowText($pdf, 5, $labelText);
         $pdf->SetFont('helvetica', '', 9);
         $pdf->SetX($startX + self::VALUE_COLUMN);
-        $pdf->MultiCell(0, 5, $value, 0, 'L');
+        $this->flowText($pdf, 5, $value);
     }
 
     /**
      * Bordered table in the Section 3 / 8 / 12 style (2026-10-19): optional
      * bold title, grey header row, one shared height per body row
-     * (getStringHeight, so no cell overflows into its neighbour), a page break
+     * (fitHeight(), so no cell overflows into its neighbour), a page break
      * that keeps the title + header with the first row and repeats the header
      * on every new page. Empty cells print an em dash.
      *
@@ -1523,11 +1564,11 @@ class PDFService
             $heights[$r] = $pad($h);
         }
 
-        $drawHeader = static function () use ($pdf, $headers, $w, $headH, $fontSize, $last): void {
+        $drawHeader = function () use ($pdf, $headers, $w, $headH, $fontSize, $last): void {
             $pdf->SetFont('helvetica', 'B', $fontSize);
             $pdf->SetFillColor(230, 230, 230);
             foreach ($headers as $i => $text) {
-                $pdf->MultiCell($w[$i], $headH, (string) $text, 1, 'C', true, $i === $last ? 1 : 0, '', '', true, 0, false, true, $headH, 'M');
+                $this->tableCell($pdf, $w[$i], $headH, (string) $text, 'C', $i === $last ? 1 : 0, 'M', true);
             }
             $pdf->SetFont('helvetica', '', $fontSize);
         };
@@ -1557,15 +1598,169 @@ class PDFService
                 if ($text === '') {
                     $text = "\xE2\x80\x94";   // em dash: nothing listed
                 }
-                $pdf->MultiCell($cw, $h, $text, 1, $align[$i] ?? 'L', false, $i === $last ? 1 : 0, '', '', true, 0, false, true, $h, 'M');
+                $this->tableCell($pdf, $cw, $h, $text, $align[$i] ?? 'L', $i === $last ? 1 : 0);
             }
         }
     }
 
-    /** Height a table cell needs for $text at the current font, plus CELL_SLACK. */
+    /**
+     * Height a table cell needs for $text at the current font, plus
+     * CELL_SLACK. PdfTextMetrics: TCPDF 6's getStringHeight() as before; on
+     * TCPDF 7 the height its MultiCell() lays the text out in (its
+     * getStringHeight() only estimates and under-counts wrapped lines,
+     * 2026-12-15). Measured without the border on both, so rows keep TCPDF
+     * 6's heights; on TCPDF 7 CELL_SLACK is the half line width the border
+     * takes inside the cell at the top and bottom.
+     */
     private function fitHeight(\TCPDF $pdf, float $w, string $text): float
     {
-        return $pdf->getStringHeight($w, $text) + self::CELL_SLACK;
+        return PdfTextMetrics::stringHeight($pdf, $w, $text) + self::CELL_SLACK;
+    }
+
+    /**
+     * One bordered table cell of a row: MultiCell() with the row height as
+     * both height and max height, so every cell of the row shares its height
+     * ($ln 0 = next cell to the right, 1 = next row).
+     *
+     * TCPDF 7 (2026-12-15), so rows match TCPDF 6 (which is unchanged):
+     * - its MultiCell() draws nothing at all for an empty text, border and
+     *   fill included, which left holes in the table grid (Section 3 H-Codes,
+     *   Section 8 Notes). An empty cell is drawn with Cell(), which keeps the
+     *   border and fill.
+     * - TCPDF 6 pads a bordered MultiCell() by half the line width at the top
+     *   and bottom (adjustCellPadding()) and grows the cell when its text
+     *   then needs more than $h. Rows are measured with CELL_SLACK (0.1 mm),
+     *   the padding takes 0.2 mm, so a row whose LAST cell has the row's most
+     *   lines (5+ H-codes, Section 8 notes) ends 0.1 mm lower than $h on
+     *   TCPDF 6. TCPDF 7 keeps the cell at $h, so its rows drifted 0.1 mm a
+     *   row (Section 4 2 mm higher after 20 such rows, page breaks moved).
+     *   The next row starts where TCPDF 6 starts it.
+     * - a row taller than the room left on the page (breakBeforeRow() /
+     *   renderGridTable() leave a row taller than a page to split) is passed
+     *   to tallRowCell().
+     */
+    private function tableCell(\TCPDF $pdf, float $w, float $h, string $text, string $align, int $ln, string $valign = 'M', bool $fill = false): void
+    {
+        if (!PdfTextMetrics::isTcpdf7()) {
+            $pdf->MultiCell($w, $h, $text, 1, $align, $fill, $ln, '', '', true, 0, false, true, $h, $valign);
+            return;
+        }
+        if ($pdf->GetY() + $h > $pdf->getPageHeight() - $pdf->getBreakMargin() + 0.0001) {
+            $this->tallRowCell($pdf, $w, $text, $align, $ln, $fill);
+            return;
+        }
+        if ($text === '') {
+            $pdf->Cell($w, $h, '', 1, $ln, $align, $fill);
+            return;
+        }
+        $y0   = $pdf->GetY();
+        $page = $pdf->getPage();
+        $grow = $ln === 1 ? PdfTextMetrics::stringHeight($pdf, $w, $text) + $pdf->GetLineWidth() : 0.0;
+        $pdf->MultiCell($w, $h, $text, 1, $align, $fill, $ln, '', '', true, 0, false, true, $h, $valign);
+        if ($grow > $h + 0.0001 && $pdf->getPage() === $page) {
+            $pdf->SetY($y0 + $grow);
+        }
+    }
+
+    /**
+     * TCPDF 7: a cell of a row that does not fit on the page, i.e. a row
+     * taller than a page (2026-12-15). TCPDF 6 splits every cell of such a
+     * row over the pages at the full row height. TCPDF 7 cannot: a
+     * MultiCell() taller than the room left moves to a new page (and Cell()
+     * of an empty cell draws its box down past the bottom edge of a new
+     * page). Here each cell's text flows from the row top over as many pages
+     * as it needs, its border around the text (an empty cell: one blank
+     * line), and the row ends below the cell that went furthest, not below
+     * its last cell, so the next row never prints over a long cell.
+     */
+    private function tallRowCell(\TCPDF $pdf, float $w, string $text, string $align, int $ln, bool $fill): void
+    {
+        $page = $pdf->getPage();
+        $x0   = $pdf->GetX();
+        $y0   = $pdf->GetY();
+        // Height 0: the facade flows the text over the pages (its path for a
+        // cell taller than a page) instead of moving it to the next one.
+        $pdf->MultiCell($w, 0, $text === '' ? ' ' : $text, 1, $align, $fill, 1);
+        $end = [$pdf->getPage(), $pdf->GetY()];
+        if ($this->tallRowEnd === null || $end[0] > $this->tallRowEnd[0]
+            || ($end[0] === $this->tallRowEnd[0] && $end[1] > $this->tallRowEnd[1])) {
+            $this->tallRowEnd = $end;
+        }
+        if ($ln === 0) {
+            $pdf->setPage($page);
+            $pdf->SetXY($x0 + $w, $y0);
+            return;
+        }
+        [$endPage, $endY] = $this->tallRowEnd;
+        $this->tallRowEnd = null;
+        $pdf->setPage($endPage);
+        $pdf->SetY($endY);
+    }
+
+    /**
+     * Free text from the current position to the right margin: MultiCell(0,
+     * $h, $text, 0, 'L'). TCPDF 6 writes it line by line and carries the
+     * lines that do not fit over to the next page.
+     *
+     * TCPDF 7 (2026-12-15) moves the WHOLE text to the next page when it does
+     * not fit, which left a label at the foot of a page with its value
+     * overleaf (Section 2 "Hand Protection:"), headings with nothing under
+     * them and half-empty pages. Here the lines that fit are written on this
+     * page and the rest continues at the same X on the next one, as TCPDF 6
+     * does, so pages break in the same places on both versions.
+     *
+     * TCPDF 6 also keeps the minimum height $h: a text that fits above the
+     * bottom margin while $h does not continues on the next page lower by
+     * the part of $h that was left over (MultiCell()'s resth). $carryMinH =
+     * false leaves that out on TCPDF 7, for the last text of the document
+     * (renderLegalDisclaimer()), where it would only add a trailing page with
+     * nothing on it but the footer.
+     */
+    private function flowText(\TCPDF $pdf, float $h, string $text, bool $carryMinH = true): void
+    {
+        if (!PdfTextMetrics::isTcpdf7() || $text === '') {
+            $pdf->MultiCell(0, $h, $text, 0, 'L');
+            return;
+        }
+        $x    = $pdf->GetX();
+        $w    = $pdf->getPageWidth() - (float) $pdf->getMargins()['right'] - $x;
+        $top  = (float) $pdf->getMargins()['top'];
+        $minH = $h;
+        $page = 0;
+        while (true) {
+            $room = $pdf->getPageHeight() - $pdf->getBreakMargin() - $pdf->GetY();
+            [$head, $tail] = PdfTextMetrics::splitToFit($pdf, $w, $text, $room);
+            if ($head === '' && $pdf->GetY() <= $top + 0.01) {
+                // Not one line fits on an empty page: leave it to TCPDF.
+                $pdf->MultiCell(0, $h, $text, 0, 'L');
+                return;
+            }
+            if ($head !== '') {
+                // TCPDF 6 writes a line that fits even where the minimum
+                // height would not (TCPDF 7 would move the whole cell to the
+                // next page): the minimum is capped at the room left.
+                $pdf->MultiCell(0, max(0.01, min($minH, $room)), $head, 0, 'L');
+            }
+            if ($tail === '') {
+                if ($carryMinH && $page === 0 && $minH > $room + 0.0001) {
+                    // The text fitted, its minimum height did not: TCPDF 6
+                    // goes on at the top of the next page plus the rest.
+                    $pdf->AddPage();
+                    $pdf->SetY($top + $minH - $room);
+                }
+                return;
+            }
+            if ($page++ === 0) {
+                // TCPDF 6 ends a text continued on a later page where the
+                // text ends, or lower by the part of the minimum height that
+                // was left over on the first page (more when the cursor was
+                // already past the bottom margin there).
+                $minH = max(0.01, $h - $room);
+            }
+            $pdf->AddPage();
+            $pdf->SetX($x);
+            $text = $tail;
+        }
     }
 
     /**
@@ -1592,6 +1787,166 @@ class PDFService
         }
     }
 
+    /**
+     * TCPDF 7 only (2026-12-15): a heading, section bar or table header is
+     * not left at the foot of a page with what it introduces overleaf. $mm
+     * is the heading plus the first line or row below it (a closure is only
+     * measured on TCPDF 7). TCPDF 6 has the same gap (the 2026-12-14
+     * baseline: Section 15 "Listed chemicals:" and a Section 8 bar + table
+     * header at the foot of a page), but its output stays as it is while
+     * production still runs it.
+     *
+     * Nothing happens at the top of a page: a new page has no more room
+     * (a block taller than a page left a section bar alone on a blank page).
+     * A first table row taller than a page counts as 15 mm (firstRowNeed()).
+     *
+     * @param float|\Closure(): float $mm
+     */
+    private function keepWithNext(\TCPDF $pdf, float|\Closure $mm): void
+    {
+        if (!PdfTextMetrics::isTcpdf7()) {
+            return;
+        }
+        if ($pdf->GetY() <= (float) $pdf->getMargins()['top'] + 0.01) {
+            return;
+        }
+        $this->ensureSpace($pdf, $mm instanceof \Closure ? $mm() : $mm);
+    }
+
+    /**
+     * What keepWithNext() keeps of a first table row below a 5 mm table
+     * header: the row, or 15 mm of it when it is taller than a page under the
+     * header (breakBeforeRow() then lets it split), as renderGridTable() does.
+     * Without the cap the heading moved to a new page to wait for a row that
+     * never fits (TCPDF 7 only, 2026-12-15).
+     */
+    private function firstRowNeed(\TCPDF $pdf, float $rowH): float
+    {
+        $limit = $pdf->getPageHeight() - $pdf->getBreakMargin();
+        return $rowH > $limit - self::MARGIN_TOP_CONTINUATION - 5 ? 15.0 : $rowH;
+    }
+
+    /**
+     * Dark title bar (section headings, disclaimer): bold white text on one
+     * 7 mm line. A title wider than the bar is set smaller until it fits on
+     * the line, down to BAR_MIN_FONT_SIZE, and wraps only beyond that, so it
+     * always prints in full. Owner, 2026-12-15: German Section 8 ("ABSCHNITT
+     * 8: BEGRENZUNG UND ÜBERWACHUNG DER EXPOSITION / PERSÖNLICHE
+     * SCHUTZAUSRÜSTUNG", 207 mm at 11 pt in a 184 mm bar) ran off the page and
+     * printed "...PERSÖNLICHE SCHUTZAU". A title that fits prints exactly as
+     * before (same Cell call) on both TCPDF versions.
+     */
+    private function titleBar(\TCPDF $pdf, string $text, float $size): void
+    {
+        [$fontSize, $wraps] = $this->titleBarFit($pdf, $text, $size);
+        $pdf->SetFont('helvetica', 'B', $fontSize);
+        $pdf->SetFillColor(0, 51, 102);
+        $pdf->SetTextColor(255, 255, 255);
+        if ($wraps) {
+            $pdf->MultiCell(0, 7, $text, 0, 'L', true, 1);
+        } else {
+            $pdf->Cell(0, 7, $text, 0, 1, 'L', true);
+        }
+        $pdf->SetTextColor(0, 0, 0);
+    }
+
+    /** Height titleBar() will take, for keepWithNext(). */
+    private function titleBarHeight(\TCPDF $pdf, string $text, float $size): float
+    {
+        [$fontSize, $wraps] = $this->titleBarFit($pdf, $text, $size);
+        if (!$wraps) {
+            return 7.0;
+        }
+        $pdf->SetFont('helvetica', 'B', $fontSize, '', 'default', false);
+        return max(7.0, PdfTextMetrics::stringHeight($pdf, $this->titleBarWidth($pdf), $text));
+    }
+
+    /**
+     * Font size for a title bar text, and whether it still needs to wrap at
+     * the smallest size. Core font widths scale linearly with the size, so
+     * the first estimate is exact up to rounding; the loop makes sure. Fonts
+     * are set without output ($out = false), so measuring writes nothing to
+     * the page (TCPDF 6 would otherwise add a font operator).
+     *
+     * @return array{0: float, 1: bool}
+     */
+    private function titleBarFit(\TCPDF $pdf, string $text, float $size): array
+    {
+        $pad = $pdf->getCellPaddings();
+        $avail = $this->titleBarWidth($pdf) - (float) $pad['L'] - (float) $pad['R'];
+        $pdf->SetFont('helvetica', 'B', $size, '', 'default', false);
+        $width = $pdf->GetStringWidth($text);
+        if ($width <= $avail) {
+            return [$size, false];
+        }
+        $fit = floor($size * $avail / $width * 10) / 10;
+        while ($fit >= self::BAR_MIN_FONT_SIZE) {
+            $pdf->SetFont('helvetica', 'B', $fit, '', 'default', false);
+            if ($pdf->GetStringWidth($text) <= $avail) {
+                return [$fit, false];
+            }
+            $fit = round($fit - 0.1, 1);
+        }
+        return [self::BAR_MIN_FONT_SIZE, true];
+    }
+
+    /** Width of a full-width bar: the page between the body margins. */
+    private function titleBarWidth(\TCPDF $pdf): float
+    {
+        $m = $pdf->getMargins();
+        return $pdf->getPageWidth() - (float) $m['left'] - (float) $m['right'];
+    }
+
+    /**
+     * Height of what a section prints first, for keepWithNext() of its bar:
+     * Section 2 asks for 30 mm (renderSection2()), Section 8 starts with its
+     * table header and first row, every other section with a 5 mm line.
+     */
+    private function firstBlockHeight(\TCPDF $pdf, int $sectionNum, array $section): float
+    {
+        if ($sectionNum === 2) {
+            return 30.0;
+        }
+        $limits = $section['exposure_limits'] ?? [];
+        if ($sectionNum === 8 && is_array($limits) && $limits !== []) {
+            $pdf->SetFont('helvetica', '', 7);
+            return 5 + $this->firstRowNeed($pdf, $this->rowFitHeight($pdf, self::S8_WIDTHS, self::section8Cells((array) reset($limits))));
+        }
+        return 5.0;
+    }
+
+    /**
+     * Cell texts of a Section 8 exposure-limit row. Concentration: the
+     * prescribed-range band attached by SDSGenerator::section8() (same band
+     * as the Section 3 row for this CAS). Never print the exact percentage
+     * here; snapshots older than this change carry no band and render an
+     * empty cell instead.
+     *
+     * @return string[] CAS, chemical, type, value, units, conc. band, notes
+     */
+    private static function section8Cells(array $el): array
+    {
+        return [
+            (string) ($el['cas_number']   ?? ''),
+            (string) ($el['chemical_name'] ?? ''),
+            (string) ($el['limit_type']   ?? ''),
+            (string) ($el['value']         ?? ''),
+            (string) ($el['units']         ?? ''),
+            (string) ($el['concentration_range'] ?? ''),
+            (string) ($el['notes']         ?? ''),
+        ];
+    }
+
+    /** Height of a table row: the tallest fitHeight() of its cells, at least 5 mm. */
+    private function rowFitHeight(\TCPDF $pdf, array $w, array $cells): float
+    {
+        $h = 5.0;
+        foreach (array_values($cells) as $i => $text) {
+            $h = max($h, $this->fitHeight($pdf, (float) $w[$i], (string) $text));
+        }
+        return $h;
+    }
+
     /** Italic footnote under a table ("* " + text); nothing for ''. */
     private function renderTableFootnote(\TCPDF $pdf, string $text): void
     {
@@ -1600,7 +1955,7 @@ class PDFService
             return;
         }
         $pdf->SetFont('helvetica', 'I', 7);
-        $pdf->MultiCell(0, 3.5, '* ' . $text, 0, 'L');
+        $this->flowText($pdf, 3.5, '* ' . $text);
     }
 
     /**
@@ -1641,16 +1996,16 @@ class PDFService
 
         $pdf->Ln(6);
 
-        // Header bar
-        $pdf->SetFont('helvetica', 'B', 10);
-        $pdf->SetFillColor(0, 51, 102);
-        $pdf->SetTextColor(255, 255, 255);
-        $pdf->Cell(0, 7, $this->label('disclaimer'), 0, 1, 'L', true);
-        $pdf->SetTextColor(0, 0, 0);
+        // Header bar, kept with the first line of the text
+        $barText = $this->label('disclaimer');
+        $this->keepWithNext($pdf, fn(): float => $this->titleBarHeight($pdf, $barText, 10) + 2 + 4);
+        $this->titleBar($pdf, $barText, 10);
         $pdf->Ln(2);
 
-        // Body text
+        // Body text. The last text of the sheet: on TCPDF 7 its unused minimum
+        // height never starts a page with nothing on it (TCPDF 6 does when a
+        // one-line text starts less than 4 mm above the bottom margin).
         $pdf->SetFont('helvetica', '', 8);
-        $pdf->MultiCell(0, 4, $disclaimer, 0, 'L');
+        $this->flowText($pdf, 4, $disclaimer, false);
     }
 }

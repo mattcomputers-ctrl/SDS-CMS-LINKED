@@ -80,7 +80,7 @@ if ($outputPath !== null) {
         fwrite(STDERR, "Failed to open {$outputPath}\n");
         exit(1);
     }
-    fputcsv($csv, ['sds_version_id', 'product_code', 'language', 'class', 'category', 'pictograms', 'signal_word']);
+    fputcsv($csv, ['sds_version_id', 'product_code', 'language', 'class', 'category', 'pictograms', 'signal_word'], escape: '\\');
 }
 
 $pdo = $db->getPdo();
@@ -129,7 +129,7 @@ while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
                         (string) ($hc['category'] ?? ''),
                         implode(',', array_map('strval', is_array($picts) ? $picts : [])),
                         (string) ($snap['sections'][2]['signal_word'] ?? ''),
-                    ]);
+                    ], escape: '\\');
                 }
                 break; // Count each SDS once per category appearance
             }

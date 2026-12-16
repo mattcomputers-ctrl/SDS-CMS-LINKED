@@ -270,6 +270,7 @@ return [
         'P402+P404' => 'Almacenar en un lugar seco. Almacenar en un recipiente cerrado',
         'P403+P233' => 'Almacenar en un lugar bien ventilado. Mantener el recipiente herméticamente cerrado',
         'P403+P235' => 'Almacenar en un lugar bien ventilado. Mantener en lugar fresco',
+        'P235+P410' => 'Mantener en lugar fresco. Proteger de la luz del sol',
         'P410+P403' => 'Proteger de la luz del sol. Almacenar en un lugar bien ventilado',
         'P410+P412' => 'Proteger de la luz del sol. No exponer a temperaturas superiores a 50 °C/122 °F',
         'P411+P235' => 'Almacenar a temperaturas no superiores a … °C/… °F. Mantener en lugar fresco',

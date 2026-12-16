@@ -422,6 +422,15 @@ done
 
 print_success "Database migrations complete."
 
+# One "Hazard & Precautionary Statements" field on the label templates the
+# migrations add (2026-12-15). Non-fatal: labels print either way.
+if [ -f "$INSTALL_DIR/scripts/convert-label-statement-fields.php" ]; then
+    print_step "One statements field on label templates..."
+    COMPOSER_ALLOW_SUPERUSER=1 php "$INSTALL_DIR/scripts/convert-label-statement-fields.php" --apply 2>&1 | while IFS= read -r line; do
+        echo "  $line"
+    done
+fi
+
 # -- Schema fixes --------------------------------------------------
 # group_permissions.access_level must be ENUM('none','read','full').
 # If the table was created before migration 010 defined the correct

@@ -69,6 +69,13 @@ class LabelTemplateController
             return;
         }
 
+        // The editor shows one statements field in place of the old hazard
+        // and precautionary fields (as the label prints), so saving keeps it.
+        $merged = LabelTemplate::mergeStatementFields($template);
+        if ($merged !== null) {
+            $template['field_layout'] = json_encode($merged);
+        }
+
         view('label-templates/edit', [
             'pageTitle'  => 'Edit Label Template',
             'template'   => $template,

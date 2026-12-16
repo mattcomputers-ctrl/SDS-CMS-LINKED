@@ -3,7 +3,9 @@
 Complete deployment guide for the Safety Data Sheet (SDS) Authoring & Generation System on a TurnKey Linux LAMP stack running in a Proxmox virtual environment.
 
 **Target stack:** TurnKey LAMP (Debian-based) on Proxmox VE
-**Application:** PHP 8.x with MySQL/MariaDB, Apache 2.4, Composer
+**Application:** PHP 8.4 with MySQL/MariaDB, Apache 2.4, Composer
+
+> **Supported route (2026-12-14):** the live server is Ubuntu 22.04/24.04 installed with `install-ubuntu.sh` and updated with `update.sh`, which install and upgrade PHP 8.4 through `scripts/upgrade-php.sh`. This TurnKey guide is kept for reference; its PHP steps below are the manual equivalent.
 **Repository:** `sds-system/sds-system`
 
 ---
@@ -100,22 +102,24 @@ TurnKey LAMP ships with Apache, MySQL/MariaDB, and PHP pre-installed. You need t
 
 ```bash
 apt install -y \
-  php8.2-mysql \
-  php8.2-mbstring \
-  php8.2-json \
-  php8.2-fileinfo \
-  php8.2-curl \
-  php8.2-intl \
-  php8.2-xml \
-  php8.2-zip \
-  php8.2-gd \
+  php8.4-cli \
+  libapache2-mod-php8.4 \
+  php8.4-mysql \
+  php8.4-mbstring \
+  php8.4-bcmath \
+  php8.4-sybase \
+  php8.4-curl \
+  php8.4-intl \
+  php8.4-xml \
+  php8.4-zip \
+  php8.4-gd \
   unzip \
   git \
   curl \
   cron
 ```
 
-> **Note:** Replace `8.2` with your actual PHP version if TurnKey ships a different release. Check with `php -v`.
+> **Note:** The app is maintained on PHP 8.4 (2026-12-14). Debian and TurnKey ship an older PHP; add the PHP maintainer's repository first (https://packages.sury.org/php/README.txt). Then switch Apache and the `php` command to 8.4 (replace 8.2 with the PHP that was there): `a2dismod php8.2 && a2enmod php8.4 && update-alternatives --set php /usr/bin/php8.4 && systemctl restart apache2`. On Ubuntu, `install-ubuntu.sh` and `scripts/upgrade-php.sh` do all of this. Check with `php -v`.
 
 ### Install Composer
 
@@ -140,7 +144,7 @@ Expected output should confirm PHP 8.x, all six extensions listed, Composer 2.x,
 Edit the PHP configuration for production use:
 
 ```bash
-nano /etc/php/8.2/apache2/php.ini
+nano /etc/php/8.4/apache2/php.ini
 ```
 
 Set or verify these values:
@@ -816,7 +820,7 @@ composer install --no-dev --optimize-autoloader
 If PDFs are blank or truncated, increase PHP memory:
 
 ```bash
-# In /etc/php/8.2/apache2/php.ini
+# In /etc/php/8.4/apache2/php.ini
 memory_limit = 512M
 ```
 
@@ -875,7 +879,7 @@ php -i | grep session.save_path
 Check both PHP and Apache limits:
 
 ```bash
-# PHP limits (in /etc/php/8.2/apache2/php.ini)
+# PHP limits (in /etc/php/8.4/apache2/php.ini)
 php -i | grep -E 'upload_max_filesize|post_max_size'
 
 # Apache limits (if using mod_reqtimeout)

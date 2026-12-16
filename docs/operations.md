@@ -18,6 +18,13 @@ sudo -u www-data git -C /var/www/sds-system reset --hard origin/main && \
 sudo bash /var/www/sds-system/update.sh
 ```
 
+- PHP 8.4 (2026-12-14, owner decision): `update.sh` checks the server's PHP
+  first (Step 1b). On an older PHP it shows what `scripts/upgrade-php.sh` will
+  do and asks to run it: PHP 8.4 is installed next to the old PHP, with the same
+  extensions and php.ini settings, then Apache and the `php` command switch to
+  it (one Apache restart, refused while a bulk publish runs). Answer **n** on
+  PHP 8.1 and the update stops there (the libraries need 8.2+; the site keeps
+  running on the libraries already installed). See "PHP and libraries" below.
 - `update.sh` installs the PHP libraries at the versions in the committed
   `composer.lock` (`composer install`). Until 2026-12-14 it ran `composer
   update`, which Composer now refuses when every allowed version has a security
@@ -230,6 +237,187 @@ afterwards (the removed data is written there too).
 
 ---
 
+## PHP and libraries
+
+PHP 8.4 since 2026-12-14 (php.net security support until 31 Dec 2028; 8.1
+ended 31 Dec 2025, 8.2 ends 31 Dec 2026). Libraries (`composer.lock`):
+PHPMailer 7.5 and TCPDF 7 (with tc-lib-pdf), which need PHP 8.2 or newer.
+
+```bash
+cd /var/www/sds-system
+# What would change (changes nothing)
+sudo bash scripts/upgrade-php.sh
+# Upgrade (update.sh offers this itself); refuses while a bulk publish runs
+sudo bash scripts/upgrade-php.sh --apply
+# Back to the previous PHP (Apache and the php command); PHP 8.4 stays installed
+sudo bash scripts/upgrade-php.sh --rollback
+# Check
+php -v                                   # the php command (cron, bulk publish)
+ls /etc/apache2/mods-enabled/ | grep php # Apache: expect php8.4.conf and php8.4.load only
+php -m | grep -iE 'pdo_dblib|pdo_mysql|gd|intl|mbstring|zip'
+# PHP updates (installed automatically; Apache runs them after its next restart)
+apt list --upgradable 2>/dev/null | grep -i php
+```
+
+- `--apply` adds the PHP maintainer's repository (`/etc/apt/sources.list.d/php.sources`,
+  packages.sury.org/php, the successor of the frozen ppa:ondrej/php; Ubuntu
+  22.04 and 24.04), installs `php8.4-X` for every installed `php8.1-X`
+  (including `php8.4-sybase`, the CMS sync's SQL Server driver), copies the
+  php.ini settings changed by hand to `/etc/php/8.4/{apache2,cli}/conf.d/99-sds-carried-over.ini`,
+  checks every required module loads, then switches mod_php and
+  `update-alternatives` (cron and bulk publish workers use `/usr/bin/php`).
+  If Apache does not come back on 8.4 it switches back to the old PHP by itself.
+- That `99-sds-carried-over.ini` is read after php.ini, so its settings win:
+  change those settings in that file, not in php.ini.
+- Updates: Ubuntu's own PHP got security updates from unattended-upgrades.
+  `--apply` adds the repository to them (`/etc/apt/apt.conf.d/51sds-php-updates`,
+  origin deb.sury.org), so PHP 8.4 updates install the same way. mod_php runs a
+  new version only after Apache restarts: `sudo systemctl restart apache2`,
+  outside a bulk publish. The repository also carries newer builds of some
+  libraries PHP uses (for example libgd); a manual `apt upgrade` takes them too.
+- Rollback: the libraries need PHP 8.2+, so `--rollback` refuses to switch to
+  PHP 8.1 (every page would stop); going back to 8.1 means redeploying the
+  release before 2026-12-14 first. A rollback to 8.2/8.3 is held
+  (`/etc/php/.sds-php-held`): `update.sh` carries on without asking until
+  `--apply` is run again.
+- The repository's 8.4 support on 22.04 ends June 2027 (deb.sury.org); moving
+  the VM to Ubuntu 24.04 before then keeps PHP 8.4 updates until May 2029.
+- TCPDF 7 (owner decision 2026-12-14, after seeing the layout differences):
+  TCPDF 7 is the tc-lib-pdf engine behind the old TCPDF API, so the code was
+  adapted (no open advisories; remote loading is off by default):
+  - Fonts: tc-lib-pdf ships no fonts. The 14 core font metrics (Helvetica,
+    Courier, ...; Adobe AFM licence) are in `resources/fonts/tcpdf/core`, found
+    through `K_PATH_FONTS` (`src/Helpers/functions.php`), so no font build is
+    needed at deploy.
+  - Local files: TCPDF 7 reads only allowlisted folders; `K_ALLOWED_PATHS` adds
+    public/ (logos, uploads, pictograms), resources/ and storage/, so cron and
+    bulk publish workers (not run from public/) print images too.
+  - `src/Services/PdfTextMetrics.php` measures wrapped text exactly as TCPDF 7
+    draws it (its own getStringHeight() is an estimate that undercounts
+    lines). It calls protected facade methods, so after any
+    `tecnickcom/tcpdf` update re-run `tests/Services/Tcpdf7LayoutTest.php`
+    and compare PDFs before deploying.
+  - SDS (`PDFService`): text flows line by line across page breaks as in
+    TCPDF 6 (`flowText`), empty table cells keep their borders (`tableCell`),
+    section bars, table headers and sub-headings stay with what follows
+    (`keepWithNext`, TCPDF 7 only: TCPDF 6 left some at the foot of a page).
+  - GHS labels (`LabelPDFService`): the statement area lays out its own lines
+    from the core font metrics (see "GHS label statements" below), so it
+    prints the same on both engines; pictograms are downsampled to 300 dpi
+    with GD as TCPDF 6 did (TCPDF 7 ignores the dpi setting and made label
+    PDFs 10x larger).
+  - Compared with TCPDF 6 on the same data (2026-12-15): GHS labels
+    pixel-identical (before the owner's label changes below, which also print
+    identically on both); SDS sheets keep their page breaks and line positions
+    (within 0.1 mm) apart from headings that now move with their content;
+    reports print "1 / N" and are no longer cut off at the page edge; an
+    empty Ross report description cell keeps its border. TCPDF 6's hidden
+    "Powered by TCPDF" text is gone.
+  - The code still runs on TCPDF 6 with unchanged output, so if
+    `composer install` fails during an update the old libraries keep working.
+- Section 8: a value that wraps in a narrow column (Type, Value, Units, Conc%)
+  used to lose its second line ("ACGIH TLV-STEL" printed "ACGIH TLV-"); every
+  column is measured now.
+- Section title bars (2026-12-15): a title wider than the bar is set smaller
+  until it fits on the line (down to 8 pt; it wraps only beyond that), so it
+  prints in full. Only German Section 8 needs it ("... PERSÖNLICHE
+  SCHUTZAUSRÜSTUNG", 9.7 pt; it used to print "... PERSÖNLICHE SCHUTZAU").
+- GHS label statements (owner, 2026-12-15; `LabelPDFService::statementLayout()`,
+  every template and the legacy big/small labels):
+  - One combined area in one field (owner: "Shouldn't it just be one
+    field?"): templates have one "Hazard & Precautionary Statements" field
+    (`statements`). A bold "Hazard Statements:" at the statement size, the
+    hazard statements, then on the same line (no blank line) a bold
+    "Precautionary Statements:" and the precautionary statements.
+  - Older templates had a hazard field and a precautionary field.
+    `LabelTemplate::mergeStatementFields()` puts one field over the
+    rectangle around both, in the hazard field's place and at its font
+    size, unless another field overlaps that rectangle. Stacked fields
+    become one tall field (OL575WR, OL800WX: no line break where the text
+    used to jump fields). Side-by-side fields become one wide block, lines
+    the full width (OL2097WR, OL835). One old field alone is renamed.
+    A hazard or precautionary field under 1 mm x 1 mm does not count (it
+    never printed), and a Statements field that small is replaced; any
+    other field in the way counts, printed or not.
+  - The two fields also stay when a line that prints past its own field
+    would end up under the merged field (review 2026-12-15: merged, the
+    statements printed over a lot number that ran into the space beside
+    the old fields). The lot number and the net weight print on one line
+    that runs on past a field too narrow for it, and draw a line under
+    their row across the label, so their row must not reach the part of
+    the rectangle neither old field covered; nor may a signal word, which
+    prints centred, up to 12 mm wide at 6 pt. Below the field they reach
+    2.6 mm from its top when it is shorter (the 6 pt floor), the signal
+    word also 1.2 x its height (it is sized to the height and prints a
+    little low) (`LabelTemplate::printReach()`; measured, and checked by
+    LabelStatementRulesTest). The stock templates are not affected.
+  - The rule runs when a label prints (a template not yet converted still
+    prints one field), when the template editor opens a template (saving
+    stores it), and in `scripts/convert-label-statement-fields.php`.
+    `update.sh` runs that with `--apply` (Step 8b), the installers after
+    their migrations. Without `--apply` it writes nothing. It prints one
+    line per template: "converted", "kept two fields: <field> in the way"
+    or "nothing to do". Safe to re-run.
+    `sudo -u www-data php scripts/convert-label-statement-fields.php [--apply]`
+  - A template that keeps its two old fields (another field in the way)
+    shows them in the editor as "Hazard Statements (old)" and
+    "Precautionary Statements (old)". They print as linked frames: the text
+    fills the hazard field and continues in the precautionary field (top to
+    bottom; where they overlap, the later one keeps only its largest part
+    clear of the other: below, beside or above it). The editor no longer
+    offers the old fields. Next to a Statements field they print nothing.
+  - Words only, no H or P codes; each text once (case, spaces and closing
+    punctuation ignored), one full stop after each. A code with no text
+    prints its GHS words (sub-codes such as H350i and H360FD included); a
+    code with no words is logged and counts as missing.
+  - Hazard statements in H-code order. All hazard statements first, then as
+    many precautionary statements as fit (P2xx/P3xx before P4xx/P5xx) with
+    "See SDS for more precautionary statements.", or "See SDS for
+    precautionary statements and more information." when none fit. If not
+    every hazard statement fits: most to least hazardous (signal word, then
+    category, then H code) as many as fit, then "See SDS for more hazard
+    statements, precautionary statements, and more information." (none fit:
+    "See SDS for hazard statements, precautionary statements, and more
+    information."). A hazard statement is never dropped to make room for a
+    precautionary note.
+  - Size: the label's size (the field's `font_size` or the template default)
+    down in 0.25 pt steps to 6 pt, the largest that fits; only a "See SDS"
+    note printed alone, on a field too small for its heading at 6 pt, goes
+    below 6 pt (`NOTE_MIN_FONT_SIZE`, 1 pt). A field narrower than the
+    widest character at a size is left out at that size (with two old
+    fields, the text goes on in the other one; review 2026-12-15).
+  - Tests: `tests/Services/LabelStatementRulesTest.php` (an oracle written
+    from these rules, every stock and odd user layout, both engines, no
+    text over other text),
+    `tests/Services/LabelTemplateStatementsFieldTest.php` (the one-field
+    rule, the editor, the script and `update.sh`) and
+    `tests/Services/LabelCombustibleDustStatementTest.php`.
+- Label net weight (2026-12-15): "NET WT: ..." ends 1 mm inside its field's
+  right edge (it printed 1 mm past it, under the colour box on OL835), and
+  never under a colour box in its row (0.5 mm gap, the default top-right box
+  too). On OL800WX the 11.7 mm field is narrower than the text even at 6 pt,
+  so it runs on to the left into the free space. It never comes closer than
+  1 mm to the lot text (lot numbers are 9 digits): when there is no room
+  left of its field it runs on to the right into free space up to the
+  colour box or the next field, and only then is set smaller, down to 4 pt
+  (`renderNetWeight()`, `netWeightLimits()`).
+- Label colour box (owner, 2026-12-15: "The bottom of the color box should
+  align with the horizontal divider line"): no divider line under the lot /
+  net weight row crosses the box. It keeps its larger part: normally the
+  part above, so its bottom ends on the line; a box mostly below the line
+  keeps the part below. x and width stay (`LabelPDFService::colorBlockSpan()`,
+  every template including the default top-right box). OL800WX's and
+  OL575WR's boxes hung 2-3 mm below the line; OL835's and OL2097WR's already
+  ended on it. The template editor still shows the field as placed; the
+  label clips it. `tests/Services/LabelTopRowTest.php` (net weight and
+  colour box).
+- To upgrade a library: run `composer update <package>` on a test copy with
+  PHP 8.2 as the platform (the `composer:2` image works), run the test suite,
+  compare rendered PDFs and a test email with the old version, then commit
+  `composer.lock`. `update.sh` installs exactly the lock.
+
+---
+
 ## Wipe / regenerate
 
 ```bash
@@ -399,9 +587,9 @@ After touching a translation file, a renderer or any service that produces
 sheet text, run these in Docker:
 
 ```bash
-MSYS_NO_PATHCONV=1 docker run --rm -v "C:/Claude Sessions/SDS-System:/app" -w /app sds-php:8.1-gd php tests/Services/TranslationCompletenessTest.php
-MSYS_NO_PATHCONV=1 docker run --rm -v "C:/Claude Sessions/SDS-System:/app" -w /app sds-php:8.1-gd php tests/Services/TranslationLiteralSweepTest.php
-MSYS_NO_PATHCONV=1 docker run --rm -v "C:/Claude Sessions/SDS-System:/app" -w /app sds-php:8.1-gd php tests/Services/RendererTranslationParityTest.php
+MSYS_NO_PATHCONV=1 docker run --rm -v "C:/Claude Sessions/SDS-System:/app" -w /app sds-php:8.4-gd php tests/Services/TranslationCompletenessTest.php
+MSYS_NO_PATHCONV=1 docker run --rm -v "C:/Claude Sessions/SDS-System:/app" -w /app sds-php:8.4-gd php tests/Services/TranslationLiteralSweepTest.php
+MSYS_NO_PATHCONV=1 docker run --rm -v "C:/Claude Sessions/SDS-System:/app" -w /app sds-php:8.4-gd php tests/Services/RendererTranslationParityTest.php
 ```
 
 They check, respectively:

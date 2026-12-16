@@ -86,16 +86,16 @@ class ReportController
 
         $output = fopen('php://output', 'w');
 
-        fputcsv($output, ['HAP / VOC Shipping Report']);
-        fputcsv($output, ['Customer:', $customerValue]);
-        fputcsv($output, ['Date Range:', $dateFrom . ' to ' . $dateTo]);
-        fputcsv($output, ['Generated:', date('m/d/Y H:i')]);
-        fputcsv($output, []);
+        fputcsv($output, ['HAP / VOC Shipping Report'], escape: '\\');
+        fputcsv($output, ['Customer:', $customerValue], escape: '\\');
+        fputcsv($output, ['Date Range:', $dateFrom . ' to ' . $dateTo], escape: '\\');
+        fputcsv($output, ['Generated:', date('m/d/Y H:i')], escape: '\\');
+        fputcsv($output, [], escape: '\\');
 
         fputcsv($output, [
             'Date Shipped', 'Item Name', 'Description', 'Qty Shipped (lbs)',
             'VOC by wt%', 'HAP by wt%', 'lbs of VOC', 'lbs of HAP',
-        ]);
+        ], escape: '\\');
 
         foreach ($reportLines as $line) {
             fputcsv($output, [
@@ -107,33 +107,33 @@ class ReportController
                 $line['hap_wt_pct'] !== null ? number_format($line['hap_wt_pct'], 2) : 'N/A',
                 $line['voc_lbs'] !== null ? number_format($line['voc_lbs'], 2) : 'N/A',
                 $line['hap_lbs'] !== null ? number_format($line['hap_lbs'], 2) : 'N/A',
-            ]);
+            ], escape: '\\');
         }
 
-        fputcsv($output, []);
-        fputcsv($output, ['', '', '', 'TOTALS', '', '', number_format($totalVocLbs, 2), number_format($totalHapLbs, 2)]);
+        fputcsv($output, [], escape: '\\');
+        fputcsv($output, ['', '', '', 'TOTALS', '', '', number_format($totalVocLbs, 2), number_format($totalHapLbs, 2)], escape: '\\');
 
-        fputcsv($output, []);
-        fputcsv($output, []);
-        fputcsv($output, ['HAPs Breakdown']);
-        fputcsv($output, ['CAS Number', 'Chemical Name', 'Total lbs']);
+        fputcsv($output, [], escape: '\\');
+        fputcsv($output, [], escape: '\\');
+        fputcsv($output, ['HAPs Breakdown'], escape: '\\');
+        fputcsv($output, ['CAS Number', 'Chemical Name', 'Total lbs'], escape: '\\');
         if (empty($hapBreakdown)) {
-            fputcsv($output, ['No HAPs found in shipped products for this period.']);
+            fputcsv($output, ['No HAPs found in shipped products for this period.'], escape: '\\');
         } else {
             foreach ($hapBreakdown as $cas => $entry) {
-                fputcsv($output, [$cas, $entry['name'], number_format($entry['lbs'], 2)]);
+                fputcsv($output, [$cas, $entry['name'], number_format($entry['lbs'], 2)], escape: '\\');
             }
         }
 
-        fputcsv($output, []);
-        fputcsv($output, []);
-        fputcsv($output, ['SARA 313 Breakdown']);
-        fputcsv($output, ['CAS Number', 'Chemical Name', 'Total lbs']);
+        fputcsv($output, [], escape: '\\');
+        fputcsv($output, [], escape: '\\');
+        fputcsv($output, ['SARA 313 Breakdown'], escape: '\\');
+        fputcsv($output, ['CAS Number', 'Chemical Name', 'Total lbs'], escape: '\\');
         if (empty($saraBreakdown)) {
-            fputcsv($output, ['No SARA 313 reportable chemicals found in shipped products for this period.']);
+            fputcsv($output, ['No SARA 313 reportable chemicals found in shipped products for this period.'], escape: '\\');
         } else {
             foreach ($saraBreakdown as $cas => $entry) {
-                fputcsv($output, [$cas, $entry['name'], number_format($entry['lbs'], 2)]);
+                fputcsv($output, [$cas, $entry['name'], number_format($entry['lbs'], 2)], escape: '\\');
             }
         }
 
@@ -290,6 +290,9 @@ class ReportController
         $rmDescRows = $db->fetchAll("SELECT internal_code, supplier_product_name FROM raw_materials");
         $rmDesc = array_column($rmDescRows, 'supplier_product_name', 'internal_code');
         foreach ($rmConsumption as $code => $lbs) {
+            // PHP turns an all-digit internal code ("5545") into an int array
+            // key; the PDF's typed text helpers take strings (strict_types).
+            $code = (string) $code;
             $rm = $rmData[$code] ?? null;
             if ($rm === null || ($rm['voc'] === null && !$rm['has_cons'])) {
                 // Migration 064: a formula ingredient marked No SDS required
@@ -392,24 +395,24 @@ class ReportController
         header('Content-Disposition: attachment; filename="' . $filename . '"');
         header('Cache-Control: no-cache, no-store, must-revalidate');
         $o = fopen('php://output', 'w');
-        fputcsv($o, ['IL EPA Ross Calculation Report']);
-        fputcsv($o, ['Date Range:', $d['date_from'] . ' to ' . $d['date_to']]);
-        fputcsv($o, ['Generated:', date('m/d/Y H:i')]);
-        fputcsv($o, []);
-        fputcsv($o, ['Total lbs Produced (raw materials consumed)', number_format($d['total_lbs'], 2, '.', '')]);
-        fputcsv($o, ['Total lbs VOC', number_format($d['voc_lbs'], 2, '.', '')]);
-        fputcsv($o, ['Total lbs HAP', number_format($d['hap_lbs'], 2, '.', '')]);
-        fputcsv($o, []);
-        fputcsv($o, ['Emission Factors (NAPIM source testing data)']);
-        fputcsv($o, ['Mixing operations', number_format($d['mixing_factor'], 4, '.', '') . ' lb/lb x ' . $d['mixing_ops'] . ' operation(s)']);
-        fputcsv($o, ['Milling operations', number_format($d['milling_factor'], 4, '.', '') . ' lb/lb x ' . $d['milling_ops'] . ' operation(s)']);
-        fputcsv($o, ['Combined factor', number_format($d['factor'], 4, '.', '') . ' lb/lb']);
-        fputcsv($o, []);
-        fputcsv($o, ['Calculated VOC Emissions (lbs)', number_format($d['voc_emissions'], 2, '.', '')]);
-        fputcsv($o, ['Calculated HAP Emissions (lbs)', number_format($d['hap_emissions'], 2, '.', '')]);
-        fputcsv($o, []);
-        fputcsv($o, ['Consumption Detail']);
-        fputcsv($o, ['Item Code', 'Description', 'Total Qty Consumed (lbs)', 'VOC % by wt', 'HAP % by wt', 'lbs VOC', 'lbs HAP']);
+        fputcsv($o, ['IL EPA Ross Calculation Report'], escape: '\\');
+        fputcsv($o, ['Date Range:', $d['date_from'] . ' to ' . $d['date_to']], escape: '\\');
+        fputcsv($o, ['Generated:', date('m/d/Y H:i')], escape: '\\');
+        fputcsv($o, [], escape: '\\');
+        fputcsv($o, ['Total lbs Produced (raw materials consumed)', number_format($d['total_lbs'], 2, '.', '')], escape: '\\');
+        fputcsv($o, ['Total lbs VOC', number_format($d['voc_lbs'], 2, '.', '')], escape: '\\');
+        fputcsv($o, ['Total lbs HAP', number_format($d['hap_lbs'], 2, '.', '')], escape: '\\');
+        fputcsv($o, [], escape: '\\');
+        fputcsv($o, ['Emission Factors (NAPIM source testing data)'], escape: '\\');
+        fputcsv($o, ['Mixing operations', number_format($d['mixing_factor'], 4, '.', '') . ' lb/lb x ' . $d['mixing_ops'] . ' operation(s)'], escape: '\\');
+        fputcsv($o, ['Milling operations', number_format($d['milling_factor'], 4, '.', '') . ' lb/lb x ' . $d['milling_ops'] . ' operation(s)'], escape: '\\');
+        fputcsv($o, ['Combined factor', number_format($d['factor'], 4, '.', '') . ' lb/lb'], escape: '\\');
+        fputcsv($o, [], escape: '\\');
+        fputcsv($o, ['Calculated VOC Emissions (lbs)', number_format($d['voc_emissions'], 2, '.', '')], escape: '\\');
+        fputcsv($o, ['Calculated HAP Emissions (lbs)', number_format($d['hap_emissions'], 2, '.', '')], escape: '\\');
+        fputcsv($o, [], escape: '\\');
+        fputcsv($o, ['Consumption Detail'], escape: '\\');
+        fputcsv($o, ['Item Code', 'Description', 'Total Qty Consumed (lbs)', 'VOC % by wt', 'HAP % by wt', 'lbs VOC', 'lbs HAP'], escape: '\\');
         foreach ($d['detail'] as $dl) {
             fputcsv($o, [
                 $dl['code'],
@@ -419,13 +422,13 @@ class ReportController
                 number_format($dl['hap_pct'], 2, '.', ''),
                 number_format($dl['voc_lbs'], 2, '.', ''),
                 number_format($dl['hap_lbs'], 2, '.', ''),
-            ]);
+            ], escape: '\\');
         }
         if (!empty($d['missing'])) {
-            fputcsv($o, []);
-            fputcsv($o, ['Items missing raw material data (not included in VOC/HAP totals):']);
+            fputcsv($o, [], escape: '\\');
+            fputcsv($o, ['Items missing raw material data (not included in VOC/HAP totals):'], escape: '\\');
             foreach ($d['missing'] as $code => $desc) {
-                fputcsv($o, [$code, $desc]);
+                fputcsv($o, [$code, $desc], escape: '\\');
             }
         }
         fclose($o);
@@ -442,8 +445,7 @@ class ReportController
 
         $db  = Database::getInstance();
         $row = $db->fetch("SELECT `value` FROM settings WHERE `key` = 'sds.report_disclaimer'");
-        $pdfService = new ReportPDFService();
-        $pdfContent = $pdfService->generateRoss($d, $row['value'] ?? '');
+        $pdfContent = $this->renderReportPdf('Ross Calculation', fn(): string => (new ReportPDFService())->generateRoss($d, $row['value'] ?? ''));
 
         $filename = 'IL_EPA_Ross_Calculation_' . date('Ymd') . '.pdf';
         header('Content-Type: application/pdf');
@@ -558,12 +560,12 @@ class ReportController
         header('Cache-Control: no-cache, no-store, must-revalidate');
 
         $output = fopen('php://output', 'w');
-        fputcsv($output, ['Order History Report']);
-        fputcsv($output, ['Customer:', $customerValue]);
-        fputcsv($output, ['Date Range:', $dateFrom . ' to ' . $dateTo]);
-        fputcsv($output, ['Generated:', date('m/d/Y H:i')]);
-        fputcsv($output, []);
-        fputcsv($output, ['Ship Date', 'PO Number', 'Item Code', 'Description', 'Units Shipped', 'UOM', 'Sales Price/Unit']);
+        fputcsv($output, ['Order History Report'], escape: '\\');
+        fputcsv($output, ['Customer:', $customerValue], escape: '\\');
+        fputcsv($output, ['Date Range:', $dateFrom . ' to ' . $dateTo], escape: '\\');
+        fputcsv($output, ['Generated:', date('m/d/Y H:i')], escape: '\\');
+        fputcsv($output, [], escape: '\\');
+        fputcsv($output, ['Ship Date', 'PO Number', 'Item Code', 'Description', 'Units Shipped', 'UOM', 'Sales Price/Unit'], escape: '\\');
         foreach ($lines as $l) {
             fputcsv($output, [
                 $l['ship_date'],
@@ -573,7 +575,7 @@ class ReportController
                 rtrim(rtrim(number_format($l['qty'], 4, '.', ''), '0'), '.'),
                 $l['uom'],
                 $l['unit_price'] !== null ? number_format($l['unit_price'], 2, '.', '') : '',
-            ]);
+            ], escape: '\\');
         }
         fclose($output);
         exit;
@@ -615,8 +617,7 @@ class ReportController
         $db  = Database::getInstance();
         $row = $db->fetch("SELECT `value` FROM settings WHERE `key` = 'sds.report_disclaimer'");
 
-        $pdfService = new ReportPDFService();
-        $pdfContent = $pdfService->generateProp65($data, $row['value'] ?? '');
+        $pdfContent = $this->renderReportPdf('Prop 65', fn(): string => (new ReportPDFService())->generateProp65($data, $row['value'] ?? ''));
 
         $filename = 'Prop65_Report_' . preg_replace('/[^a-zA-Z0-9]/', '_', $data['customer_value']) . '_' . date('Ymd') . '.pdf';
         header('Content-Type: application/pdf');
@@ -824,19 +825,19 @@ class ReportController
 
         $output = fopen('php://output', 'w');
 
-        fputcsv($output, ['California Prop 65 Shipping Report']);
-        fputcsv($output, ['Customer:', $data['customer_value']]);
-        fputcsv($output, ['Date Range:', $data['date_from'] . ' to ' . $data['date_to']]);
-        fputcsv($output, ['Generated:', date('m/d/Y H:i')]);
-        fputcsv($output, []);
+        fputcsv($output, ['California Prop 65 Shipping Report'], escape: '\\');
+        fputcsv($output, ['Customer:', $data['customer_value']], escape: '\\');
+        fputcsv($output, ['Date Range:', $data['date_from'] . ' to ' . $data['date_to']], escape: '\\');
+        fputcsv($output, ['Generated:', date('m/d/Y H:i')], escape: '\\');
+        fputcsv($output, [], escape: '\\');
 
         if (empty($data['rows'])) {
-            fputcsv($output, ['No shipped items carry a Prop 65 warning for this period.']);
+            fputcsv($output, ['No shipped items carry a Prop 65 warning for this period.'], escape: '\\');
         } else {
             fputcsv($output, [
                 'Item', 'Description', 'Total Qty Shipped (lbs)',
                 'Prop 65 Chemical', 'CAS Number', 'Toxicity', 'Concentration',
-            ]);
+            ], escape: '\\');
             foreach ($data['rows'] as $r) {
                 fputcsv($output, [
                     $r['item_code'],
@@ -846,23 +847,23 @@ class ReportController
                     $r['cas'],
                     $r['toxicity'],
                     $r['pct_display'],
-                ]);
+                ], escape: '\\');
             }
 
-            fputcsv($output, []);
-            fputcsv($output, []);
-            fputcsv($output, ['Prop 65 Chemical Summary']);
-            fputcsv($output, ['Chemical', 'CAS Number', 'Toxicity', 'Distinct Items Shipped']);
+            fputcsv($output, [], escape: '\\');
+            fputcsv($output, [], escape: '\\');
+            fputcsv($output, ['Prop 65 Chemical Summary'], escape: '\\');
+            fputcsv($output, ['Chemical', 'CAS Number', 'Toxicity', 'Distinct Items Shipped'], escape: '\\');
             foreach ($data['chem_summary'] as $cas => $s) {
-                fputcsv($output, [$s['name'], $cas, $s['toxicity'], count($s['items'])]);
+                fputcsv($output, [$s['name'], $cas, $s['toxicity'], count($s['items'])], escape: '\\');
             }
         }
 
         if (!empty($data['unevaluated'])) {
-            fputcsv($output, []);
-            fputcsv($output, ['Items that could not be evaluated (no product/formula data):']);
+            fputcsv($output, [], escape: '\\');
+            fputcsv($output, ['Items that could not be evaluated (no product/formula data):'], escape: '\\');
             foreach ($data['unevaluated'] as $code => $desc) {
-                fputcsv($output, [$code, $desc]);
+                fputcsv($output, [$code, $desc], escape: '\\');
             }
         }
 
@@ -887,8 +888,7 @@ class ReportController
         $row = $db->fetch("SELECT `value` FROM settings WHERE `key` = 'sds.report_disclaimer'");
         $disclaimer = $row['value'] ?? '';
 
-        $pdfService = new ReportPDFService();
-        $pdfContent = $pdfService->generate($reportData, $disclaimer);
+        $pdfContent = $this->renderReportPdf('Regulatory', fn(): string => (new ReportPDFService())->generate($reportData, $disclaimer));
 
         $customerValue = $reportData['customer_value'];
         $filename = 'HAP_VOC_Report_' . preg_replace('/[^a-zA-Z0-9]/', '_', $customerValue) . '_' . date('Ymd') . '.pdf';
@@ -900,6 +900,27 @@ class ReportController
 
         echo $pdfContent;
         exit;
+    }
+
+    /**
+     * Render a report PDF; on failure log it and send the user back to the
+     * reports page with the error (as LabelController does for labels)
+     * instead of a blank HTTP 500. Nothing has been sent yet, so the
+     * redirect works. TCPDF 7 throws where TCPDF 6 printed "TCPDF ERROR"
+     * (K_TCPDF_THROW_EXCEPTION_ERROR, tc-lib-pdf exceptions), 2026-12-15.
+     *
+     * @param \Closure(): string $render
+     */
+    private function renderReportPdf(string $report, \Closure $render): string
+    {
+        try {
+            return $render();
+        } catch (\Throwable $e) {
+            error_log("{$report} report PDF failed: " . get_class($e) . ': ' . $e->getMessage()
+                . ' @ ' . $e->getFile() . ':' . $e->getLine());
+            $_SESSION['_flash']['error'] = "{$report} report PDF failed: " . $e->getMessage();
+            redirect('/reports');
+        }
     }
 
     /* ------------------------------------------------------------------

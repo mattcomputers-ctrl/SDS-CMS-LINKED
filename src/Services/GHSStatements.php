@@ -115,6 +115,28 @@ class GHSStatements
     ];
 
     /**
+     * GHS texts of the sub-coded H-statements (UN GHS Rev.9 Annex 3), for
+     * GHS container labels (owner 2026-12-15: a code without words must not
+     * vanish): subCodeHText(). Keyed by the code as GHS writes it: the case
+     * of the letters is part of the code (H360FD "May damage ... May
+     * damage", H360Fd "May damage ... Suspected of damaging"). English
+     * only, and not looked up by hText(), so the SDS keeps its own handling
+     * of sub-codes (the base code's text, SDSGenerator #64) in every
+     * language.
+     */
+    private const H_SUB_STATEMENTS = [
+        'H350i'  => 'May cause cancer by inhalation',
+        'H360F'  => 'May damage fertility',
+        'H360D'  => 'May damage the unborn child',
+        'H360FD' => 'May damage fertility. May damage the unborn child',
+        'H360Fd' => 'May damage fertility. Suspected of damaging the unborn child',
+        'H360Df' => 'May damage the unborn child. Suspected of damaging fertility',
+        'H361f'  => 'Suspected of damaging fertility',
+        'H361d'  => 'Suspected of damaging the unborn child',
+        'H361fd' => 'Suspected of damaging fertility. Suspected of damaging the unborn child',
+    ];
+
+    /**
      * GHS Precautionary Statement texts (P-codes).
      */
     private const P_STATEMENTS = [
@@ -256,6 +278,8 @@ class GHSStatements
         'P402+P404' => 'Store in a dry place. Store in a closed container',
         'P403+P233' => 'Store in a well-ventilated place. Keep container tightly closed',
         'P403+P235' => 'Store in a well-ventilated place. Keep cool',
+        'P235+P410' => 'Keep cool. Protect from sunlight',
+        'P411+P235' => 'Store at temperatures not exceeding the specified value. Keep cool',
         'P410+P403' => 'Protect from sunlight. Store in a well-ventilated place',
         'P410+P412' => 'Protect from sunlight. Do not expose to temperatures exceeding 50°C/122°F',
 
@@ -319,6 +343,30 @@ class GHSStatements
         }
 
         return self::H_STATEMENTS[$code] ?? '';
+    }
+
+    /**
+     * English text of a sub-coded H-statement (H_SUB_STATEMENTS): the code as
+     * given, else the one sub-code that reads the same upper-cased ('H350I'
+     * -> H350i; 'H360FD' is H360FD itself). '' for any other code.
+     */
+    public static function subCodeHText(string $code): string
+    {
+        $code = trim($code);
+        if (isset(self::H_SUB_STATEMENTS[$code])) {
+            return self::H_SUB_STATEMENTS[$code];
+        }
+        $upper = strtoupper($code);
+        $match = '';
+        foreach (self::H_SUB_STATEMENTS as $sub => $text) {
+            if (strtoupper($sub) === $upper) {
+                if ($match !== '') {
+                    return '';
+                }
+                $match = $text;
+            }
+        }
+        return $match;
     }
 
     /**

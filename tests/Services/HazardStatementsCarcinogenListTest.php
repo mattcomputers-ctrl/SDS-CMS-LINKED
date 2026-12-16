@@ -71,11 +71,11 @@ check(str_contains($carcSrc, 'self::isReportableListing('), 'analyse() filters r
 // ---------------------------------------------------------------------
 echo "b. #22 carcinogen seed: one row per (CAS, agency)\n";
 $fh = fopen($basePath . '/storage/data/seed/carcinogens.csv', 'r');
-fgetcsv($fh);
+fgetcsv($fh, escape: '\\');
 $seen = [];
 $dups = [];
 $iarc = [];
-while (($row = fgetcsv($fh)) !== false) {
+while (($row = fgetcsv($fh, escape: '\\')) !== false) {
     $cas = trim((string) ($row[0] ?? ''));
     $ag  = strtoupper(trim((string) ($row[2] ?? '')));
     if ($cas === '' || $ag === '') {

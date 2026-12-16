@@ -154,9 +154,8 @@
     <ul>
         <li><strong>Product Identifier</strong> — Product name and item code</li>
         <li><strong>Signal Word</strong> — "DANGER" or "WARNING"</li>
-        <li><strong>Hazard Statements</strong> — Describe the nature and degree of hazard (H-codes)</li>
+        <li><strong>Hazard and Precautionary Statements</strong> — One combined statement area: "Hazard Statements:" and the hazard statements, then on the same line "Precautionary Statements:" and the precautionary statements (prevention, response, storage, disposal). Words only, no H- or P-codes; 6 pt or larger; as many as fit, with a note to see the SDS when some do not. A template has one Hazard &amp; Precautionary Statements field for them. An older template that still has separate hazard and precautionary fields (another field is in the way) fills them as one area, hazard field first.</li>
         <li><strong>Pictograms</strong> — GHS hazard pictograms (red diamond symbols)</li>
-        <li><strong>Precautionary Statements</strong> — Prevention, response, storage, disposal (P-codes)</li>
         <li><strong>Supplier Identification</strong> — Company name, address, and phone number</li>
         <li><strong>Lot Number</strong> — Up to 12-digit production lot identifier</li>
     </ul>

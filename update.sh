@@ -162,6 +162,54 @@ else
 fi
 
 # ============================================================
+# Step 1b: PHP version (2026-12-14: PHP 8.4)
+# ============================================================
+# The app is maintained on PHP 8.4 (owner decision); its PHP libraries need
+# 8.2+ (TCPDF 7). Checked before anything is changed: on an older PHP this
+# offers scripts/upgrade-php.sh, which installs PHP 8.4 next to the old PHP
+# and switches Apache and the php command to it. After
+# `upgrade-php.sh --rollback` (/etc/php/.sds-php-held) it keeps that PHP
+# without asking.
+REQUIRED_PHP="8.4"
+MIN_PHP="8.2"
+PHP_UPGRADE_SCRIPT="$SCRIPT_DIR/scripts/upgrade-php.sh"
+CUR_PHP=$(php -r 'echo PHP_MAJOR_VERSION . "." . PHP_MINOR_VERSION;' 2>/dev/null || echo "0.0")
+APACHE_PHP_OK=0
+[ -e "/etc/apache2/mods-enabled/php${REQUIRED_PHP}.load" ] && APACHE_PHP_OK=1
+if dpkg --compare-versions "$CUR_PHP" lt "$REQUIRED_PHP" || { [ -d /etc/apache2/mods-enabled ] && [ "$APACHE_PHP_OK" -eq 0 ] && ls /etc/apache2/mods-enabled/php*.load >/dev/null 2>&1; }; then
+    print_header "Step 1b: PHP $REQUIRED_PHP"
+    HELD_PHP=$(cat /etc/php/.sds-php-held 2>/dev/null || echo "")
+    if [ -n "$HELD_PHP" ] && [ "$HELD_PHP" = "$CUR_PHP" ] && ! dpkg --compare-versions "$CUR_PHP" lt "$MIN_PHP"; then
+        print_warn "PHP is held at $CUR_PHP (scripts/upgrade-php.sh --rollback). The update continues on PHP $CUR_PHP."
+        print_info "To move to PHP $REQUIRED_PHP: sudo bash $PHP_UPGRADE_SCRIPT --apply"
+    else
+        print_warn "The app is maintained on PHP $REQUIRED_PHP. The php command is PHP $CUR_PHP."
+        print_info "scripts/upgrade-php.sh installs PHP $REQUIRED_PHP next to it (old PHP kept for --rollback),"
+        print_info "with the same extensions and php.ini settings, and restarts Apache once."
+        bash "$PHP_UPGRADE_SCRIPT" || true
+        read -rp "Upgrade PHP to $REQUIRED_PHP now? [Y/n]: " DO_PHP
+        DO_PHP="${DO_PHP:-Y}"
+        if [[ "$DO_PHP" =~ ^[Yy]$ ]]; then
+            if ! bash "$PHP_UPGRADE_SCRIPT" --apply; then
+                print_error "The PHP upgrade did not finish (see its messages above). The update stopped here:"
+                print_error "nothing else was changed. Apache is: $(systemctl is-active apache2 2>/dev/null || echo unknown);"
+                print_error "the php command is PHP $(php -r 'echo PHP_VERSION;' 2>/dev/null || echo unknown)."
+                exit 1
+            fi
+            CUR_PHP=$(php -r 'echo PHP_MAJOR_VERSION . "." . PHP_MINOR_VERSION;' 2>/dev/null || echo "0.0")
+            print_success "PHP $CUR_PHP is live."
+        elif dpkg --compare-versions "$CUR_PHP" lt "$MIN_PHP"; then
+            print_error "Update stopped: this release's PHP libraries need PHP $MIN_PHP or newer; the server runs $CUR_PHP."
+            print_error "Nothing else was changed: the site keeps running with the libraries already installed."
+            print_error "Run the update again and answer Y to move to PHP $REQUIRED_PHP."
+            exit 1
+        else
+            print_warn "Staying on PHP $CUR_PHP for now (this release also runs on it). The next update asks again."
+        fi
+    fi
+fi
+
+# ============================================================
 # Step 2: Pre-update backup
 # ============================================================
 print_header "Step 2: Pre-Update Backup"
@@ -574,6 +622,26 @@ if [ -f "$INSTALL_DIR/scripts/register-backups.php" ]; then
     COMPOSER_ALLOW_SUPERUSER=1 php "$INSTALL_DIR/scripts/register-backups.php" 2>&1 | while IFS= read -r line; do
         echo "  $line"
     done
+fi
+
+# ============================================================
+# Step 8b: One statements field on label templates (2026-12-15)
+# ============================================================
+# GHS labels print the hazard and precautionary statements as one area. A
+# template's two old fields for them become one "Hazard & Precautionary
+# Statements" field, unless another field is in the way. Safe to re-run
+# (a converted template has nothing to do). A failure does not stop the
+# update: labels print the two fields as one area either way.
+if [ -f "$INSTALL_DIR/scripts/convert-label-statement-fields.php" ]; then
+    print_step "Step 8b: One statements field on label templates..."
+    COMPOSER_ALLOW_SUPERUSER=1 php "$INSTALL_DIR/scripts/convert-label-statement-fields.php" --apply 2>&1 | while IFS= read -r line; do
+        echo "  $line"
+    done
+    if [ "${PIPESTATUS[0]}" -eq 0 ]; then
+        print_success "Label templates checked."
+    else
+        print_warn "Label template conversion failed (the update continues). Fix the error above, then run: sudo -u www-data php $INSTALL_DIR/scripts/convert-label-statement-fields.php --apply"
+    fi
 fi
 
 # ============================================================

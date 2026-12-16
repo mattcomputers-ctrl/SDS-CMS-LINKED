@@ -237,10 +237,10 @@ class TrainingDataService
         $aliasMap = self::buildAliasMap($goods);
 
         $output = fopen('php://temp', 'r+');
-        fputcsv($output, ['Item Name', 'Description']);
+        fputcsv($output, ['Item Name', 'Description'], escape: '\\');
 
         foreach ($aliasMap as $itemName => $description) {
-            fputcsv($output, [$itemName, $description]);
+            fputcsv($output, [$itemName, $description], escape: '\\');
         }
 
         rewind($output);
@@ -261,7 +261,7 @@ class TrainingDataService
         $goods = $db->fetchAll("SELECT product_code, description FROM finished_goods ORDER BY product_code");
 
         $output = fopen('php://temp', 'r+');
-        fputcsv($output, ['Bill To', 'Ship To', 'Ship To Name', 'Date Shipped', 'Item Name', 'Qty Shipped']);
+        fputcsv($output, ['Bill To', 'Ship To', 'Ship To Name', 'Date Shipped', 'Item Name', 'Qty Shipped'], escape: '\\');
 
         if (empty($goods)) {
             rewind($output);
@@ -291,7 +291,7 @@ class TrainingDataService
                 $shipDate,
                 $itemName,
                 $qty,
-            ]);
+            ], escape: '\\');
         }
 
         rewind($output);

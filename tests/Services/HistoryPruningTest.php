@@ -119,6 +119,9 @@ check(!str_contains($tr, 'SELECT sv.*') && str_contains($tr, 'LEFT JOIN finished
 check(str_contains($src('src/Views/sds/trace.php'), 'removed by SDS history pruning'), 'trace page explains a pruned trace');
 check(str_contains($src('scripts/classify-diff.php'), 'AND sv.snapshot_json IS NOT NULL') && str_contains($src('scripts/physical-hazard-incidence.php'), 'AND sv.snapshot_json IS NOT NULL'),
     'the two diagnostic scripts skip pruned versions');
+$sv = $src('src/Views/admin/sds-versions.php');
+check(str_contains($sv, 'href="/sds/version/<?= (int) $v[\'id\'] ?>/trace"') && !str_contains($sv, '/sds/trace/'),
+    'Admin > SDS Versions: Trace links to the trace route (/sds/trace/{id} never existed)');
 
 echo "\n{$checks} checks, {$failures} failures\n";
 exit($failures === 0 ? 0 : 1);

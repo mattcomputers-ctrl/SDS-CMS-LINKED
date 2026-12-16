@@ -35,6 +35,7 @@ define('K_TCPDF_THROW_EXCEPTION_ERROR', true);
 define('PDF_IMAGE_SCALE_RATIO', 1.25);
 
 require_once $basePath . '/vendor/autoload.php';
+require_once $basePath . '/tests/Support/PdfText.php';
 
 $ref = new ReflectionClass(\SDS\Core\App::class);
 $bp = $ref->getProperty('basePath');
@@ -47,6 +48,7 @@ $cfg->setValue(null, ['paths' => ['generated_pdfs' => $basePath . '/storage/temp
 use SDS\Services\PDFService;
 use SDS\Services\SDSGenerator;
 use SDS\Services\TranslationService;
+use SDS\Tests\Support\PdfText;
 
 $failures = 0;
 $checks   = 0;
@@ -234,7 +236,8 @@ check(array_key_exists('signal_word', $snapLabels), 'getLabels() carries signal_
 $sigDoc = $doc('en', $s11Rows, $s15);
 $sigDoc['sections'][2] = ['title' => 'Hazards', 'signal_word' => 'Danger', 'signal_word_en' => 'Danger', 'is_classified' => true,
                           'hazard_classes' => [['class' => 'Flammable Liquids', 'category' => 'Category 2']]];
-$rawSig = $pdfText($svc->generateString($sigDoc));
+$sigBytes = $svc->generateString($sigDoc);
+$rawSig = $pdfText($sigBytes);
 check(str_contains($rawSig, 'Signal Word:') && str_contains($rawSig, 'Danger)') && !str_contains($rawSig, 'DANGER'), 'PDF prints "Signal Word:" before the signal word, as written ("Danger")');
 // 2026-10-20 (owner request): the signal word in the same font, size and
 // colour as every other value: 9 pt regular, black (no red / orange).
@@ -245,12 +248,23 @@ check($sigPos !== false && end($tfs[1]) === '9.000000', 'signal word at 9 pt lik
 preg_match_all('/([\d.]+) ([\d.]+) ([\d.]+) rg/', $sigLead, $rgs, PREG_SET_ORDER);
 $lastRg = end($rgs);
 check($lastRg === false || ($lastRg[1] === '0.000000' && $lastRg[2] === '0.000000' && $lastRg[3] === '0.000000'), 'signal word in black', $lastRg);
-// It reads "Signal Word: Danger": the word starts right after the label, not
-// in the 50 mm value column (owner request 2026-10-20).
-$labelX = preg_match('/BT ([\d.]+) [\d.]+ Td \[\(Signal Word: \)\] TJ/', $rawSig, $lx) ? (float) $lx[1] : null;
-$wordX  = preg_match('/BT ([\d.]+) [\d.]+ Td \[\(Danger\)\] TJ/', $rawSig, $wx) ? (float) $wx[1] : null;
-$gapMm  = ($labelX !== null && $wordX !== null) ? ($wordX - $labelX) / (72 / 25.4) : null;
-check($gapMm !== null && $gapMm > 15 && $gapMm < 30, 'signal word follows the label on the same line ("Signal Word: Danger"), not in the value column', $gapMm);
+// It reads "Signal Word: Danger": the word starts right after the label, on
+// the label's baseline, not in the 50 mm value column (owner request
+// 2026-10-20). Positions read back from the PDF (tests/Support/PdfText.php,
+// mm; TCPDF 6 and 7 write the text operators differently).
+$sigRuns  = PdfText::fromString($sigBytes)->runs();
+$labelRun = null;
+$wordRun  = null;
+foreach ($sigRuns as $r) {
+    if ($labelRun === null && trim($r['text']) === 'Signal Word:') {
+        $labelRun = $r;
+    } elseif ($labelRun !== null && $wordRun === null && trim($r['text']) === 'Danger'
+        && $r['page'] === $labelRun['page'] && abs($r['y'] - $labelRun['y']) < 0.5) {
+        $wordRun = $r;
+    }
+}
+$gapMm = ($labelRun !== null && $wordRun !== null) ? $wordRun['x'] - $labelRun['x'] : null;
+check($gapMm !== null && $gapMm > 15 && $gapMm < 30 && $wordRun['x'] >= $labelRun['x2'] - 0.05, 'signal word follows the label on the same line ("Signal Word: Danger"), not in the value column', $gapMm);
 $warnDoc = $sigDoc;
 $warnDoc['sections'][2]['signal_word'] = 'Warning';
 $warnDoc['sections'][2]['signal_word_en'] = 'Warning';
@@ -282,9 +296,9 @@ $lbP->setAccessible(true);
 $lbP->setValue($svc, $labelsFor('en'));
 $long = 'Distillates (petroleum), hydrotreated heavy naphthenic, solvent dewaxed reaction products of acrylate oligomer with Phosphine oxide phenylbis trimethylbenzoyl NAMEEND';
 $breakHits = 0;
+$breakMiss = [];
 foreach ([229.0, 230.0, 233.0, 240.0] as $y0) {
     $p3 = new \SDS\Services\SDSTcpdf('P', 'mm', 'LETTER', true, 'UTF-8');
-    $p3->setCompression(false);
     $p3->setPrintHeader(false);
     $p3->setPrintFooter(false);
     $p3->SetMargins(15, 15, 15);
@@ -296,12 +310,35 @@ foreach ([229.0, 230.0, 233.0, 240.0] as $y0) {
         ['cas_number' => '2-2-2', 'chemical_name' => $long, 'concentration_range' => '10 - 30%', 'h_codes' => ['H304']],
         ['cas_number' => '3-3-3', 'chemical_name' => 'Row three ROWC', 'concentration_range' => '1 - 5%', 'h_codes' => ['H319']],
     ]]);
-    $raw3 = $p3->Output('', 'S');
-    if (str_contains($raw3, 'NAMEEND') && str_contains($raw3, 'ROWC') && substr_count($raw3, '(' . $labelsFor('en')['chemical_name'] . ')') >= ($p3->getNumPages() > 1 ? 2 : 1)) {
+    // Read back from the PDF (tests/Support/PdfText.php): TCPDF 7 always
+    // compresses and writes text differently from TCPDF 6.
+    $doc3  = PdfText::fromString($p3->Output('', 'S'));
+    $runs3 = $doc3->runs();
+    $pageOf = static function (string $needle) use ($runs3): ?int {
+        foreach ($runs3 as $r) {
+            if (str_contains($r['text'], $needle)) {
+                return $r['page'];
+            }
+        }
+        return null;
+    };
+    $headers = array_values(array_filter($runs3, static fn(array $r): bool => trim($r['text']) === $labelsFor('en')['chemical_name']));
+    // Every page that holds a row starts its table with the header row.
+    $headed = true;
+    foreach (['1-1-1', '2-2-2', '3-3-3'] as $casNo) {
+        $row = array_values(array_filter($runs3, static fn(array $r): bool => trim($r['text']) === $casNo))[0] ?? null;
+        $above = $row !== null && array_filter($headers, static fn(array $h): bool => $h['page'] === $row['page'] && $h['y'] < $row['y']) !== [];
+        $headed = $headed && $above;
+    }
+    // The long row moves whole: its CAS cell, first and last line on one page.
+    $whole = $pageOf('2-2-2') !== null && $pageOf('Distillates') === $pageOf('2-2-2') && $pageOf('NAMEEND') === $pageOf('2-2-2');
+    if ($pageOf('NAMEEND') !== null && $pageOf('ROWC') !== null && count($headers) >= ($doc3->pageCount() > 1 ? 2 : 1) && $headed && $whole) {
         $breakHits++;
+    } else {
+        $breakMiss[$y0] = ['pages' => $doc3->pageCount(), 'headers' => count($headers), 'headed' => $headed, 'whole' => $whole, 'NAMEEND' => $pageOf('NAMEEND'), 'ROWC' => $pageOf('ROWC')];
     }
 }
-check($breakHits === 4, 'Section 3 near a page break: last line printed, header repeated on the new page', $breakHits);
+check($breakHits === 4, 'Section 3 near a page break: last line printed, header repeated on the new page', $breakMiss);
 
 echo "\n{$checks} checks, {$failures} failures\n";
 exit($failures === 0 ? 0 : 1);

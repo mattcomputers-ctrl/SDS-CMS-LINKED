@@ -78,7 +78,7 @@ class DOTConnector implements FederalDataInterface
         return $row['lr'] ?? null;
     }
 
-    public function refreshAll(array $casList, callable $progressCallback = null): array
+    public function refreshAll(array $casList, ?callable $progressCallback = null): array
     {
         $success = [];
         $failed  = [];
@@ -117,11 +117,11 @@ class DOTConnector implements FederalDataInterface
             return ['imported' => 0, 'errors' => ['Could not open file']];
         }
 
-        fgetcsv($handle); // skip header
+        fgetcsv($handle, escape: '\\'); // skip header
         $imported = 0;
         $errors   = [];
 
-        while (($row = fgetcsv($handle)) !== false) {
+        while (($row = fgetcsv($handle, escape: '\\')) !== false) {
             $cas = trim($row[0] ?? '');
             if ($cas === '') {
                 continue;

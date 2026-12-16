@@ -3,13 +3,25 @@
  *
  * Fields are stored as percentage positions (x, y, width, height: 0-100)
  * relative to the label dimensions. This makes layouts resolution-independent.
+ *
+ * fieldTypes: the types the palette offers (type -> name).
+ * legacyFieldTypes: old types no longer offered (the separate hazard and
+ * precautionary statements fields, 2026-12-15). A layout that has them shows
+ * them by these names and keeps them when saved; they cannot be added.
  */
-function LabelTemplateEditor(canvasId, hiddenInputId, paletteId, initialLayout, fieldTypes) {
+function LabelTemplateEditor(canvasId, hiddenInputId, paletteId, initialLayout, fieldTypes, legacyFieldTypes) {
     var self = this;
     this.canvas = document.getElementById(canvasId);
     this.hiddenInput = document.getElementById(hiddenInputId);
     this.palette = document.getElementById(paletteId);
     this.fieldTypes = fieldTypes;
+    // Names of every type a layout may hold: the palette's and the old ones.
+    this.fieldNames = {};
+    [fieldTypes, legacyFieldTypes || {}].forEach(function(map) {
+        for (var name in map) {
+            if (map.hasOwnProperty(name)) self.fieldNames[name] = map[name];
+        }
+    });
     this.fields = {}; // fieldType -> { x, y, width, height, font_size? } in %
     this.selectedField = null;
 
@@ -17,10 +29,10 @@ function LabelTemplateEditor(canvasId, hiddenInputId, paletteId, initialLayout, 
     this.canvasWidth = 400;
     this.canvasHeight = 260;
 
-    // Load initial layout
+    // Load initial layout (old types too, so saving does not drop them)
     if (initialLayout && typeof initialLayout === 'object') {
         for (var key in initialLayout) {
-            if (initialLayout.hasOwnProperty(key) && fieldTypes[key]) {
+            if (initialLayout.hasOwnProperty(key) && this.fieldNames[key]) {
                 this.fields[key] = initialLayout[key];
             }
         }
@@ -191,7 +203,7 @@ LabelTemplateEditor.prototype.createFieldElement = function(type, pos) {
     // Label
     var label = document.createElement('span');
     label.className = 'field-label';
-    var displayText = this.fieldTypes[type] || type;
+    var displayText = this.fieldNames[type] || type;
     if (pos.font_size != null) {
         displayText += ' (' + pos.font_size + 'pt)';
     }
@@ -338,7 +350,7 @@ LabelTemplateEditor.prototype.updateFieldPropertiesPanel = function() {
     var field = this.fields[type];
 
     var nameEl = document.getElementById('fieldPropName');
-    if (nameEl) nameEl.textContent = this.fieldTypes[type] || type;
+    if (nameEl) nameEl.textContent = this.fieldNames[type] || type;
 
     var fontSizeInput = document.getElementById('fieldPropFontSize');
     if (fontSizeInput) {

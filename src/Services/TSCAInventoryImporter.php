@@ -168,7 +168,7 @@ final class TSCAInventoryImporter
         $header     = null;
         $headerScan = 0;
         $firstCells = null;
-        while (($row = fgetcsv($fh)) !== false) {
+        while (($row = fgetcsv($fh, escape: '\\')) !== false) {
             $headerScan++;
             if ($headerScan > self::HEADER_SCAN_LIMIT) {
                 break;
@@ -227,7 +227,7 @@ final class TSCAInventoryImporter
         $skippedNoCas = 0;
         $dupes        = 0;
 
-        while (($row = fgetcsv($fh)) !== false) {
+        while (($row = fgetcsv($fh, escape: '\\')) !== false) {
             if ($row === [null] || $row === [] || (count($row) === 1 && trim((string) $row[0]) === '')) {
                 continue;
             }

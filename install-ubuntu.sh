@@ -83,8 +83,8 @@ if [ "$ID" != "ubuntu" ]; then
 fi
 
 UBUNTU_MAJOR=$(echo "$VERSION_ID" | cut -d. -f1)
-if [ "$UBUNTU_MAJOR" -lt 20 ]; then
-    print_error "Ubuntu 20.04 or newer is required. Detected: $VERSION_ID"
+if [ "$UBUNTU_MAJOR" -lt 22 ]; then
+    print_error "Ubuntu 22.04 or 24.04 is required (PHP 8.4 packages). Detected: $VERSION_ID"
     exit 1
 fi
 
@@ -233,69 +233,18 @@ ROOTSQL
     fi
 fi
 
-# --- PHP ---
-# Determine which PHP version is available
-print_step "Detecting PHP availability..."
-
-# Check if PHP is already installed
-PHP_INSTALLED=false
-if command -v php &> /dev/null; then
-    PHP_VER=$(php -r "echo PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION;" 2>/dev/null || echo "0.0")
-    PHP_MAJOR=$(echo "$PHP_VER" | cut -d. -f1)
-    if [ "$PHP_MAJOR" -ge 8 ]; then
-        print_success "PHP $PHP_VER already installed."
-        PHP_INSTALLED=true
-    else
-        print_warn "PHP $PHP_VER found but PHP 8.0+ is required. Installing newer version..."
-    fi
+# --- PHP 8.4 (2026-12-14) ---
+# The PHP libraries need PHP 8.4. Ubuntu ships 8.1 (22.04) or 8.3 (24.04), so
+# scripts/upgrade-php.sh installs 8.4 from the PHP maintainer's repository
+# (packages.sury.org/php, the successor of the frozen ppa:ondrej/php) with
+# the extensions the app needs, and makes it Apache's and the php command's PHP.
+print_step "Installing PHP 8.4..."
+PHP_SCRIPT="$(cd "$(dirname "$0")" && pwd)/scripts/upgrade-php.sh"
+if ! bash "$PHP_SCRIPT" --apply --force; then
+    print_error "PHP 8.4 could not be installed (see above)."
+    exit 1
 fi
-
-if [ "$PHP_INSTALLED" = false ]; then
-    # Try to install PHP from default repos first
-    print_step "Installing PHP and extensions..."
-
-    # Check if ondrej/php PPA is needed (Ubuntu 20.04 ships PHP 7.4)
-    if [ "$UBUNTU_MAJOR" -le 20 ]; then
-        print_step "Adding PHP PPA for Ubuntu $VERSION_ID..."
-        apt-get install -y -qq software-properties-common > /dev/null 2>&1
-        add-apt-repository -y ppa:ondrej/php > /dev/null 2>&1
-        apt-get update -qq
-
-        # Install PHP 8.2 from PPA
-        PHP_PKG_VER="8.2"
-    elif [ "$UBUNTU_MAJOR" -le 22 ]; then
-        # Ubuntu 22.04 ships PHP 8.1 by default
-        PHP_PKG_VER="8.1"
-        # Try default repo first, fall back to PPA
-        if ! apt-cache show "php${PHP_PKG_VER}-cli" &>/dev/null; then
-            print_step "Adding PHP PPA for Ubuntu $VERSION_ID..."
-            apt-get install -y -qq software-properties-common > /dev/null 2>&1
-            add-apt-repository -y ppa:ondrej/php > /dev/null 2>&1
-            apt-get update -qq
-            PHP_PKG_VER="8.2"
-        fi
-    else
-        # Ubuntu 24.04+ ships PHP 8.3
-        PHP_PKG_VER="8.3"
-    fi
-
-    apt-get install -y -qq \
-        "php${PHP_PKG_VER}" \
-        "php${PHP_PKG_VER}-cli" \
-        "php${PHP_PKG_VER}-mysql" \
-        "php${PHP_PKG_VER}-mbstring" \
-        "php${PHP_PKG_VER}-xml" \
-        "php${PHP_PKG_VER}-curl" \
-        "php${PHP_PKG_VER}-zip" \
-        "php${PHP_PKG_VER}-gd" \
-        "php${PHP_PKG_VER}-intl" \
-        "php${PHP_PKG_VER}-bcmath" \
-        "php${PHP_PKG_VER}-fileinfo" \
-        "libapache2-mod-php${PHP_PKG_VER}" \
-        > /dev/null 2>&1
-
-    print_success "PHP $PHP_PKG_VER installed with all required extensions."
-fi
+print_success "PHP $(php -r 'echo PHP_VERSION;') installed."
 
 # Verify PHP extensions
 print_step "Verifying PHP extensions..."
@@ -597,6 +546,15 @@ for migration in "$INSTALL_DIR"/migrations/*.sql; do
 done
 
 print_success "Database migrations complete."
+
+# One "Hazard & Precautionary Statements" field on the label templates the
+# migrations add (2026-12-15). Non-fatal: labels print either way.
+if [ -f "$INSTALL_DIR/scripts/convert-label-statement-fields.php" ]; then
+    print_step "One statements field on label templates..."
+    COMPOSER_ALLOW_SUPERUSER=1 php "$INSTALL_DIR/scripts/convert-label-statement-fields.php" --apply 2>&1 | while IFS= read -r line; do
+        echo "  $line"
+    done
+fi
 
 # -- Schema fixes --------------------------------------------------
 # group_permissions.access_level must be ENUM('none','read','full').

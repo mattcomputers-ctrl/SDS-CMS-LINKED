@@ -141,7 +141,7 @@ if ($fh === false) { fwrite(STDERR, "Cannot open CSV\n"); exit(1); }
 // Preamble rows precede the real header; scan until we hit the row
 // whose first cell is "Chemical".
 $header = null;
-while (($row = fgetcsv($fh)) !== false) {
+while (($row = fgetcsv($fh, escape: '\\')) !== false) {
     if (!empty($row) && isset($row[0]) && trim((string) $row[0]) === 'Chemical') {
         $header = array_map('trim', $row);
         break;
@@ -179,7 +179,7 @@ $skippedNoCas    = 0;
 $skippedDelisted = 0;
 $rowCount        = 0;
 
-while (($row = fgetcsv($fh)) !== false) {
+while (($row = fgetcsv($fh, escape: '\\')) !== false) {
     $rowCount++;
     $chem  = toUtf8(trim((string) ($row[$colIdx['chemical']]  ?? '')));
     $tox   = (string) ($row[$colIdx['toxicity']] ?? '');

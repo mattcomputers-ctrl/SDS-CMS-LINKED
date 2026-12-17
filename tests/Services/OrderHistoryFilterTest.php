@@ -16,14 +16,15 @@
  *     a mark and a finished good are kept, also under an alias;
  *   - with nothing marked (before migrations 064 / 075 or no marks) only the
  *     GL groups are left out;
- *   - split() keeps the order; the CSV header line; the "everything left
- *     out" message;
+ *   - split() keeps the order;
  *   - ReportController::orderHistory(): the GL group join, the box read
  *     before the query, rows left out before netting only while ticked,
- *     netting unchanged (reversed lines net to zero), the lines left out
- *     counted as netted report lines (countOrderHistoryLines(): a line in
- *     two partial shipments once, a reversed line not at all), the message
- *     when every line is left out, the header line; the reports page's box.
+ *     netting unchanged (reversed lines net to zero); the report never
+ *     says anything was left out (owner, 2026-12-17: "I don't want there
+ *     to be reference to things being left off the list."): the CSV header
+ *     lines are the ones from before the box, and with every row left out
+ *     the message is the usual "No records match ..."; the reports page's
+ *     box.
  *
  * Run:
  *   php tests/Services/OrderHistoryFilterTest.php
@@ -149,12 +150,9 @@ foreach ($cases as [$r, $o]) {
 check($kept === $expKept && $out === $expOut, 'kept and left out, each in their order');
 check(F::codesOf([$row('5LBPT-50', 'CUSTPAIL-5', null), $row('5LBPT-50', null, null), $row('', null, null)]) === ['CUSTPAIL-5', '5LBPT-50'], 'codesOf(): every code to resolve, once');
 
-echo "\nCSV header line and message\n";
-check(F::csvHeaderLine(true, 3) === ['Packaging, services, fees, No SDS required items:', 'Excluded (3 lines left out)'], 'ticked: "Excluded (3 lines left out)"', F::csvHeaderLine(true, 3));
-check(F::csvHeaderLine(true, 1)[1] === 'Excluded (1 line left out)' && F::csvHeaderLine(true, 0)[1] === 'Excluded (0 lines left out)', 'one line / none');
-check(F::csvHeaderLine(false, 0) === ['Packaging, services, fees, No SDS required items:', 'Included'], 'unticked: "Included"');
-check(F::allLeftOutMessage(4) === 'All 4 lines are packaging, services, fees or other items marked No SDS required, so the report would be empty. Untick "Exclude packaging, services, fees, and other items marked No SDS required." to include them.', 'every line left out: says to untick the box', F::allLeftOutMessage(4));
-check(str_starts_with(F::allLeftOutMessage(1), 'The only line is packaging'), 'one line');
+echo "\nNo reference to lines left out\n";
+check(!method_exists(F::class, 'csvHeaderLine') && !method_exists(F::class, 'allLeftOutMessage'), 'no CSV line and no message about lines left out');
+check(!method_exists(\SDS\Controllers\ReportController::class, 'countOrderHistoryLines'), 'nothing counts the lines left out');
 
 echo "\nNetting is unchanged\n";
 $net = new ReflectionMethod(\SDS\Controllers\ReportController::class, 'netOrderHistoryLines');
@@ -177,9 +175,7 @@ check(array_column($lines, 'item_code') === ['1GP', 'R1055-84', 'CUSTINK-1'] && 
 [$keptRows] = F::split($all, [], []);
 check(array_column($net->invoke(null, $keptRows), 'item_code') === ['R1055-84', 'CUSTINK-1'], 'ticked: the pail line is left out; the rest are the same lines');
 
-echo "\nLines left out are counted as report lines (netted)\n";
-$count = new ReflectionMethod(\SDS\Controllers\ReportController::class, 'countOrderHistoryLines');
-$count->setAccessible(true);
+echo "\nPartial and reversed lines left out\n";
 $partial = [   // one packaging order line shipped in two partial shipments
     $cms(21, '1GP', null, '2026-11-02 10:00:00', 1, 'PO1', 4.0),
     $cms(21, '1GP', null, '2026-11-06 10:00:00', 1, 'PO1', 4.0),
@@ -188,12 +184,8 @@ $reversed = [  // a fee line and its reversal on the same order line
     ['GLGroupName' => 'Services'] + $cms(22, 'CC FEE', null, '2026-11-03 10:00:00', 1, 'PO1', 25.0),
     ['GLGroupName' => 'Services'] + $cms(22, 'CC FEE', null, '2026-11-07 10:00:00', -1, 'PO1', 25.0),
 ];
-check($count->invoke(null, $partial) === 1, 'two partial shipments of one packaging line: 1 line, not 2 rows');
-check($count->invoke(null, $reversed) === 0, 'a reversed fee line (+1 / -1): 0 lines, not 2 rows');
-check($count->invoke(null, array_merge($partial, $reversed, [$cms(null, 'WIRE FEE', null, '2026-11-08 10:00:00', 1)])) === 2, 'mixed: the pail line and the wire fee');
-check($count->invoke(null, []) === 0, 'nothing left out: 0');
 [$keptP, $outP] = F::split(array_merge($all, $partial, $reversed), [], []);
-check(count($outP) === 5 && $count->invoke(null, $outP) === 2, 'ticked: 5 rows left out make 2 lines (pail lines 13 and 21; the reversed fee nets to zero)', [count($outP), $count->invoke(null, $outP)]);
+check(count($outP) === 5, 'ticked: both rows of the partial pail line and both rows of the reversed fee are left out, with pail line 13', count($outP));
 check(array_column($net->invoke(null, $keptP), 'item_code') === ['R1055-84', 'CUSTINK-1'], 'the kept lines are the same as before');
 
 echo "\nReportController::orderHistory()\n";
@@ -201,19 +193,23 @@ $rp = $src('src/Controllers/ReportController.php');
 $oh = fn_body($rp, 'public function orderHistory()');
 check(str_contains($oh, 'inv_gl.Description AS GLGroupName') && str_contains($oh, 'LEFT JOIN CMS.dbo.GLGroup inv_gl ON inv_gl.GLGroup = inv_item.GLGroup'), 'the inventory item\'s GL group (LEFT JOIN: items without a group stay)');
 check(before($oh, '$excludeNoSds = OrderHistoryFilter::excludeRequested($_POST);', '$rows = $cms->fetchAll('), 'the box is read from the form');
-check(before($oh, 'if ($excludeNoSds) {', '[$rows, $leftOut] = OrderHistoryFilter::split($rows, $bases, $itemBases);')
+check(before($oh, 'if ($excludeNoSds && !empty($rows)) {', '[$rows] = OrderHistoryFilter::split($rows, $bases, $itemBases);')
     && substr_count($oh, 'OrderHistoryFilter::split(') === 1, 'rows are left out only while the box is ticked (unticked: as before)');
 check(str_contains($oh, '$bases = NoSdsItems::bases($db);') && str_contains($oh, '$itemBases = $bases === [] ? [] : NoSdsItems::itemBases($db, OrderHistoryFilter::codesOf($rows));'),
     'marked items: NoSdsItems::bases() (flag + list), looked up as auto-send does (itemBases())');
-check(before($oh, '[$rows, $leftOut] = OrderHistoryFilter::split(', '$lines = self::netOrderHistoryLines($rows);'), 'left out before netting');
-check(before($oh, '$leftOutLines = 0;', 'if ($excludeNoSds) {') && substr_count($oh, '$leftOutLines = ') === 2
-    && before($oh, '[$rows, $leftOut] = OrderHistoryFilter::split(', '$leftOutLines = self::countOrderHistoryLines($leftOut);'),
-    'the left-out rows are counted as netted report lines (countOrderHistoryLines()), not as CMS rows');
-check(str_contains(fn_body($rp, 'private static function countOrderHistoryLines('), 'return count(self::netOrderHistoryLines($rows));'), 'countOrderHistoryLines() nets as the report does');
-check(before($oh, "if (\$lines === [] && \$leftOutLines > 0) {\n            \$_SESSION['_flash']['error'] = OrderHistoryFilter::allLeftOutMessage(\$leftOutLines);\n            redirect('/reports');", 'header(\'Content-Type: text/csv'),
-    'every line left out: a message, no file');
-check(before($oh, "fputcsv(\$output, ['Date Range:',", 'fputcsv($output, OrderHistoryFilter::csvHeaderLine($excludeNoSds, $leftOutLines), escape:')
-    && before($oh, 'OrderHistoryFilter::csvHeaderLine(', "fputcsv(\$output, ['Generated:',"), 'the CSV says whether they were left out');
+check(before($oh, '[$rows] = OrderHistoryFilter::split(', '$lines = self::netOrderHistoryLines($rows);'), 'left out before netting');
+check(str_contains($oh, 'if ($excludeNoSds && !empty($rows)) {')
+    && before($oh, '[$rows] = OrderHistoryFilter::split($rows, $bases, $itemBases);', "if (empty(\$rows)) {\n            \$_SESSION['_flash']['error'] = 'No records match the selected customer and date range.';\n            redirect('/reports');")
+    && before($oh, "if (empty(\$rows)) {", 'header(\'Content-Type: text/csv')
+    && substr_count($oh, 'No records match the selected customer and date range.') === 1,
+    'every row left out: the usual "No records match" message, no file');
+check(str_contains($oh, "        fputcsv(\$output, ['Order History Report'], escape: '\\\\');\n        fputcsv(\$output, ['Customer:', \$customerValue], escape: '\\\\');\n        fputcsv(\$output, ['Date Range:', \$dateFrom . ' to ' . \$dateTo], escape: '\\\\');\n        fputcsv(\$output, ['Generated:', date('m/d/Y H:i')], escape: '\\\\');\n        fputcsv(\$output, [], escape: '\\\\');\n        fputcsv(\$output, ['Ship Date',"),
+    'the CSV header lines are the ones from before the box');
+check(!str_contains($oh, 'csvHeaderLine') && !str_contains($oh, 'allLeftOutMessage') && !str_contains($oh, '$leftOut') && !preg_match('/lines? left out|Excluded \\(|\'Included\'/', $oh),
+    'nothing in the report about lines left out');
+check(substr_count($oh, "\$_SESSION['_flash']['error'] =") === 4 && substr_count($oh, 'fputcsv(') === 7 && !str_contains($oh, 'OrderHistoryFilter::LABEL'),
+    'no other message or CSV line: the four messages (permission, customer and dates, CMS query, no records), the six header lines and the data rows; the box is not named',
+    [substr_count($oh, "\$_SESSION['_flash']['error'] ="), substr_count($oh, 'fputcsv(')]);
 $nb = fn_body($rp, 'private static function netOrderHistoryLines(');
 check(str_contains($nb, "\$key = \$r['OrdDetail'] !== null") && str_contains($nb, "\$lines = array_values(array_filter(\$lines, fn(\$l) => \$l['qty'] > 0));") && str_contains($nb, 'return $lines;'),
     'netting per order line, as before');
@@ -233,10 +229,11 @@ check(substr_count($v, 'name="exclude_no_sds"') === 2, 'only the Order History b
 echo "\nDocs\n";
 $ops = $src('docs/operations.md');
 check(str_contains($ops, '## Order History report') && str_contains($ops, 'Exclude packaging, services, fees, and other items marked'), 'docs/operations.md: "Order History report"');
+check(str_contains($ops, '- **The CSV** does not mention them') && !str_contains($ops, 'Excluded (N lines left out)'), 'docs/operations.md: the CSV does not mention them');
 check(!str_contains($ops, 'The Order History report still lists every shipped line'), 'docs/operations.md: the old sentence is gone');
 $cl = $src('docs/post-update-checklist.md');
 $x = substr($cl, (int) strpos($cl, '### 3.8x '), (int) strpos($cl, '### 3.9 Finish') - (int) strpos($cl, '### 3.8x '));
-check(str_contains($x, 'Order History (CSV)') && str_contains($x, 'Excluded (N lines left out)') && str_contains($x, '"Included"'), 'checklist 3.8x: try the box');
+check(str_contains($x, 'Order History (CSV)') && str_contains($x, 'the CSV says nothing about them') && !str_contains($x, 'lines left out') && !str_contains($x, '"Included"'), 'checklist 3.8x: try the box');
 
 echo "\n{$checks} checks, {$failures} failures\n";
 exit($failures > 0 ? 1 : 0);

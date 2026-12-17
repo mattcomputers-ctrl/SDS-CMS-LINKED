@@ -27,7 +27,10 @@ namespace SDS\Services;
  *    item counts under any customer alias.
  * Unticked, the report is as before. The decision is per CMS row, before
  * the rows are netted per order line, so netting and the reversed-invoice
- * rule are unchanged.
+ * rule are unchanged. The report itself does not say that anything was
+ * left out (owner, 2026-12-17: "I don't want there to be reference to
+ * things being left off the list."): no extra CSV line, and when every row
+ * is left out the message is the usual "No records match ...".
  *
  * The form posts a hidden 0 before the box, so an unticked box sends 0. No
  * field at all (an older form, another client) means exclude.
@@ -37,7 +40,7 @@ final class OrderHistoryFilter
     /** The form field: a hidden 0, then the box's 1. */
     public const FIELD = 'exclude_no_sds';
 
-    /** The box's label (the empty-report message names it too). */
+    /** The box's label. */
     public const LABEL = 'Exclude packaging, services, fees, and other items marked No SDS required.';
 
     /** CMS GL groups (GLGroup.Description of the inventory item) always left out while the box is ticked. */
@@ -139,27 +142,5 @@ final class OrderHistoryFilter
             }
         }
         return [$kept, $out];
-    }
-
-    /**
-     * The CSV header line that says whether these items are in the report.
-     *
-     * @param int $leftOut order lines left out (after netting)
-     * @return list<string>
-     */
-    public static function csvHeaderLine(bool $exclude, int $leftOut): array
-    {
-        return [
-            'Packaging, services, fees, No SDS required items:',
-            $exclude ? 'Excluded (' . $leftOut . ($leftOut === 1 ? ' line' : ' lines') . ' left out)' : 'Included',
-        ];
-    }
-
-    /** The message when every order line was left out. */
-    public static function allLeftOutMessage(int $leftOut): string
-    {
-        return ($leftOut === 1 ? 'The only line is' : 'All ' . $leftOut . ' lines are')
-            . ' packaging, services, fees or other items marked No SDS required, so the report would be empty.'
-            . ' Untick "' . self::LABEL . '" to include them.';
     }
 }

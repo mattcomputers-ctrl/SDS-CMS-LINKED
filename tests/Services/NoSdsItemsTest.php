@@ -396,7 +396,7 @@ foreach ([
 check(str_contains(fn_body($rp, 'public function exportShippedSds()'), '= $this->planShippedItems($filtered, $db);'), 'the ZIP uses planShippedItems() (its _MISSING_ITEMS.csv comes from the unresolved codes)');
 check(!str_contains($rp, 'RawMaterial::sdsNotRequiredBases('), 'no report reads the raw-material set alone');
 $ohBody = fn_body($rp, 'public function orderHistory()');
-check(before($ohBody, 'if ($excludeNoSds) {', '$bases = NoSdsItems::bases($db);') && str_contains($ohBody, 'OrderHistoryFilter::split($rows, $bases, $itemBases);'),
+check(before($ohBody, 'if ($excludeNoSds && !empty($rows)) {', '$bases = NoSdsItems::bases($db);') && str_contains($ohBody, 'OrderHistoryFilter::split($rows, $bases, $itemBases);'),
     'Order History: marked items left out while its box is ticked (OrderHistoryFilter; owner 2026-12-17, was: every line)');
 check(str_contains($src('src/Services/Prop65TraceService.php'), "\$w['noSds'] = NoSdsItems::bases(\$db);"), 'Prop 65 Lookup and the Prop 65 report resolution');
 check(str_contains(fn_body($src('src/Controllers/AliasController.php'), 'public function index()'), '\SDS\Services\NoSdsItems::bases($db)'), 'Product Aliases badges an alias of a marked item');

@@ -553,25 +553,23 @@ class ReportController
             return;
         }
 
+        // The box: packaging, services, fees and items marked No SDS required
+        // are dropped before netting. The report does not mention them
+        // (owner, 2026-12-17: "I don't want there to be reference to things
+        // being left off the list."); with nothing left, it is the usual
+        // empty result.
+        if ($excludeNoSds && !empty($rows)) {
+            $db = Database::getInstance();
+            $bases = NoSdsItems::bases($db);
+            $itemBases = $bases === [] ? [] : NoSdsItems::itemBases($db, OrderHistoryFilter::codesOf($rows));
+            [$rows] = OrderHistoryFilter::split($rows, $bases, $itemBases);
+        }
+
         if (empty($rows)) {
             $_SESSION['_flash']['error'] = 'No records match the selected customer and date range.';
             redirect('/reports');
         }
-
-        // The box: packaging, services, fees and items marked No SDS required.
-        $leftOutLines = 0;
-        if ($excludeNoSds) {
-            $db = Database::getInstance();
-            $bases = NoSdsItems::bases($db);
-            $itemBases = $bases === [] ? [] : NoSdsItems::itemBases($db, OrderHistoryFilter::codesOf($rows));
-            [$rows, $leftOut] = OrderHistoryFilter::split($rows, $bases, $itemBases);
-            $leftOutLines = self::countOrderHistoryLines($leftOut);
-        }
         $lines = self::netOrderHistoryLines($rows);
-        if ($lines === [] && $leftOutLines > 0) {
-            $_SESSION['_flash']['error'] = OrderHistoryFilter::allLeftOutMessage($leftOutLines);
-            redirect('/reports');
-        }
 
         $filename = 'Order_History_' . preg_replace('/[^a-zA-Z0-9]/', '_', $customerValue) . '_' . date('Ymd') . '.csv';
         header('Content-Type: text/csv; charset=UTF-8');
@@ -582,7 +580,6 @@ class ReportController
         fputcsv($output, ['Order History Report'], escape: '\\');
         fputcsv($output, ['Customer:', $customerValue], escape: '\\');
         fputcsv($output, ['Date Range:', $dateFrom . ' to ' . $dateTo], escape: '\\');
-        fputcsv($output, OrderHistoryFilter::csvHeaderLine($excludeNoSds, $leftOutLines), escape: '\\');
         fputcsv($output, ['Generated:', date('m/d/Y H:i')], escape: '\\');
         fputcsv($output, [], escape: '\\');
         fputcsv($output, ['Ship Date', 'PO Number', 'Item Code', 'Description', 'Units Shipped', 'UOM', 'Sales Price/Unit'], escape: '\\');
@@ -645,20 +642,6 @@ class ReportController
         $lines = array_values(array_filter($lines, fn($l) => $l['qty'] > 0));
         usort($lines, fn($a, $b) => [$a['ship_date'], $a['item_code'], $a['po_number']] <=> [$b['ship_date'], $b['item_code'], $b['po_number']]);
         return $lines;
-    }
-
-    /**
-     * Order History: how many report lines these CMS rows make, netted as
-     * the report nets them (netOrderHistoryLines()). The box's left-out rows
-     * are counted this way for "Excluded (N lines left out)" and the
-     * "everything left out" message: a line shipped in two partial shipments
-     * counts once, a reversed line (nets to zero) not at all.
-     *
-     * @param list<array> $rows
-     */
-    private static function countOrderHistoryLines(array $rows): int
-    {
-        return count(self::netOrderHistoryLines($rows));
     }
 
     /* ------------------------------------------------------------------

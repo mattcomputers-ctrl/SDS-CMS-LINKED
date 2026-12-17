@@ -1379,10 +1379,11 @@ removes everything marked no sds required."
   pail cases, MISC, EXPORT DOC FEE are in the GL group Resale. Mark them
   No SDS required to leave them out.
 - **Unticked:** every shipped line, as before.
-- **The CSV** has a line "Packaging, services, fees, No SDS required
-  items:" with "Excluded (N lines left out)" or "Included".
-- **Everything left out:** no file. A red message says so and tells you to
-  untick the box.
+- **The CSV** does not mention them: it has the same header lines as
+  before, ticked or not (owner: "I don't want there to be reference to
+  things being left off the list.").
+- **Everything left out:** no file, and the usual red message "No records
+  match the selected customer and date range."
 - **No field at all** (an older form or another client): the lines are
   left out, as with the box ticked.
 - **Code:** `OrderHistoryFilter` (DB-free), `ReportController::orderHistory()`.

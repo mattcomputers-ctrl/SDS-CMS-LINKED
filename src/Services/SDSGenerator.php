@@ -431,6 +431,7 @@ class SDSGenerator
         $prop65Result     = Prop65Service::analyse($calcResult['composition'], $manualProp65);
         $hapResult        = HAPService::analyse($calcResult['composition'], $manualHaps);
         $rcraResult       = RCRAService::analyse($calcResult['composition']); // Section 13 (audit #26)
+        $prop65Unfiltered = $prop65Result; // Prop 65 Lookup (2026-12-16): what the liquid filter below removes
 
         // Solid/powder-in-liquid filtering (before merging carcinogen findings)
         $this->applySolidPowderLiquidFiltering($carcinogenResult, $hazardResult, $prop65Result, $calcResult);
@@ -456,6 +457,7 @@ class SDSGenerator
             'hazardResult'     => $hazardResult,
             'saraResult'       => $saraResult,
             'prop65Result'     => $prop65Result,
+            'prop65Unfiltered' => $prop65Unfiltered, // Prop 65 Lookup: before applySolidPowderLiquidFiltering(); never printed
             'carcinogenResult' => $carcinogenResult,
             'hapResult'        => $hapResult,
             'rcraResult'       => $rcraResult,       // audit #26
@@ -542,6 +544,7 @@ class SDSGenerator
         $prop65Result = Prop65Service::analyse($calcResult['composition'], $manualProp65);
         $hapResult    = HAPService::analyse($calcResult['composition'], $manualHaps);
         $rcraResult   = RCRAService::analyse($calcResult['composition']); // Section 13 (audit #26)
+        $prop65Unfiltered = $prop65Result; // Prop 65 Lookup (2026-12-16): what the liquid filter below removes
 
         $this->applySolidPowderLiquidFiltering($carcinogenResult, $hazardResult, $prop65Result, $calcResult);
         $this->applyPostClassifyCarcinogenSteps($hazardResult, $calcResult, $carcinogenResult, null); // resale: no FG override
@@ -567,6 +570,7 @@ class SDSGenerator
             'hazardResult'     => $hazardResult,
             'saraResult'       => $saraResult,
             'prop65Result'     => $prop65Result,
+            'prop65Unfiltered' => $prop65Unfiltered, // Prop 65 Lookup: before applySolidPowderLiquidFiltering(); never printed
             'carcinogenResult' => $carcinogenResult,
             'hapResult'        => $hapResult,
             'rcraResult'       => $rcraResult,       // audit #26

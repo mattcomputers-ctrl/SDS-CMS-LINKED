@@ -285,22 +285,32 @@ class ReportPDFService
 
         if (empty($data['rows'])) {
             $pdf->SetFont('helvetica', '', 10);
-            $pdf->Cell(0, 8, 'No shipped items carry a Prop 65 warning for this period.', 0, 1);
+            $pdf->Cell(0, 8, 'No shipped item has a raw material that lists a Prop 65 chemical for this period.', 0, 1);
         } else {
-            // Main table — one row per shipped item per triggering chemical
-            $this->sectionHeading($pdf, 'Items Shipped Carrying a Prop 65 Warning');
+            // Main table — one row per shipped item per Prop 65 chemical its
+            // raw materials list (owner, 2026-12-16: auto-detected from the
+            // composition or a manual entry), with the SDS column.
+            $this->sectionHeading($pdf, 'Shipped Items Whose Raw Materials List a Prop 65 Chemical');
+            $pdf->SetFont('helvetica', '', 7);
+            $pdf->MultiCell(0, 4, 'SDS Prop 65 Warning: "Yes" when the item\'s SDS names the chemical in its Prop 65 warning, otherwise why not '
+                . '(for example below 0.01% in the product, or carbon black / titanium dioxide bound in a liquid).', 0, 'L');
+            $pdf->Ln(1);
 
-            $w = [32, 70, 22, 56, 24, 26, 19]; // = 249 usable landscape width
-            $headers = ['Item', 'Description', 'Total Qty (lbs)', 'Prop 65 Chemical', 'CAS Number', 'Toxicity', 'Conc.'];
+            $w = [24, 42, 18, 38, 19, 22, 17, 34, 35]; // = 249 usable landscape width
+            // The CSV's column names (docs/operations.md); long ones wrap onto two lines.
+            $headers = ['Item', 'Description', 'Total Qty (lbs)', 'Prop 65 Chemical', 'CAS Number', 'Toxicity', 'Conc.', 'Raw Material(s) Listing It', 'SDS Prop 65 Warning'];
 
             $renderHeader = function () use ($pdf, $w, $headers): void {
                 $pdf->SetFont('helvetica', 'B', 7);
                 $pdf->SetFillColor(...self::COLOR_LIGHT_GREY);
                 $pdf->SetDrawColor(180, 180, 180);
+                $headH = 6;
                 foreach ($headers as $i => $h) {
-                    $pdf->Cell($w[$i], 6, $h, 1, 0, 'C', true);
+                    $headH = max($headH, PdfTextMetrics::stringHeight($pdf, $w[$i], $h, 1));
                 }
-                $pdf->Ln();
+                foreach ($headers as $i => $h) {
+                    $pdf->MultiCell($w[$i], $headH, $h, 1, 'C', true, $i === count($headers) - 1 ? 1 : 0);
+                }
                 $pdf->SetFont('helvetica', '', 7);
             };
             $renderHeader();
@@ -311,28 +321,56 @@ class ReportPDFService
                 if ($fill) {
                     $pdf->SetFillColor(...self::COLOR_ZEBRA);
                 }
-                if ($pdf->GetY() + 5 > $pdf->getPageHeight() - self::MARGIN_BOTTOM) {
+                // Wrapped text cells; the row grows to the tallest (PdfTextMetrics,
+                // as in the Ross detail table). An all-digit item code can be an int.
+                $cells = [
+                    (string) $r['item_code'],
+                    (string) $r['description'],
+                    number_format((float) $r['qty_shipped'], 1),
+                    (string) $r['chem_name'],
+                    (string) $r['cas'],
+                    (string) $r['toxicity'],
+                    (string) $r['pct_display'],
+                    (string) ($r['raw_materials'] ?? ''),
+                    (string) ($r['sds'] ?? ''),
+                ];
+                $rowH = 5;
+                foreach ([0, 1, 3, 5, 6, 7, 8] as $i) {
+                    $rowH = max($rowH, PdfTextMetrics::stringHeight($pdf, $w[$i], $cells[$i], 1));
+                }
+                // 1 mm spare: TCPDF 6 draws a wrapped cell a little taller than
+                // the height it is given, which must not trip its own page break
+                // in the middle of the row.
+                if ($pdf->GetY() + $rowH + 1 > $pdf->getPageHeight() - self::MARGIN_BOTTOM) {
                     $pdf->AddPage();
                     $renderHeader();
+                    if ($fill) {
+                        $pdf->SetFillColor(...self::COLOR_ZEBRA);
+                    }
                 }
-                $pdf->Cell($w[0], 5, $this->truncate($r['item_code'], 21), 1, 0, 'L', $fill);
-                $pdf->Cell($w[1], 5, $this->truncate($r['description'], 48), 1, 0, 'L', $fill);
-                $pdf->Cell($w[2], 5, number_format($r['qty_shipped'], 1), 1, 0, 'R', $fill);
-                $pdf->Cell($w[3], 5, $this->truncate($r['chem_name'], 38), 1, 0, 'L', $fill);
-                $pdf->Cell($w[4], 5, $r['cas'], 1, 0, 'C', $fill);
-                $pdf->Cell($w[5], 5, $this->truncate($r['toxicity'], 17), 1, 0, 'L', $fill);
-                $pdf->Cell($w[6], 5, $r['pct_display'], 1, 0, 'R', $fill);
-                $pdf->Ln();
+                foreach ($cells as $i => $text) {
+                    $last = $i === count($cells) - 1;
+                    if ($i === 2) {
+                        $pdf->MultiCell($w[$i], $rowH, $text, 1, 'R', $fill, $last ? 1 : 0);
+                    } elseif ($i === 4) {
+                        $pdf->MultiCell($w[$i], $rowH, $text !== '' ? $text : '-', 1, 'C', $fill, $last ? 1 : 0);
+                    } elseif ($last) {
+                        $this->detailCell($pdf, $w[$i], $rowH, $text, $fill);
+                        $pdf->Ln($rowH);
+                    } else {
+                        $this->detailCell($pdf, $w[$i], $rowH, $text, $fill);
+                    }
+                }
                 $rowIdx++;
             }
             $pdf->Ln(6);
 
             // Chemical summary
             $this->sectionHeading($pdf, 'Prop 65 Chemical Summary');
-            $sw = [90, 40, 60, 59];
+            $sw = [85, 35, 55, 37, 37];
             $pdf->SetFont('helvetica', 'B', 7);
             $pdf->SetFillColor(...self::COLOR_LIGHT_GREY);
-            foreach (['Chemical', 'CAS Number', 'Toxicity', 'Distinct Items Shipped'] as $i => $h) {
+            foreach (['Chemical', 'CAS Number', 'Toxicity', 'Distinct Items Shipped', 'Items Whose SDS Warns'] as $i => $h) {
                 $pdf->Cell($sw[$i], 6, $h, 1, 0, 'C', true);
             }
             $pdf->Ln();
@@ -343,10 +381,11 @@ class ReportPDFService
                 if ($fill) {
                     $pdf->SetFillColor(...self::COLOR_ZEBRA);
                 }
-                $pdf->Cell($sw[0], 5, $this->truncate($s['name'], 62), 1, 0, 'L', $fill);
-                $pdf->Cell($sw[1], 5, $cas, 1, 0, 'C', $fill);
-                $pdf->Cell($sw[2], 5, $this->truncate($s['toxicity'], 42), 1, 0, 'L', $fill);
+                $pdf->Cell($sw[0], 5, $this->truncate($s['name'], 58), 1, 0, 'L', $fill);
+                $pdf->Cell($sw[1], 5, (string) ($s['cas'] ?? $cas), 1, 0, 'C', $fill);
+                $pdf->Cell($sw[2], 5, $this->truncate($s['toxicity'], 38), 1, 0, 'L', $fill);
                 $pdf->Cell($sw[3], 5, (string) count($s['items']), 1, 0, 'C', $fill);
+                $pdf->Cell($sw[4], 5, isset($s['sds_items']) ? (string) count($s['sds_items']) : '-', 1, 0, 'C', $fill);
                 $pdf->Ln();
                 $rowIdx++;
             }

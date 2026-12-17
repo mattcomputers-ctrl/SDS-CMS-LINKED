@@ -695,117 +695,22 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
         <h3>California Proposition 65</h3>
 
         <?php
-        // ── Build the Auto section from this RM's constituents ─────
-        // For every constituent CAS that appears in the seeded
-        // prop65_list, render a read-only row showing the list's
-        // chemical name + toxicity types. Trace status is derived from
-        // the constituent's effective percentage vs the admin-configured
-        // threshold (default 0.1 %).
-        $p65AutoRows   = [];
-        $p65AutoCasSet = [];
-        $autoThreshold = \SDS\Services\Prop65Service::autoTraceThresholdPct();
-
-        $constituentCasList = [];
-        $p65TsCas = []; // Q4: trade-secret constituents (never allowed on the Prop 65 list)
-        foreach (($constituents ?? []) as $c) {
-            $cas = trim((string) ($c['cas_number'] ?? ''));
-            if ($cas !== '') {
-                $constituentCasList[$cas] = $c;
-                if ((int) ($c['is_trade_secret'] ?? 0) === 1) {
-                    $p65TsCas[$cas] = true;
-                }
-            }
-        }
-        if (!empty($constituentCasList)) {
-            $db = \SDS\Core\Database::getInstance();
-            $casArr       = array_keys($constituentCasList);
-            $placeholders = implode(',', array_fill(0, count($casArr), '?'));
-            $listRows = $db->fetchAll(
-                "SELECT cas_number, chemical_name, toxicity_type
-                 FROM prop65_list
-                 WHERE cas_number IN ({$placeholders})",
-                $casArr
-            );
-            foreach ($listRows as $lr) {
-                $c = $constituentCasList[$lr['cas_number']] ?? null;
-                if ($c === null) { continue; }
-
-                // Effective pct: prefer pct_exact, else upper bound of range
-                $eff = null;
-                if (isset($c['pct_exact']) && $c['pct_exact'] !== null && $c['pct_exact'] !== '') {
-                    $eff = (float) $c['pct_exact'];
-                } elseif (isset($c['pct_max']) && $c['pct_max'] !== null && $c['pct_max'] !== '') {
-                    $eff = (float) $c['pct_max'];
-                } elseif (isset($c['pct_min']) && $c['pct_min'] !== null && $c['pct_min'] !== '') {
-                    $eff = (float) $c['pct_min'];
-                }
-
-                $p65AutoRows[] = [
-                    'cas_number'    => $lr['cas_number'],
-                    'chemical_name' => $lr['chemical_name'],
-                    'toxicity_type' => $lr['toxicity_type'],
-                    'effective_pct' => $eff,
-                    'is_trace'      => ($eff !== null) ? ($eff < $autoThreshold) : false,
-                    'is_trade_secret' => isset($p65TsCas[$lr['cas_number']]),
-                ];
-                $p65AutoCasSet[$lr['cas_number']] = true;
-            }
-        }
-
-        // ── Manual section: load existing prop65_data, skipping entries
-        //    whose CAS is in the Auto section (those are duplicates and
-        //    will be pruned on save).
-        $prop65Data = [];
-        if (!empty($item['prop65_data'])) {
-            $decoded = json_decode($item['prop65_data'], true);
-            if (is_array($decoded)) {
-                if (array_is_list($decoded) || $decoded === []) {
-                    $prop65Data = $decoded;
-                } else {
-                    $prop65Data = [$decoded];
-                }
-            }
-        }
-        // Redirect-back: rebuild manual rows from the submitted POST so a
-        // validation error doesn't wipe them. Non-override rows only post
-        // CAS (name/tox are locked + re-derived from prop65_list on render);
-        // override rows post their typed name + toxicity checkboxes.
-        if ($hasOld && isset($old['p65_cas_number']) && is_array($old['p65_cas_number'])) {
-            $prop65Data = [];
-            $p65ToxMap = [
-                'p65_tox_cancer'              => 'cancer',
-                'p65_tox_developmental'       => 'developmental',
-                'p65_tox_reproductive'        => 'reproductive',
-                'p65_tox_female_reproductive' => 'female reproductive',
-                'p65_tox_male_reproductive'   => 'male reproductive',
-            ];
-            foreach ($old['p65_cas_number'] as $k => $casVal) {
-                $types = [];
-                foreach ($p65ToxMap as $field => $label) {
-                    if (!empty($old[$field][$k])) { $types[] = $label; }
-                }
-                $prop65Data[] = [
-                    'cas_number'     => (string) $casVal,
-                    'chemical_name'  => (string) ($old['p65_chemical_name'][$k] ?? ''),
-                    'toxicity_types' => implode(',', $types),
-                    'is_trace'       => !empty($old['p65_is_trace'][$k]) ? 1 : 0,
-                    'is_override'    => !empty($old['p65_is_override'][$k]) ? 1 : 0,
-                ];
-            }
-        }
-        // Backward compat: if no JSON data but old fields exist, build one entry
-        if (!$hasOld && empty($prop65Data) && !empty($item['is_prop65']) && !empty($item['prop65_chemical_name'])) {
-            $prop65Data = [[
-                'chemical_name'  => $item['prop65_chemical_name'],
-                'cas_number'     => '',
-                'toxicity_types' => $item['prop65_toxicity_types'] ?? '',
-            ]];
-        }
-        // Hide any entry whose CAS is covered by the Auto section.
-        $prop65Data = array_values(array_filter($prop65Data, function ($e) use ($p65AutoCasSet) {
-            $cas = trim((string) ($e['cas_number'] ?? ''));
-            return $cas === '' || !isset($p65AutoCasSet[$cas]);
-        }));
+        // ── Prop 65 listing (Prop65TraceService, the one source of this
+        //    rule: the Prop 65 Lookup page and the Prop 65 shipping report
+        //    read the same listing). Auto rows: every constituent whose CAS
+        //    is on prop65_list, with the list's name + toxicity types; trace
+        //    from the constituent's effective percentage vs the
+        //    admin-configured threshold (default 0.1 %); trade-secret badge.
+        //    Manual rows: the stored prop65_data entries (legacy single
+        //    entry as a fallback), skipping any whose CAS is in the Auto
+        //    section (duplicates, pruned on save). Redirect-back: the manual
+        //    rows come from the submitted POST so a validation error doesn't
+        //    wipe them (non-override rows post only the CAS; name/tox are
+        //    re-derived from prop65_list on render).
+        $p65Listing    = \SDS\Services\Prop65TraceService::editPageListing($item ?? null, $constituents ?? [], $hasOld ? $old : null);
+        $p65AutoRows   = $p65Listing['auto'];
+        $autoThreshold = $p65Listing['threshold'];
+        $p65ManualRows = $p65Listing['manual'];
         ?>
 
         <!-- Auto section: derived from constituents + prop65_list -->
@@ -864,30 +769,6 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
             are pruned on save — let the Auto section handle those.
         </p>
 
-        <?php
-        // Pre-fetch prop65_list rows for any existing CAS we're about
-        // to render so non-override rows can show the authoritative
-        // name + toxicity instead of whatever was typed long ago.
-        $manualCasList = [];
-        foreach ($prop65Data as $p65) {
-            $c = trim((string) ($p65['cas_number'] ?? ''));
-            if ($c !== '') { $manualCasList[$c] = true; }
-        }
-        $p65ListByCas = [];
-        if (!empty($manualCasList)) {
-            $db2 = \SDS\Core\Database::getInstance();
-            $casArr2 = array_keys($manualCasList);
-            $ph2     = implode(',', array_fill(0, count($casArr2), '?'));
-            foreach ($db2->fetchAll(
-                "SELECT cas_number, chemical_name, toxicity_type
-                   FROM prop65_list WHERE cas_number IN ({$ph2})",
-                $casArr2
-            ) as $lr) {
-                $p65ListByCas[$lr['cas_number']] = $lr;
-            }
-        }
-        ?>
-
         <table class="table table-sm" id="prop65Table">
             <thead>
                 <tr>
@@ -899,21 +780,16 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
                 </tr>
             </thead>
             <tbody id="prop65Body">
-            <?php if (!empty($prop65Data)): ?>
-                <?php foreach ($prop65Data as $pi => $p65):
-                    $entryCas   = trim((string) ($p65['cas_number'] ?? ''));
-                    $entryOver  = !empty($p65['is_override']);
-                    $listMatch  = (!$entryOver && isset($p65ListByCas[$entryCas])) ? $p65ListByCas[$entryCas] : null;
+            <?php if (!empty($p65ManualRows)): ?>
+                <?php foreach ($p65ManualRows as $pi => $p65Row):
+                    $p65        = $p65Row['entry'];
+                    $entryCas   = $p65Row['cas_number'];
+                    $entryOver  = $p65Row['is_override'];
 
-                    // Non-override rows: prefer prop65_list's values for
-                    // display. Override rows: use whatever was stored.
-                    $displayName = $listMatch !== null
-                        ? $listMatch['chemical_name']
-                        : (string) ($p65['chemical_name'] ?? '');
-                    $displayTypesRaw = $listMatch !== null
-                        ? (string) $listMatch['toxicity_type']
-                        : (string) ($p65['toxicity_types'] ?? '');
-                    $existingTypes = \SDS\Services\Prop65Service::normaliseTypes($displayTypesRaw);   // #47 'Cancer' ticks the box
+                    // Non-override rows: prop65_list's values for display.
+                    // Override rows: whatever was stored.
+                    $displayName   = $p65Row['display_name'];
+                    $existingTypes = $p65Row['display_types'];   // #47 'Cancer' ticks the box
                     $inputsLocked = !$entryOver;
                     $lockAttr = $inputsLocked ? ' readonly' : '';
                     $cbLockAttr = $inputsLocked ? ' disabled' : '';

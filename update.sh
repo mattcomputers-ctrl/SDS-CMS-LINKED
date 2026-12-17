@@ -776,6 +776,36 @@ else
 fi
 
 # ============================================================
+# Step 11e: Prop 65 Lookup cache warm-up cron job (2026-12-16)
+# ============================================================
+# Hourly at :40 (after the CMS sync at :07): items whose data changed are
+# run through the SDS rules again, so the Prop 65 Lookup page and the Prop 65
+# shipping report answer fast. Without it the page is still right (it
+# recomputes what is stale), only slower. A deploy that changes the SDS code
+# makes every stored result stale, so a warm-up also starts now, in the
+# background (it holds a lock; the hourly run skips while it works), with
+# --ignore-blackout so it runs even inside a cron blackout window (it
+# computes only what is stale; --force would empty the cache).
+print_step "Checking Prop 65 Lookup warm-up cron job..."
+if crontab -u www-data -l 2>/dev/null | grep -q 'cron/prop65-lookup-warm.php'; then
+    print_success "Prop 65 Lookup warm-up cron job already installed."
+else
+    print_step "Installing Prop 65 Lookup warm-up cron job (hourly at :40)..."
+    ( crontab -u www-data -l 2>/dev/null; echo "# Prop 65 Lookup: keep the result cache warm (hourly)"; echo "40 * * * * cd $INSTALL_DIR && /usr/bin/php cron/prop65-lookup-warm.php >> storage/logs/prop65-lookup-warm.log 2>&1" ) | crontab -u www-data - 2>/dev/null
+    print_success "Prop 65 Lookup warm-up cron job installed."
+fi
+if [ -f "$INSTALL_DIR/cron/prop65-lookup-warm.php" ]; then
+    print_step "Warming the Prop 65 Lookup cache in the background (log: storage/logs/prop65-lookup-warm.log)..."
+    # The log must belong to www-data: the hourly cron line (run as www-data)
+    # appends to it. This script runs as root, so the file is created and
+    # handed over first, and the redirection is opened by www-data itself.
+    WARM_LOG="$INSTALL_DIR/storage/logs/prop65-lookup-warm.log"
+    mkdir -p "$INSTALL_DIR/storage/logs"
+    touch "$WARM_LOG" && chown www-data:www-data "$WARM_LOG" || true
+    ( cd "$INSTALL_DIR" && nohup runuser -u www-data -- sh -c 'exec /usr/bin/php cron/prop65-lookup-warm.php --ignore-blackout >> storage/logs/prop65-lookup-warm.log 2>&1' >/dev/null 2>&1 & ) || true
+fi
+
+# ============================================================
 # Step 12: Verification
 # ============================================================
 print_header "Step 12: Post-Update Verification"

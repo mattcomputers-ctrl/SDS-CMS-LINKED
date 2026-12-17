@@ -200,6 +200,9 @@ class App
         $router->post('/reports/export-sds',     'ReportController@exportShippedSds');
         $router->get('/reports/customers',       'ReportController@customers');
 
+        // ── Prop 65 Lookup (2026-12-16): items that trip Prop 65, by CAS or by code (Reports read access) ──
+        $router->get('/prop65-lookup',           'Prop65LookupController@index');
+
         // ── Product Aliases (read-only — synced from CMS) ───────────────
         $router->get('/aliases',                 'AliasController@index');
 

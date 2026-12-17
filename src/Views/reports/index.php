@@ -67,7 +67,7 @@
             <button type="submit" class="btn btn-primary" formaction="/reports/generate" formmethod="POST">Download CSV</button>
             <button type="submit" class="btn btn-primary" formaction="/reports/generate-pdf" formmethod="POST">Download PDF</button>
             <button type="submit" class="btn btn-outline" formaction="/reports/prop65" formmethod="POST"
-                    title="Items shipped in the date range that carry a Prop 65 warning, with the triggering chemicals and concentrations">Prop 65 Report (CSV)</button>
+                    title="Items shipped in the date range whose raw materials list a Prop 65 chemical (auto-detected or manual entry), with the raw materials, concentrations and whether the SDS prints the Prop 65 warning">Prop 65 Report (CSV)</button>
             <button type="submit" class="btn btn-outline" formaction="/reports/prop65-pdf" formmethod="POST"
                     title="Printable PDF version of the Prop 65 report">Prop 65 Report (PDF)</button>
             <?php if (can_read('order_history_report')): ?>

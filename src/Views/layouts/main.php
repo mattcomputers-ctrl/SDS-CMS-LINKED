@@ -56,6 +56,7 @@
                     <?php endif; ?>
                     <?php if (can_read('reports')): ?>
                     <li><a href="/reports" class="<?= str_starts_with($_SERVER['REQUEST_URI'] ?? '', '/reports') ? 'active' : '' ?>"><span class="menu-icon">&#128202;</span> Reports</a></li>
+                    <li><a href="/prop65-lookup" class="<?= str_starts_with($_SERVER['REQUEST_URI'] ?? '', '/prop65-lookup') ? 'active' : '' ?>"><span class="menu-icon">&#128270;</span> Prop 65 Lookup</a></li>
                     <?php endif; ?>
 
                     <!-- SDS — everything SDS-document-related -->
@@ -104,7 +105,7 @@
                     <li><a href="/exempt-vocs" class="<?= str_starts_with($_SERVER['REQUEST_URI'] ?? '', '/exempt-vocs') ? 'active' : '' ?>"><span class="menu-icon">&#127811;</span> Exempt VOC Library</a></li>
                     <?php endif; ?>
                     <?php if (can_read('prop65_list')): ?>
-                    <li><a href="/prop65" class="<?= str_starts_with($_SERVER['REQUEST_URI'] ?? '', '/prop65') ? 'active' : '' ?>"><span class="menu-icon">&#128203;</span> Prop 65 List</a></li>
+                    <li><a href="/prop65" class="<?= str_starts_with($_SERVER['REQUEST_URI'] ?? '', '/prop65') && !str_starts_with($_SERVER['REQUEST_URI'] ?? '', '/prop65-lookup') ? 'active' : '' ?>"><span class="menu-icon">&#128203;</span> Prop 65 List</a></li>
                     <?php endif; ?>
                     <?php if (can_read('hap_list')): ?>
                     <li><a href="/haps" class="<?= str_starts_with($_SERVER['REQUEST_URI'] ?? '', '/haps') ? 'active' : '' ?>"><span class="menu-icon">&#127981;</span> HAP List</a></li>

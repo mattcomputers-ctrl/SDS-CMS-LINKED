@@ -519,13 +519,14 @@ All five checks should print "OK".
 
 ## 8. Cron Job Configuration
 
-The installers set up the `cms-sync.php`, `housekeeping.php` and `daily-notifications.php` lines for the `www-data` user, and `update.sh` adds any of them that is missing. `scheduled_backup.php` is optional and is never added for you: add its line (below, also shown on Admin → Backups) if you enable scheduled backups.
+The installers set up the `cms-sync.php`, `housekeeping.php`, `daily-notifications.php` and `prop65-lookup-warm.php` lines for the `www-data` user, and `update.sh` adds any of them that is missing. `scheduled_backup.php` is optional and is never added for you: add its line (below, also shown on Admin → Backups) if you enable scheduled backups.
 
 | Script                 | Purpose                                             | Schedule                    |
 |------------------------|-----------------------------------------------------|-----------------------------|
 | `cms-sync.php`         | Imports items, formulas, aliases and shipments from CMS; runs the automatic bulk publish | Hourly, at :07 |
 | `housekeeping.php`     | Purges routine audit rows (bulk publish, downloads, logins) past `cron.log_retention_days`, old refresh logs, temp files, expired bulk exports, and files left by killed bulk publish runs. Review records and other history are never purged. | Daily at 4:00 AM (server time) |
 | `daily-notifications.php` | The 2am "Missing information" / unsent-shipments email to users with a notification ticked on Admin → Users | Hourly at :15 (it sends at the first run at or after 2am America/Chicago, whatever the server time zone) |
+| `prop65-lookup-warm.php` | Keeps the Prop 65 Lookup result cache (migration 073) up to date: items whose data changed are run through the SDS rules again, so the Prop 65 Lookup page and the Prop 65 shipping report answer fast. Without it they are still right, only slower. `--stats` shows the counts. | Hourly, at :40 |
 | `scheduled_backup.php` | Optional: scheduled backups and FTP upload, set on Admin → Backups | Hourly (the script decides when to run) |
 
 (`refresh-federal.php` and `refresh-sara.php` were removed in March 2026; delete any crontab lines that still call them.)
@@ -547,6 +548,8 @@ Add the following entries:
 7 * * * * cd /var/www/sds-system && /usr/bin/php cron/cms-sync.php >> storage/logs/cms-sync.log 2>&1
 # Daily notifications (hourly check; email at 2am America/Chicago)
 15 * * * * cd /var/www/sds-system && /usr/bin/php cron/daily-notifications.php >> storage/logs/cron-notifications.log 2>&1
+# Prop 65 Lookup: keep the result cache warm (hourly)
+40 * * * * cd /var/www/sds-system && /usr/bin/php cron/prop65-lookup-warm.php >> storage/logs/prop65-lookup-warm.log 2>&1
 # Optional: scheduled backups (hourly; only if enabled on Admin -> Backups)
 0 * * * * cd /var/www/sds-system && /usr/bin/php cron/scheduled_backup.php >> storage/logs/cron-backup.log 2>&1
 ```

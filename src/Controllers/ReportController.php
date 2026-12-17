@@ -10,6 +10,7 @@ use SDS\Models\FinishedGood;
 use SDS\Models\RawMaterial;
 use SDS\Services\FormulaCalcService;
 use SDS\Services\HAPService;
+use SDS\Services\Prop65TraceService;
 use SDS\Services\SARA313Service;
 use SDS\Services\ReportPDFService;
 
@@ -587,8 +588,9 @@ class ReportController
 
     /**
      * POST /reports/prop65 — items shipped to a customer in a date range
-     * that carry a Prop 65 warning, with the triggering chemical(s) and
-     * their concentration in each item.
+     * whose raw materials list a Prop 65 chemical, with the chemical(s),
+     * their concentration in each item, the raw material(s) that list them
+     * and whether the item's SDS prints the Prop 65 warning for them.
      */
     public function prop65(): void
     {
@@ -628,6 +630,29 @@ class ReportController
         exit;
     }
 
+    /**
+     * Owner, 2026-12-16: "It should list anything that has prop65 listed on
+     * the raw material edit page that is auto detected from composition or
+     * manually entered." Prop65TraceService is the one rule (the Prop 65
+     * Lookup page uses it too): every Prop 65 chemical a raw material in the
+     * item lists (auto at any %, or a manual entry), carbon black / TiO2 in a
+     * liquid included but marked "bound in liquid: no Prop 65 warning on the
+     * SDS", and the SDS column computed with the SDS code. Selection, the
+     * merge by pack-stripped code, the chemical summary, the unevaluated list
+     * and the No SDS required skip are as before. Each shipped code resolves
+     * as on the lookup page (Prop65TraceService::shipmentTargets): as the
+     * send path resolves it (aliases, finished good codes), except that the
+     * code of a resale raw material itself gets that raw material's own
+     * resale SDS (the send path would take a sibling's published sheet
+     * first), and a private label custom code (which the send path does not
+     * handle) gets its private label item; resale items and private
+     * label custom codes are now evaluated (their SDS) instead of listed as
+     * unevaluated (a custom code several active private label items share:
+     * each of them, labelled with its manufacturer and finished good); a
+     * plain raw material (no resale SDS of its own) still is.
+     * A resale pack variant folded into another raw material's item (same
+     * data) is named as shipped ("RS500-5 (same data as RS500-1)").
+     */
     private function buildProp65Data(): ?array
     {
         $db = Database::getInstance();
@@ -660,15 +685,9 @@ class ReportController
             redirect('/reports');
         }
 
-        // Prop 65 membership: CAS → listing name + toxicity types
-        $p65Map = [];
-        foreach ($db->fetchAll("SELECT cas_number, chemical_name, toxicity_type FROM prop65_list") as $r) {
-            $p65Map[$r['cas_number']] = $r;
-        }
-
-        $calcService   = new FormulaCalcService();
-        $resolvedCodes = [];
-        $triggerCache  = [];   // product code → list of triggering chemicals (or null = could not evaluate)
+        Prop65TraceService::ensureMemory();
+        $trace         = new Prop65TraceService($db);
+        $resolved      = [];   // shipped code → what it gets (Prop65TraceService::shipmentTargets) + product code
         $reportRows    = [];
         $unevaluated   = [];
         $chemSummary   = [];
@@ -676,13 +695,38 @@ class ReportController
         // chemistry to evaluate, so they are not listed as "could not be evaluated".
         $noSdsBases    = RawMaterial::sdsNotRequiredBases($db);
 
-        // Merge shipment lines by item with the pack extension stripped —
-        // pack variants (Y1011-50, Y1011-84) are the same product, so they
-        // collapse into one row keyed by the base code with total quantity.
-        $items = [];
+        // Each shipment line resolves to the SDS it gets (an alias, a finished
+        // good, a private label custom code, a resale item:
+        // Prop65TraceService::shipmentTargets). A private label custom code
+        // that several active private label items share counts as shipping
+        // each of them (one row group per item, labelled with its manufacturer
+        // and finished good, each with the line's quantity). Lines are merged
+        // by item with the pack extension stripped — pack variants (Y1011-50,
+        // Y1011-84) are the same product, so they collapse into one row keyed
+        // by the base code with total quantity — except that a private label
+        // custom code, or a resale pack variant whose data differs, keeps its
+        // own code, and lines of one stripped code that resolve to different
+        // products are never merged: each keeps its own codes.
+        $groups = [];   // shown code → chemistry source ('' = none) → line info
         foreach ($shipments as $row) {
-            $rawCode  = !empty($row['item_name']) ? $row['item_name'] : $row['item_code'];
-            $itemCode = $this->stripPackExtension($rawCode);
+            $rawCode = (string) (!empty($row['item_name']) ? $row['item_name'] : $row['item_code']);
+            if (!isset($resolved[$rawCode])) {
+                // Resolve from the original code — aliases store the pack
+                // extension, so the unstripped form matches more reliably.
+                $product = $this->resolveToProductCode($rawCode, $db) ?? $this->stripPackExtension($rawCode);
+                $resolved[$rawCode] = [];
+                // One target, or (a private label custom code several active private
+                // label items share) one per item, each shown with its manufacturer
+                // and finished good: the shipment counts as shipping all of them.
+                foreach ($trace->shipmentTargets($rawCode) as $r) {
+                    $resolved[$rawCode][] = [
+                        'source'  => $r['source'],
+                        'rm'      => $r['rm'],   // resale: the raw material whose own resale SDS it is
+                        'shown'   => $r['display'] ?? $this->stripPackExtension($rawCode),
+                        'product' => $product,
+                    ];
+                }
+            }
 
             $description = '';
             if (!empty($row['item_name']) && $row['item_name'] !== $row['item_code']) {
@@ -692,118 +736,104 @@ class ReportController
                 $description = $row['item_description'] ?? '';
             }
 
-            if (!isset($items[$itemCode])) {
-                $items[$itemCode] = ['description' => $description, 'qty' => 0.0, 'raw_code' => $rawCode];
+            $lineDone = [];
+            foreach ($resolved[$rawCode] as $res) {
+                $src = (string) ($res['source'] ?? '');
+                if (isset($lineDone[$res['shown']][$src])) {
+                    continue;   // two registrations of one item (same code, manufacturer and finished good): counted once
+                }
+                $lineDone[$res['shown']][$src] = true;
+                if (!isset($groups[$res['shown']][$src])) {
+                    $groups[$res['shown']][$src] = ['description' => $description, 'qty' => 0.0, 'source' => $res['source'],
+                                                    'product' => $res['product'], 'codes' => [], 'rms' => []];
+                }
+                $g = &$groups[$res['shown']][$src];
+                if ($g['description'] === '' && $description !== '') {
+                    $g['description'] = $description;
+                }
+                $g['qty'] += (float) $row['qty_shipped'];
+                $g['codes'][strtoupper(trim($rawCode))] = trim($rawCode);
+                if ($res['rm'] !== null) {
+                    $g['rms'][(int) $res['rm']] = true;
+                }
+                unset($g);
             }
-            if ($items[$itemCode]['description'] === '' && $description !== '') {
-                $items[$itemCode]['description'] = $description;
+        }
+        $items = [];
+        foreach ($groups as $shown => $bySource) {
+            if (count($bySource) === 1) {
+                $items[(string) $shown] = reset($bySource);
+                continue;
             }
-            $items[$itemCode]['qty'] += (float) $row['qty_shipped'];
+            foreach ($bySource as $g) {   // one stripped code, different products: each under its own code(s)
+                $codes = array_values($g['codes']);
+                sort($codes, SORT_STRING);
+                $items[implode(', ', $codes)] = $g;
+            }
         }
         ksort($items);
 
+        @set_time_limit(0);   // items whose data changed are run through the SDS rules again
+        $chemistry = $trace->chemistries(array_values(array_unique(array_filter(array_column($items, 'source')))))['results'];
+
         foreach ($items as $itemCode => $info) {
             // PHP turns an all-digit array key (e.g. pail "5562") into an int;
-            // the resolvers and baseKey() take strings (strict_types).
-            $itemCode = (string) $itemCode;
+            // baseKey() and the PDF's text helpers take strings (strict_types).
+            $itemCode    = (string) $itemCode;
             $description = $info['description'];
+            $productCode = (string) $info['product'];
+            $source      = $info['source'];
 
-            // Resolve from the original code — aliases store the pack
-            // extension, so the unstripped form matches more reliably.
-            if (!isset($resolvedCodes[$itemCode])) {
-                $resolvedCodes[$itemCode] = $this->resolveToProductCode((string) $info['raw_code'], $db)
-                    ?? $itemCode;
-            }
-            $productCode = (string) $resolvedCodes[$itemCode];
-
-            if (!array_key_exists($productCode, $triggerCache)) {
-                $triggerCache[$productCode] = null;
-                try {
-                    $fg = FinishedGood::findByProductCode($productCode);
-                    if ($fg !== null) {
-                        $calc = $calcService->calculate((int) $fg['id']);
-
-                        // Airborne/unbound particles override — same rule as
-                        // SDS generation: inhalation-only CAS (settings) are
-                        // suppressed when the product contains any non-powder,
-                        // non-solid ingredient, because the particulate is
-                        // bound and no longer airborne.
-                        $inhalationOnly = \SDS\Services\SDSGenerator::getInhalationOnlyCas();
-                        $hasNonPowder = false;
-                        foreach (($calc['formula_props']['enriched_lines'] ?? []) as $line) {
-                            $state = strtolower((string) ($line['physical_state'] ?? ''));
-                            if ($state !== 'powder' && $state !== 'solid') {
-                                $hasNonPowder = true;
-                                break;
-                            }
-                        }
-
-                        $triggers = [];
-                        foreach ($calc['composition'] as $c) {
-                            $cas = $c['cas_number'] ?? '';
-                            if ($cas !== '' && $hasNonPowder && isset($inhalationOnly[$cas])) {
-                                continue;
-                            }
-                            if ($cas !== '' && isset($p65Map[$cas])) {
-                                $triggers[] = [
-                                    'cas'      => $cas,
-                                    'name'     => $p65Map[$cas]['chemical_name'],
-                                    'toxicity' => $p65Map[$cas]['toxicity_type'] ?? '',
-                                    'pct'      => (float) ($c['concentration_pct'] ?? 0.0),
-                                ];
-                            }
-                        }
-                        usort($triggers, fn($a, $b) => $b['pct'] <=> $a['pct']);
-                        $triggerCache[$productCode] = $triggers;
-                    }
-                } catch (\Throwable $e) {
-                    // leave null — reported as "could not evaluate"
-                }
-            }
-
-            $triggers = $triggerCache[$productCode];
-
-            if ($triggers === null) {
+            if ($source === null) {
                 if (isset($noSdsBases[RawMaterial::baseKey($productCode)])) {
                     continue; // marked No SDS required: nothing to evaluate
                 }
                 $unevaluated[$itemCode] = $description;
                 continue;
             }
-            if (empty($triggers)) {
-                continue; // no Prop 65 warning for this item
-            }
 
-            foreach ($triggers as $t) {
+            // No row: none of its raw materials lists a Prop 65 chemical.
+            $chemicals = $chemistry[$source]['chemicals'];
+            if (str_starts_with((string) $source, 'rm:') && !empty($info['rms'])) {
+                // A resale pack variant shipped that is folded into this item (same data): named as shipped.
+                $chemicals = $trace->relabelFoldedVariants($chemicals, (int) substr((string) $source, 3), array_keys($info['rms']));
+            }
+            foreach ($chemicals as $c) {
                 $reportRows[] = [
-                    'item_code'    => $itemCode,
-                    'description'  => $description,
-                    'qty_shipped'  => $info['qty'],
-                    'chem_name'    => $t['name'],
-                    'cas'          => $t['cas'],
-                    'toxicity'     => $t['toxicity'],
-                    'pct'          => $t['pct'],
+                    'item_code'     => $itemCode,
+                    'description'   => $description,
+                    'qty_shipped'   => $info['qty'],
+                    'chem_name'     => Prop65TraceService::chemicalLabel($c),
+                    'cas'           => $c['cas'],
+                    'toxicity'      => $c['toxicity'],
+                    'pct'           => (float) ($c['conc'] ?? 0.0),
+                    'pct_display'   => Prop65TraceService::formatPct($c['conc'], Prop65TraceService::UNKNOWN_PCT_PLAIN) . ($c['conc_basis'] === 'raw material' ? ' (raw material)' : ''),
+                    'raw_materials' => implode('; ', array_map([Prop65TraceService::class, 'sourceText'], $c['sources'])),
+                    'sds'           => $c['sds']['text'],
+                    'sds_named'     => $c['sds']['named'],
                 ];
-                if (!isset($chemSummary[$t['cas']])) {
-                    $chemSummary[$t['cas']] = ['name' => $t['name'], 'toxicity' => $t['toxicity'], 'items' => []];
+                $sumKey = $c['cas'] !== '' ? $c['cas'] : $c['name'];
+                if (!isset($chemSummary[$sumKey])) {
+                    // A chemical on the Prop 65 list is summarised under the list's name and
+                    // toxicity: one item's Override or name-only entry can show its typed name
+                    // and types on its own rows (as its SDS prints them), not on the summary.
+                    $onList = !empty($c['on_list']);
+                    $chemSummary[$sumKey] = [
+                        'name'      => $onList && (string) ($c['list_name'] ?? '') !== '' ? (string) $c['list_name'] : $c['name'],
+                        'cas'       => $c['cas'],
+                        // the list row's toxicity even when it is blank: never one item's typed types
+                        'toxicity'  => $onList ? (string) ($c['list_toxicity'] ?? '') : $c['toxicity'],
+                        'items'     => [],
+                        'sds_items' => [],
+                    ];
                 }
-                $chemSummary[$t['cas']]['items'][$itemCode] = true;
+                $chemSummary[$sumKey]['items'][$itemCode] = true;
+                if ($c['sds']['named']) {
+                    $chemSummary[$sumKey]['sds_items'][$itemCode] = true;
+                }
             }
         }
 
-        $fmtPct = function (float $pct): string {
-            if ($pct <= 0.0) {
-                return 'trace';
-            }
-            if ($pct < 0.01) {
-                return 'trace (<0.01%)';
-            }
-            return rtrim(rtrim(number_format($pct, 4, '.', ''), '0'), '.') . '%';
-        };
-        foreach ($reportRows as &$r) {
-            $r['pct_display'] = $fmtPct($r['pct']);
-        }
-        unset($r);
         uasort($chemSummary, fn($a, $b) => count($b['items']) <=> count($a['items']));
 
         return [
@@ -829,14 +859,16 @@ class ReportController
         fputcsv($output, ['Customer:', $data['customer_value']], escape: '\\');
         fputcsv($output, ['Date Range:', $data['date_from'] . ' to ' . $data['date_to']], escape: '\\');
         fputcsv($output, ['Generated:', date('m/d/Y H:i')], escape: '\\');
+        fputcsv($output, ['Lists:', 'Every shipped item with a raw material that lists a Prop 65 chemical (auto-detected from its composition, or a manual entry). SDS Prop 65 Warning: Yes when the item\'s SDS names the chemical, otherwise why not.'], escape: '\\');
         fputcsv($output, [], escape: '\\');
 
         if (empty($data['rows'])) {
-            fputcsv($output, ['No shipped items carry a Prop 65 warning for this period.'], escape: '\\');
+            fputcsv($output, ['No shipped item has a raw material that lists a Prop 65 chemical for this period.'], escape: '\\');
         } else {
             fputcsv($output, [
                 'Item', 'Description', 'Total Qty Shipped (lbs)',
                 'Prop 65 Chemical', 'CAS Number', 'Toxicity', 'Concentration',
+                'Raw Material(s) Listing It', 'SDS Prop 65 Warning',
             ], escape: '\\');
             foreach ($data['rows'] as $r) {
                 fputcsv($output, [
@@ -847,15 +879,17 @@ class ReportController
                     $r['cas'],
                     $r['toxicity'],
                     $r['pct_display'],
+                    $r['raw_materials'],
+                    $r['sds'],
                 ], escape: '\\');
             }
 
             fputcsv($output, [], escape: '\\');
             fputcsv($output, [], escape: '\\');
             fputcsv($output, ['Prop 65 Chemical Summary'], escape: '\\');
-            fputcsv($output, ['Chemical', 'CAS Number', 'Toxicity', 'Distinct Items Shipped'], escape: '\\');
-            foreach ($data['chem_summary'] as $cas => $s) {
-                fputcsv($output, [$s['name'], $cas, $s['toxicity'], count($s['items'])], escape: '\\');
+            fputcsv($output, ['Chemical', 'CAS Number', 'Toxicity', 'Distinct Items Shipped', 'Items Whose SDS Warns'], escape: '\\');
+            foreach ($data['chem_summary'] as $key => $s) {
+                fputcsv($output, [$s['name'], $s['cas'] ?? $key, $s['toxicity'], count($s['items']), count($s['sds_items'] ?? [])], escape: '\\');
             }
         }
 

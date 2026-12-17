@@ -359,6 +359,188 @@ language, kept when a run ends (finished, workers died or stalled).
 
 ---
 
+## Prop 65 Lookup and the Prop 65 shipping report
+
+Owner, 2026-12-16: "I also need a way to see what items trip prop 65 and
+what raw material contains the CAS number that is tripping prop65. I should
+be able to search by CAS number and see what items trip prop65 because of
+that CAS number. I should also be able to search by internal code or alias
+and see what CAS numbers trip prop65 and what raw materials are listing that
+cas number."
+
+**Prop 65 Lookup** (sidebar, under Reports; needs read access to Reports;
+`/prop65-lookup`). One search box:
+
+- **A CAS number** (`1333-86-4`, `CAS 1333-86-4`, `0001333-86-4` or
+  `1333864`). It shows the Prop 65 list entry (or "not on the Prop 65
+  list"), **Raw materials that list it**, and **Items**: every finished good,
+  resale item and private label item with one of those raw materials, with
+  its aliases, the raw material(s) and sub-components it comes through, the
+  concentration in the item and the **SDS Prop 65 Warning** column.
+- **An item code, alias or customer code**, with or without a pack
+  extension (`R1005-50`, `E1043-5`). It says which item that is and lists
+  every Prop 65 chemical in it with the same columns. A code resolves as the
+  SDS send path resolves it: an alias to its finished good, or to the raw
+  material its alias sheet comes from (the lowest id of the base). A
+  private label custom code, which the send path does not handle, resolves
+  to that private label item (`ACME-100` and `ACME-200` are two items,
+  never merged). One more difference: the code of a resale raw material itself
+  (`RSX-1`) always shows that raw material's own resale SDS. Today the send
+  path takes a published sheet of the same base first (`RSX-5`'s); the
+  page then says so. A pack variant with the same data as another raw
+  material is named as typed ("RS500-5 (same data as RS500-1)"). A pack
+  variant whose data differs is listed on its own and names the base's row
+  ("differs from RSX-1 (the base's row)"). A private label item shows its
+  manufacturer and the finished good it is made from. An inactive finished
+  good, or a private label item made from one, is shown when searched for,
+  marked inactive; it is left out of the lists. An alias of a base marked No
+  SDS required, or of a base with no SDS source, says what it points at. A
+  code that is an alias and also a finished good's own code, a custom
+  code that two private label items share, or an alias or private label
+  custom code that is also the code a resale item is shown under (`RS500`
+  for `RS500-1`), gives a pick list of both. A code whose base is a resale base and that
+  also reads as a private label custom code with a pack extension (`RS710-5`
+  while a private label item has custom code `RS710`) gives a pick list too:
+  the resale item first (the sheet the send path sends, and what the report
+  and the shipped tick box count a shipment of it as), then the private
+  label item.
+- **A raw material code**: its Prop 65 listing and the items it is in. The
+  **Conc. in Item** column shows what that raw material brings into the item
+  (for a manual entry its % of the product, marked "raw material %"), with
+  the item's total next to it when that differs. A resale raw material
+  shows its own resale SDS. A raw material that gets no resale SDS of its
+  own says so: the Prop 65 Report lists a shipment of it under "could not
+  be evaluated".
+- Several matches give a short pick list. A partial code or a description
+  gives "Did you mean". Nothing found says so.
+- **Shipped in the last 3 years** (off by default): only items shipped
+  since then: a shipment of the item's code, a pack variant of it or one of
+  its aliases, resolved as the Prop 65 Report resolves it. A private label
+  item counts only for its own code (`ACME-100` shipped does not mark
+  `ACME-300`). A custom code that several active private label items share
+  (two manufacturers, one code) marks each of them: the shipment does not
+  say which one it was.
+- **Download CSV**: the result as shown, one row per item and chemical.
+
+The rules (one place, `Prop65TraceService`):
+
+- A raw material lists a Prop 65 chemical when its edit page shows it:
+  **Auto-detected (from composition)** (its CAS is on the Prop 65 list, any
+  percentage) or a **Manual entry**. The edit page itself now reads its Prop
+  65 section from the same code.
+- A constituent CAS pasted with a hidden character (a no-break or
+  zero-width space, a BOM, full-width digits) is not shown under
+  Auto-detected on the edit page, but the SDS still matches it to the Prop
+  65 list. The lookup and the report list it too, marked "CAS has hidden
+  characters: not shown on its edit page, the SDS still matches it".
+  Re-enter that CAS on the raw material. When the hidden character is in
+  the Prop 65 list row instead, it says "Prop 65 list CAS has hidden
+  characters": re-enter it on the Prop 65 List page. Such a CAS can also
+  change what the SDS itself prints (carbon black pasted that way is not
+  recognised as bound in a liquid), which the SDS column shows as it is. A
+  **Manual entry** whose CAS has a hidden character is shown with the Prop
+  65 list name and toxicity the SDS prints for it, marked "CAS has hidden
+  characters: its edit page does not match it to the Prop 65 list, the SDS
+  still does" and "Re-enter the CAS on the raw material." (its edit page
+  shows the entry as before, with no name or toxicity filled in). An
+  **Override** entry whose CAS has a hidden character keeps the name and
+  toxicity typed on it (the SDS prints those) and is marked "CAS has hidden
+  characters" with the same fix.
+- One chemical typed two ways in one item (`110-54-3` in one raw material,
+  `110-54-3` with a trailing or no-break space in another) is one row. Its
+  concentration is the sum. The SDS tests each spelling on its own against
+  0.01%, so the column says "below 0.01% in the product" when every one of
+  them is below 0.01%, even if the sum is not.
+- A name-only manual entry (no CAS) whose name is the name of exactly one
+  Prop 65 list chemical (`Lead`; case and spaces ignored) is that chemical:
+  one row per item, counted once in a CAS search and in the report's
+  chemical summary (under the Prop 65 list name and toxicity). The SDS
+  prints it once when the name is typed exactly as on the list; typed in
+  other capitals (`LEAD`) the SDS prints that spelling as well.
+- An item none of whose raw materials lists anything is left out of the
+  lists. Its own page still runs the SDS before it says "its SDS prints no
+  Prop 65 warning".
+- The **SDS Prop 65 Warning** column is what the SDS says today, worked out
+  with the SDS code from the current formula and raw material data, published
+  or not. **Yes** means the warning names the chemical; **Yes (trace)** with
+  the trace mark. Otherwise it says why: "below 0.01% in the product",
+  "bound in liquid: no Prop 65 warning on the SDS" (carbon black, titanium
+  dioxide and the other inhalation-only CAS in Admin Settings, in a product
+  with a liquid raw material), "trade secret: SDS publishing is blocked",
+  "not on the Prop 65 list and Override is not ticked", "CAS entered as
+  0050-00-0 does not match the Prop 65 list entry 50-00-0 (re-enter it on
+  the raw material)", "could not be evaluated: …" and a few others. An
+  Override entry that gives carbon black another name is printed by the SDS
+  even in a liquid, so it is "Yes".
+- A chemical brought in only by an **Override** entry shows the name and
+  toxicity typed on that entry, as the SDS prints them (with "Override
+  entry; on the Prop 65 list as …" when its CAS is on the list).
+- Concentration in the item: the SDS composition value. For a manual entry
+  it is the raw material's percentage of the product (marked "raw material
+  %"), as the SDS uses it.
+- Items: active finished goods with a current formula, resale items and
+  active private label items (same result as their finished good). A resale
+  item is one per code before the `-`: the raw material its aliases get. A
+  pack variant with the same Prop 65 data is folded into it ("Same Prop 65
+  data"); one whose data differs gets a row of its own (its own resale SDS).
+  Items whose base is marked No SDS required are left out.
+
+**Prop 65 Report (CSV / PDF)** on the Reports page now uses the same rules.
+Owner, 2026-12-16: "It should list anything that has prop65 listed on the
+raw material edit page that is auto detected from composition or manually
+entered." Every shipped item with such a raw material is listed, including
+carbon black and titanium dioxide in a liquid (marked "bound in liquid: no
+Prop 65 warning on the SDS"; owner: "List them, marked"). New columns: **Raw
+Material(s) Listing It** and **SDS Prop 65 Warning**; the chemical summary
+adds **Items Whose SDS Warns**. Each shipped code resolves as on the page:
+as the SDS send path picks the sheet (aliases, finished good codes), except
+that a shipped resale raw material is evaluated with its own resale SDS (its
+own data), and a private label custom code (which the send path does not
+handle) gets its private label item. A code whose base is a resale base
+(`RS710-5`) is the resale item even when it also reads as a private label
+custom code with a pack extension (`RS710`), because that is the sheet the
+send path sends. Resale items and private label custom
+codes are now evaluated instead of being listed as "could not be evaluated";
+a plain raw material still is. A custom code that several active private
+label items share counts as shipping each of them: the report lists each,
+labelled with its manufacturer and the finished good it is made from
+("DUPPL (Acme, made from E1043)"), each with the code's full quantity,
+because the shipment does not say which one it was. Pack variants still
+merge into one row, but a private label custom code keeps its own code, and
+codes that resolve to different products are never merged. A resale pack
+variant shipped with the same data as another raw material is named as
+shipped ("RS500-5 (same data as RS500-1)"). An unknown concentration shows
+"n/a" in the CSV and PDF.
+
+**Speed.** Running a product through the SDS rules takes a fraction of a
+second, so results are stored in `prop65_trace_cache` (migration 073) with a
+fingerprint of everything they depend on. When anything changes (a formula, a
+raw material, the Prop 65 list or settings, the SDS code or the English Prop
+65 warning wording after a deploy), the next page load works it out again
+before it shows it. Codes and names (raw material, sub-component) are never
+taken from the cache, so a renamed code shows at once. If many items changed,
+the page says "Working…" and reloads itself until it is done.
+`cron/prop65-lookup-warm.php` does that work ahead of time (hourly at :40,
+skipped inside a cron blackout window; `update.sh` also starts one run after
+a deploy, as www-data, with `--ignore-blackout` so it runs inside a
+blackout window too, and makes sure `storage/logs/prop65-lookup-warm.log`
+belongs to www-data so the hourly run can write to it). `--stats` works
+while a warm-up runs. `--ignore-blackout` skips only the blackout check;
+`--force` also runs in a blackout window but empties the cache first.
+
+```bash
+# How many results are fresh / stale (computes nothing)
+cd /var/www/sds-system && sudo -u www-data php cron/prop65-lookup-warm.php --stats
+# Warm now (only stale items; --ignore-blackout runs it inside a cron blackout window too);
+# --force empties the cache and recomputes everything
+sudo -u www-data php cron/prop65-lookup-warm.php --ignore-blackout
+tail -20 storage/logs/prop65-lookup-warm.log
+# The cache is safe to empty at any time
+sdsq 'SELECT COUNT(*), MAX(computed_at), SUM(compute_ms)/1000 AS seconds FROM prop65_trace_cache'
+```
+
+---
+
 ## SDS history pruning
 
 Superseded SDS versions keep their stored snapshot (`sds_versions.snapshot_json`)
@@ -653,6 +835,7 @@ generated by `scripts/build-legacy-override-texts.php` from git history up to
 | `066_rm_tsca_override` | `raw_materials.tsca_status` ENUM('auto','listed','exempt') NOT NULL DEFAULT 'auto', plus `tsca_note`, `tsca_updated_by`, `tsca_updated_at`: per-raw-material TSCA override (supplier certifies every component), set on the raw material's edit page; covers that raw material's CAS numbers. DDL only, guarded and re-runnable; nothing is bumped. Before it runs the Section 15 check ignores it. |
 | `065_bulk_publish_language_progress` | `bulk_publish_jobs.language_progress` TEXT NULL: JSON of each language pass (items, processed, done_at UTC), written by the bulk publish runner for the queue page's "English done". DDL only, guarded and re-runnable. Before it runs, the runner skips recording and the queue page shows "—". |
 | `067_stot_not_specified` | `cas_master.stot_se_not_specified` and `stot_re_not_specified` TINYINT(1) NOT NULL DEFAULT 0: "target organs not specified on the vendor SDS" per exposure type, ticked on the STOT Target Organs tab. Kept only while that exposure type has no organs. The generic statement prints. The substance no longer counts as needing organs (tab filter, badge, dashboard), and a code whose other sources have organs prints generic without the preview warning. DDL only, guarded and re-runnable; nothing is bumped. Before it runs the marks are neither shown, written nor read. |
+| `073_prop65_trace_cache` | `prop65_trace_cache`: the Prop 65 Lookup / Prop 65 report result per item (`fg:<id>`, `rm:<id>`) with a signature of every input; a different signature is recomputed before it is shown. Only a cache: emptying it is always safe. Additive, re-runnable; nothing is bumped. See "Prop 65 Lookup and the Prop 65 shipping report". |
 
 ---
 

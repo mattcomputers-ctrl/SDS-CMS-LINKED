@@ -71,6 +71,7 @@ class AuthMiddleware
      * @var array<string, string>
      */
     private const URI_TO_PAGE_KEY = [
+        '/prop65-lookup'         => 'reports',          // Prop 65 Lookup (2026-12-16): read access to Reports
         '/reports/order-history' => 'order_history_report',
         '/reports/ross'          => 'ross_report',
         '/formulas/mass-replace' => 'rm_mass_replace',

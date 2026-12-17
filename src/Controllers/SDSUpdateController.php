@@ -69,9 +69,10 @@ class SDSUpdateController
         foreach ($grouped as &$group) {
             $fgId = $group['finished_good_id'];
 
-            // Count unique aliases (by base customer code)
+            // Count alias groups (one per alias code without its pack size)
+            $cb = \SDS\Services\PackExtensions::baseColumnSql($db, 'a');   // customer_code before migration 074
             $aliasRow = $db->fetch(
-                "SELECT COUNT(DISTINCT SUBSTRING_INDEX(a.customer_code, '-', 1)) AS cnt
+                "SELECT COUNT(DISTINCT {$cb}) AS cnt
                  FROM aliases a WHERE a.internal_code_base = ?",
                 [$group['product_code']]
             );
@@ -672,7 +673,7 @@ class SDSUpdateController
         ?int $userId
     ): void {
         $aliases = self::deduplicateAliasesByBaseCode($db->fetchAll(
-            "SELECT id, customer_code, description FROM aliases WHERE internal_code_base = ? ORDER BY customer_code",
+            "SELECT id, customer_code, description, internal_code_base FROM aliases WHERE internal_code_base = ? ORDER BY customer_code",
             [$fg['product_code']]
         ));
 
@@ -682,12 +683,11 @@ class SDSUpdateController
 
         foreach ($aliases as $alias) {
             // Alias version BEFORE rendering so the PDFs are named
-            // {alias_code}_v{n}[_{lang}].pdf (meta.sds_version).
-            $lastVersion = $db->fetch(
-                "SELECT MAX(version) AS max_ver FROM sds_versions WHERE alias_id = ?",
-                [(int) $alias['id']]
-            );
-            $nextVersion = ((int) ($lastVersion['max_ver'] ?? 0)) + 1;
+            // {alias_code}_v{n}[_{lang}].pdf (meta.sds_version): the group's
+            // next number, under the group's sheet owner
+            // (AliasPublisher::nextWrite(), as every alias publisher).
+            $next        = \SDS\Services\AliasPublisher::nextWrite($alias, $db);
+            $nextVersion = $next['version'];
             $effectiveDate = \SDS\Services\PublishClock::localDateOfUtc($now);
 
             $aliasLangData = [];
@@ -711,7 +711,7 @@ class SDSUpdateController
 
                 $versionId = $db->insert('sds_versions', [
                     'finished_good_id' => (int) $fg['id'],
-                    'alias_id'         => (int) $alias['id'],
+                    'alias_id'         => $next['alias_id'],
                     'language'         => $lang,
                     'version'          => $nextVersion,
                     'status'           => 'published',
@@ -830,27 +830,9 @@ class SDSUpdateController
         return $results;
     }
 
-    private static function stripPackExtension(string $code): string
-    {
-        $pos = strpos($code, '-');
-        return $pos !== false ? substr($code, 0, $pos) : $code;
-    }
-
+    /** One row per alias group, customer_code = the code its sheet prints (AliasPublisher::dedupeRows()). */
     private static function deduplicateAliasesByBaseCode(array $rows): array
     {
-        $seen = [];
-        $result = [];
-
-        foreach ($rows as $row) {
-            $baseCode = self::stripPackExtension($row['customer_code']);
-            if (isset($seen[$baseCode])) {
-                continue;
-            }
-            $seen[$baseCode] = true;
-            $row['customer_code'] = $baseCode;
-            $result[] = $row;
-        }
-
-        return $result;
+        return \SDS\Services\AliasPublisher::dedupeRows($rows);
     }
 }

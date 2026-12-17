@@ -105,7 +105,17 @@ return [
         'supported_languages'    => ['en', 'es', 'fr', 'de'],
         'block_publish_missing'  => true,    // Block if federal hazard data missing
         'missing_threshold_pct'  => 1.0,     // Block if constituent >= this % lacks data
-        'publish_workers'        => 0,       // 0 = auto (min 8, up to 4× CPU cores); set >0 to override
+        'publish_workers'        => 0,       // 0 = auto (one per CPU core, 4 to 16); set >0 to override
+        'max_sheet_age_months'   => 24,      // 2-year republish: months (0 = off); Admin Settings overrides
+        // Pack sizes a product code or alias can end in: left off the SDS, its
+        // file names and a resale item's GHS label (UV49-9800-50 prints
+        // UV49-9800). Admin Settings ("Pack extensions", seeded by migration
+        // 074) overrides this list.
+        'pack_extensions'        => [
+            '-50', '-3G', '-84', '-2G', '-10', '-54', '-82', '-41', '-80', '-1G', '-S52', '-S82', '-5G', '-5GNR', '-S21',
+            '-55M', '-S40', '-12', '-20', '-1GT', '-23', '-53', '-85', '-55F', '-S20', '-83', '-40', '-ST', '-5GWR', '-22',
+            '-SEM6', '-21', '-5GR', '-30F', '-11', '-13', '-55P', '-5GL', '-5GP', '-30GF', '-55GF', '-51', '-81', '-01QE',
+        ],
     ],
 
     'cron' => [

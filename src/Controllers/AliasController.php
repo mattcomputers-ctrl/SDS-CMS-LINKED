@@ -55,8 +55,9 @@ class AliasController
 
         // Migration 064: alias bases that resolve to a raw material marked
         // "No SDS required" (keys from RawMaterial::baseKey()); no SDS is
-        // made or sent for those aliases.
-        $noSdsBases = \SDS\Models\RawMaterial::sdsNotRequiredBases($db);
+        // made or sent for those aliases. Migration 075: or to an item on the
+        // "No SDS required items" list (packaging, services).
+        $noSdsBases = \SDS\Services\NoSdsItems::bases($db);
 
         // Last sync time
         $lastSync = $db->fetch(

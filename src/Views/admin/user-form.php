@@ -75,7 +75,7 @@ $userGroupId = $userGroupId ?? null;
                     <input type="checkbox" name="notify_missing_info" value="1" <?= $flagOn('notify_missing_info') ? 'checked' : '' ?>>
                     Missing information notification
                 </label>
-                <br><small class="text-muted">A daily email at 2am Central: raw materials missing information (they stop products from being published), products held by a component, and resale items blocked. With access to CAS Determinations, also pending CAS determinations, TSCA items and STOT target organs needing review. No email on a day with nothing to report.</small>
+                <br><small class="text-muted">A daily email at 2am Central: raw materials missing information (they stop products from being published), products held by a component, resale items blocked, and SDSs over 2 years old that bulk publish did not republish. With access to CAS Determinations, also pending CAS determinations, TSCA items and STOT target organs needing review. No email on a day with nothing to report.</small>
             </div>
         </fieldset>
         <?php endif; ?>

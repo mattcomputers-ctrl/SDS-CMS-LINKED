@@ -804,6 +804,114 @@ class GHSHazardData
     ];
 
     /**
+     * The label elements this table gives a hazard class as Section 2 lists
+     * it (class name and category, in any spelling HazardClassAliases
+     * reads; $canonical: the class entry's 'canonical', if any), as
+     * ['h_codes', 'pictograms', 'signal_word'], or null when it cannot tell
+     * (a class or category it does not have, a blank category). The entries
+     * of that class with the same category text, else the same category
+     * (HazardClassAliases::normalizeCategory()), else, for a sub-category,
+     * its category ("Category 1B" of Skin Corrosion: "Category 1
+     * (1A/1B/1C)"); where several entries match ("Category 3" of STOT
+     * Single Exposure: H335 and H336), all of their H-codes and pictograms
+     * and the stronger signal word. Self-reactive is also read by its GHS
+     * and OSHA names ("Self-reactive substances and mixtures",
+     * "Self-reactive chemicals"). Two classes it does not list are known:
+     * Type G of Self-Reactive Substances and of Organic Peroxides has no
+     * label elements (GHS Rev. 9 2.8 / 2.15); OSHA Combustible Dust has the
+     * signal word Warning and no pictogram or H-code (HazCom 2024 Appendix
+     * C). Labels use it (LabelPDFService: "No GHS pictograms required." and
+     * "None required" only where the classification carries none), and so
+     * does SDSReadinessService::hazardOverrideWithoutHCodesWarning().
+     *
+     * @return array{h_codes:list<string>,pictograms:list<string>,signal_word:?string}|null
+     */
+    public static function labelElements(string $class, string $category, ?string $canonical = null): ?array
+    {
+        static $memo = [];
+        $key = $class . "\0" . $category . "\0" . (string) $canonical;
+        if (array_key_exists($key, $memo)) {
+            return $memo[$key];
+        }
+        $class = trim($class);
+        $category = trim($category);
+        if ($canonical === SDSGenerator::COMBUSTIBLE_DUST_CANONICAL || strcasecmp($class, SDSGenerator::COMBUSTIBLE_DUST_CLASS) === 0) {
+            return $memo[$key] = ['h_codes' => [], 'pictograms' => [], 'signal_word' => 'Warning'];
+        }
+        $canon = HazardClassAliases::normalize($class)
+            ?? (($canonical !== null && GHSHazardClass::isValid($canonical)) ? $canonical : null)
+            ?? (preg_match('/^self[\s-]*reactive\b/i', $class) === 1 ? GHSHazardClass::SELF_REACTIVE : null);
+        $cat = HazardClassAliases::normalizeCategory($category);
+        if (preg_match('/^type\s*g$/i', $cat) === 1
+            && ($canon === GHSHazardClass::SELF_REACTIVE || preg_match('/organic\s+peroxide/i', $class) === 1)) {
+            return $memo[$key] = ['h_codes' => [], 'pictograms' => [], 'signal_word' => null];
+        }
+        if ($canon === null || $cat === '') {
+            return $memo[$key] = null;
+        }
+        $entries = array_values(array_filter(self::HAZARD_CLASSIFICATIONS,
+            static fn(array $e): bool => HazardClassAliases::normalize((string) $e['class']) === $canon));
+        $tests = [
+            static fn(array $e): bool => strcasecmp(trim((string) $e['category']), $category) === 0,
+            static fn(array $e): bool => HazardClassAliases::normalizeCategory((string) $e['category']) === $cat,
+        ];
+        if (preg_match('/^(Cat \d+)[A-C]$/', $cat, $m) === 1) {
+            $tests[] = static fn(array $e): bool => HazardClassAliases::normalizeCategory((string) $e['category']) === $m[1];
+        }
+        foreach ($tests as $test) {
+            $found = array_values(array_filter($entries, $test));
+            if ($found === []) {
+                continue;
+            }
+            $strength = ['Danger' => 2, 'Warning' => 1];
+            $out = ['h_codes' => [], 'pictograms' => [], 'signal_word' => null];
+            foreach ($found as $e) {
+                $out['h_codes'] = array_values(array_unique(array_merge($out['h_codes'], array_values($e['h_codes'] ?? []))));
+                $out['pictograms'] = array_values(array_unique(array_merge($out['pictograms'], array_values($e['pictograms'] ?? []))));
+                $sw = $e['signal_word'] ?? null;
+                if ($sw !== null && ($strength[$sw] ?? 0) > ($strength[$out['signal_word'] ?? ''] ?? 0)) {
+                    $out['signal_word'] = $sw;
+                }
+            }
+            return $memo[$key] = $out;
+        }
+        return $memo[$key] = null;
+    }
+
+    /**
+     * Whether an H-code carries a pictogram by default: true when an entry
+     * of this table that has the code has one, false when the entries that
+     * have it have none, null when no entry has it. A combined code
+     * ("H303+H313") carries one when a part does (null when a part is
+     * unknown and none carries one); a sub-code ("H350i", "H360Fd") reads
+     * as its code (H350, H360).
+     */
+    public static function hCodeHasPictogram(string $code): ?bool
+    {
+        static $byCode = null;
+        if ($byCode === null) {
+            $byCode = [];
+            foreach (self::HAZARD_CLASSIFICATIONS as $e) {
+                foreach ($e['h_codes'] ?? [] as $h) {
+                    $byCode[strtoupper((string) $h)] = ($byCode[strtoupper((string) $h)] ?? false) || ($e['pictograms'] ?? []) !== [];
+                }
+            }
+        }
+        $result = false;
+        foreach (explode('+', $code) as $part) {
+            $part = strtoupper(trim($part));
+            $known = $byCode[$part] ?? (preg_match('/^(H\d{3})[A-Z]+$/', $part, $m) === 1 ? ($byCode[$m[1]] ?? null) : null);
+            if ($known === true) {
+                return true;
+            }
+            if ($known === null) {
+                $result = null;
+            }
+        }
+        return $result;
+    }
+
+    /**
      * Get all hazard classifications as a flat array for JSON output.
      */
     public static function all(): array

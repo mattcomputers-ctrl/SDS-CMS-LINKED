@@ -93,6 +93,10 @@ function bp_elapsed(float $seconds): string
 function bp_runOne(Database $db, string $basePath, int $jobId): array
 {
     $start = microtime(true);
+    // The pack extension list as saved now (Admin > Settings): one process
+    // drains every pending job, and alias groups and printed codes follow
+    // the list (\SDS\Services\PackExtensions).
+    \SDS\Services\PackExtensions::resetCache();
 
     echo "\n[" . date('Y-m-d H:i:s') . "] Bulk SDS Publish starting (job #{$jobId})...\n";
 
@@ -122,6 +126,15 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
     if ($incompleteFgs !== [] || $incompleteResale !== []) {
         echo "  Missing languages to complete: " . count($incompleteFgs) . " finished goods, "
             . count($incompleteResale) . " resale items\n";
+    }
+    // 2-year republish (owner, 2026-12-15): due sources are in the counts
+    // above; also what is over the age but not republished, and why. Log
+    // only: nothing new goes into $stats (markCompleted() has no allowlist).
+    foreach (BulkPublishController::ageLogLines(
+        BulkPublishController::ageReport($eligibility, $resaleEligibility, $phoneError),
+        BulkPublishController::maxSheetAgeMonths($db)
+    ) as $ageLine) {
+        echo "  {$ageLine}\n";
     }
 
     $stats = [
@@ -164,11 +177,15 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
 
     $perLanguage = [];
     $completion  = 0;
+    $ageItems    = 0;
     foreach ($workItems as $item) {
         $lang = (string) ($item['language'] ?? '');
         $perLanguage[$lang] = ($perLanguage[$lang] ?? 0) + 1;
         if (!empty($item['completion'])) {
             $completion++;
+        }
+        if (!empty($item['age_due']) && empty($item['completion'])) {
+            $ageItems++;   // new versions only: completing a stopped 2-year run counts as completion
         }
     }
     $langSummary = [];
@@ -179,7 +196,8 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
     }
 
     echo "  Work items:       {$totalItems} (" . implode(', ', $langSummary) . ")"
-        . ($completion > 0 ? ", {$completion} completing missing languages" : '') . "\n";
+        . ($completion > 0 ? ", {$completion} completing missing languages" : '')
+        . ($ageItems > 0 ? ", {$ageItems} for the 2-year republish" : '') . "\n";
     echo "  Publish order:    " . strtoupper(implode(', ', $publishOrder)) . " (private label documents with English)\n";
     echo "  Worker processes: " . count($batches) . "\n";
 

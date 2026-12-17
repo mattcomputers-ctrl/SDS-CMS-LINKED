@@ -143,7 +143,7 @@
                 <strong>Ready to generate an SDS.</strong>
                 Every raw material in this formula has the info it needs.
                 Bulk SDS Publish will include this finished good the next
-                time it runs (provided the current SDS is out of date).
+                time it runs (provided the current SDS is out of date or 2+ years old).
             </div>
         <?php else: ?>
             <div class="alert alert-warning">
@@ -214,13 +214,13 @@
         <?php if (!empty($review['is_resale']) && empty($review['unreviewed']) && !$noSds && empty($review['company_emergency_phone_error']) && can_edit('sds')): ?>
             <form method="POST" action="/sds/resale/<?= (int) $review['resale_rm']['id'] ?>/publish"
                   style="margin-top: 1rem;"
-                  onsubmit="return confirm('Publish SDS for <?= e($review['resale_rm']['base_code']) ?> and all resale aliases pointing at it?');">
+                  onsubmit="return confirm('Publish SDS for <?= e($review['resale_rm']['printed_code'] ?? $review['resale_rm']['base_code']) ?> and all resale aliases pointing at it?');">
                 <?= csrf_field() ?>
                 <input type="hidden" name="change_summary" value="Published from SDS Creation Readiness Check">
                 <button type="submit" class="btn btn-primary">Publish Resale SDS</button>
                 <small class="text-muted" style="margin-left: 0.5rem;">
                     Generates the SDS for this raw material under code
-                    <strong><?= e($review['resale_rm']['base_code']) ?></strong>, plus one alias-branded
+                    <strong><?= e($review['resale_rm']['printed_code'] ?? $review['resale_rm']['base_code']) ?></strong>, plus one alias-branded
                     variant per alias that resolves to this RM via the resale path.
                 </small>
             </form>
@@ -244,9 +244,10 @@
                 <tbody>
                 <?php foreach ($review['published_versions'] as $v): ?>
                     <?php
-                        $brandBase = !empty($v['alias_code'])
-                            ? \SDS\Services\AliasResolver::stripPack((string) $v['alias_code'])
-                            : $review['resale_rm']['base_code'];
+                        // The code the sheet prints and downloads under (SDSReadinessService).
+                        $brandBase = (string) ($v['brand_code'] ?? (!empty($v['alias_code'])
+                            ? \SDS\Services\PackExtensions::strip((string) $v['alias_code'])
+                            : ($review['resale_rm']['printed_code'] ?? $review['resale_rm']['base_code'])));
                     ?>
                     <tr>
                         <td>

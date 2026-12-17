@@ -3,17 +3,19 @@
 /**
  * Language in SDS PDF file names (2026-10-22) — DB-free.
  *
- * The owner's rule: the language follows the version, nothing for English,
- * "_ESP" for Spanish (and _FRA French, _DEU German), e.g. UVNG009_v3.pdf /
- * UVNG009_v3_ESP.pdf. Checks the helper, the stored name, the archive entry
- * of a file stored before the change (_es), and that every place an SDS PDF
- * is named for a user uses the helper: the three downloads, previews, both
- * export ZIPs, the shipped-SDS ZIP and email attachments.
+ * The owner's rule: nothing for English, "_ESP" for Spanish (and _FRA
+ * French, _DEU German). Stored files carry it after the version
+ * (UVNG009_v3.pdf / UVNG009_v3_ESP.pdf), as do SDS Archive entries. Checks
+ * the helper, the stored name, the archive entry of a file stored before the
+ * change (_es), and that every place an SDS PDF is named for a user puts the
+ * tag in: the three downloads, previews, both export ZIPs, the shipped-SDS
+ * ZIP and email attachments.
  *
- * Email attachments and shipped-SDS ZIP entries (owner, 2026-12-14): no
- * "SDS" in the name, the version and the language tag, like the stored
- * file: R1055_v3.pdf / R1055_v3_ESP.pdf. Both email paths (shipment emails
- * and the SDS send queue) attach every one of the customer's languages.
+ * Names people see (owner, 2026-12-15; replaces the 2026-12-14 email and
+ * ZIP names R1055_v3_ESP.pdf): no version, the tag before "SDS":
+ * R1055_SDS.pdf / R1055_ESP_SDS.pdf (sds_file_name(); SdsFileNameTest
+ * covers the whole rule). Both email paths (shipment emails and the SDS
+ * send queue) attach every one of the customer's languages.
  *
  * Run: php tests/Services/SdsFileLanguageTest.php
  */
@@ -57,8 +59,9 @@ check(PDFService::versionedBaseName('UVNG009', 3, 'es') === 'UVNG009_v3_ESP', 'S
 check(PDFService::versionedBaseName('ACME01_PL_Acme', 2, 'de') === 'ACME01_PL_Acme_v2_DEU', 'private label: ..._v2_DEU');
 
 echo "\nc. Previews\n";
-check(SDSPreviewResponse::filename(['meta' => ['product_code' => 'UVNG009', 'language' => 'es', 'sds_version' => 3]]) === 'SDS_UVNG009_v3_ESP.pdf', 'SDS_UVNG009_v3_ESP.pdf');
-check(SDSPreviewResponse::filename(['meta' => ['product_code' => 'UVNG009', 'language' => 'en']]) === 'SDS_UVNG009_draft.pdf', 'SDS_UVNG009_draft.pdf');
+check(SDSPreviewResponse::filename(['meta' => ['product_code' => 'UVNG009', 'language' => 'es', 'sds_version' => 3]]) === 'UVNG009_ESP_SDS.pdf', 'a published version: UVNG009_ESP_SDS.pdf');
+check(SDSPreviewResponse::filename(['meta' => ['product_code' => 'UVNG009', 'language' => 'en']]) === 'UVNG009_DRAFT_SDS.pdf', 'a draft: UVNG009_DRAFT_SDS.pdf');
+check(SDSPreviewResponse::filename(['meta' => ['product_code' => 'UVNG009', 'language' => 'de']]) === 'UVNG009_DRAFT_DEU_SDS.pdf', 'a German draft: UVNG009_DRAFT_DEU_SDS.pdf');
 
 echo "\nd. SDS Archive entries\n";
 check(SdsArchiveController::archiveEntryName('public/generated-pdfs/UVNG009_v2_es.pdf', 2, 'es') === 'UVNG009_v2_ESP.pdf', 'a file stored before the change: _es becomes _ESP');
@@ -72,41 +75,63 @@ check(SdsArchiveController::archiveEntryName('public/generated-pdfs/UVNG009_SDS_
 check(SdsArchiveController::archiveEntryName('public/generated-pdfs/UVNG009_v12_es.pdf', 2, 'es') === 'UVNG009_v12_es.pdf', 'only the row\'s own version is matched');
 
 echo "\ne. Email attachments (SDSAutoSendService::attachmentName)\n";
-check(SDSAutoSendService::attachmentName('R1055', 3, 'en') === 'R1055_v3.pdf', 'English: R1055_v3.pdf', SDSAutoSendService::attachmentName('R1055', 3, 'en'));
-check(SDSAutoSendService::attachmentName('R1055', 3, 'es') === 'R1055_v3_ESP.pdf', 'Spanish: R1055_v3_ESP.pdf', SDSAutoSendService::attachmentName('R1055', 3, 'es'));
-check(SDSAutoSendService::attachmentName('R1055', 3, 'fr') === 'R1055_v3_FRA.pdf' && SDSAutoSendService::attachmentName('R1055', 3, 'de') === 'R1055_v3_DEU.pdf', 'French _FRA, German _DEU');
-check(SDSAutoSendService::attachmentName(' R1055-84 ', 12, 'ES') === 'R1055_v12_ESP.pdf', 'pack extension cut, spaces and case ignored', SDSAutoSendService::attachmentName(' R1055-84 ', 12, 'ES'));
-check(SDSAutoSendService::attachmentName('AB/12 X', 1, 'en') === 'AB_12_X_v1.pdf', 'unsafe characters become _', SDSAutoSendService::attachmentName('AB/12 X', 1, 'en'));
-check(SDSAutoSendService::attachmentName('-84', 2, 'en') === '-84_v2.pdf', 'nothing left after the cut: the whole code is kept', SDSAutoSendService::attachmentName('-84', 2, 'en'));
-check(!str_contains(SDSAutoSendService::attachmentName('R1055', 3, 'es'), 'SDS'), 'no "SDS" in the name');
+$used = [];
+check(SDSAutoSendService::attachmentName('R1055', 'en', $used) === 'R1055_SDS.pdf', 'English: R1055_SDS.pdf');
+check(SDSAutoSendService::attachmentName('R1055', 'es', $used) === 'R1055_ESP_SDS.pdf', 'Spanish: R1055_ESP_SDS.pdf');
+check(SDSAutoSendService::attachmentName('R1055', 'fr', $used) === 'R1055_FRA_SDS.pdf' && SDSAutoSendService::attachmentName('R1055', 'de', $used) === 'R1055_DEU_SDS.pdf', 'French _FRA, German _DEU');
+$used = [];
+check(SDSAutoSendService::attachmentName(' R1055-84 ', 'ES', $used) === 'R1055_ESP_SDS.pdf', 'pack extension cut, spaces and case ignored, no version');
+check(SDSAutoSendService::attachmentName('AB/12 X', 'en', $used) === 'AB_12_X_SDS.pdf', 'unsafe characters become _');
+check(SDSAutoSendService::attachmentName('-84', 'en', $used) === '-84_SDS.pdf', 'nothing left after the cut: the whole code is kept');
 $used = [];
 $names = [
-    SDSAutoSendService::uniqueAttachmentName('R1055_v3.pdf', $used),
-    SDSAutoSendService::uniqueAttachmentName('R1055_v3.pdf', $used),
-    SDSAutoSendService::uniqueAttachmentName('R1055_v3.pdf', $used),
-    SDSAutoSendService::uniqueAttachmentName('R1055_v3_ESP.pdf', $used),
+    SDSAutoSendService::attachmentName('R1055', 'en', $used),
+    SDSAutoSendService::attachmentName('R1055-50', 'en', $used),
+    SDSAutoSendService::attachmentName('R1055', 'en', $used),
+    SDSAutoSendService::attachmentName('R1055', 'es', $used),
 ];
-check($names === ['R1055_v3.pdf', 'R1055_v3_2.pdf', 'R1055_v3_3.pdf', 'R1055_v3_ESP.pdf'], 'a different sheet with the same name in one email: _2, _3 before .pdf', $names);
-check(array_keys($used) === ['R1055_v3.pdf', 'R1055_v3_2.pdf', 'R1055_v3_3.pdf', 'R1055_v3_ESP.pdf'], '... and every name used is recorded', array_keys($used));
+check($names === ['R1055_SDS.pdf', 'R1055_2_SDS.pdf', 'R1055_3_SDS.pdf', 'R1055_ESP_SDS.pdf'], 'a different sheet with the same name in one email: R1055_2_SDS.pdf, _3', $names);
+check(array_keys($used) === ['r1055_sds.pdf', 'r1055_2_sds.pdf', 'r1055_3_sds.pdf', 'r1055_esp_sds.pdf'], '... and every name used is recorded', array_keys($used));
+$used = [];
+$names = [
+    SDSAutoSendService::attachmentName('E6391-50-50', 'en', $used, ['id' => 9, 'product_code' => 'E6391-50']),
+    SDSAutoSendService::attachmentName('E7000-22-22', 'es', $used, ['id' => 0, 'product_code' => 'E7000', 'resale_rm_id' => 4, 'resale_code' => 'E7000-22']),
+    SDSAutoSendService::attachmentName('UV00-9500-2G', 'en', $used),
+];
+check($names === ['E6391_SDS.pdf', 'E7000_ESP_SDS.pdf', 'UV00-9500_SDS.pdf'],
+    'a product\'s own sheet is named with the code it prints (finished good E6391-50 -> E6391, resale E7000-22 -> E7000); an alias with its own code', $names);
+// An alias sheet's printed code (AliasPublisher::printedCode) is used as is: never cut again.
+$used = [];
+$names = [
+    SDSAutoSendService::attachmentName('UV00-9500-2G', 'en', $used, null, 'UV00-9500'),
+    SDSAutoSendService::attachmentName('UV49-9800-2G', 'es', $used, null, 'UV49-9800'),
+    SDSAutoSendService::attachmentName('UV49-8500-2G', 'en', $used, null, ' UV49-8500 '),
+];
+check($names === ['UV00-9500_SDS.pdf', 'UV49-9800_ESP_SDS.pdf', 'UV49-8500_SDS.pdf'],
+    'alias attachments use the code the alias sheet prints, as given (UV00-9500 is not cut to UV00; UV49-8500 and UV49-9800 are two products with two sheets, 2026-12-17)', $names);
 
 echo "\nf. Every naming site uses the helper\n";
 $src = static fn (string $rel): string => (string) file_get_contents($basePath . '/' . $rel);
 $sites = [
-    'src/Controllers/SDSController.php'        => "sds_language_suffix((string) \$version['language']) . '.pdf';",
-    'src/Controllers/LookupController.php'     => "'_v' . \$version['version'] . sds_language_suffix((string) \$version['language']) . '.pdf';",
-    'src/Controllers/PrivateLabelController.php' => "sds_language_suffix((string) \$version['language']) . '.pdf';",
-    'src/Controllers/ExportController.php'     => "'-SDS' . \$v['version'] . sds_language_suffix((string) \$v['language']) . '.pdf';",
-    'scripts/export-worker.php'                => "'-SDS' . \$v['version'] . sds_language_suffix((string) \$v['language']) . '.pdf';",
-    'src/Services/SDSAutoSendService.php'      => "self::attachmentName((string) \$itemIdentifier, (int) (\$langVersion['version'] ?? 0), (string) \$lang)",
-    'src/Controllers/SDSSendQueueController.php' => "SDSAutoSendService::attachmentName((string) \$itemIdentifier, (int) (\$row['version'] ?? 0), \$lang)",
+    'src/Controllers/SDSController.php'        => '$filename = \SDS\Services\SdsFileName::forSheet($db, $version);',
+    'src/Controllers/LookupController.php'     => '$filename = \SDS\Services\SdsFileName::forSheet($db, $version);',
+    'src/Controllers/PrivateLabelController.php' => '$filename = \SDS\Services\SdsFileName::forPrivateLabel(',
+    'src/Services/SdsFileName.php'             => "return sds_file_name(self::sheetCode(\$db, \$row, \$alias), (string) (\$row['language'] ?? 'en'), '', \$older, \$draft);",
+    'src/Controllers/ExportController.php'     => "sds_unique_file_name(\$zipNames, sds_pack_code((string) \$v['product_code']), (string) \$v['language'])",
+    'scripts/export-worker.php'                => "sds_unique_file_name(\$zipNames, sds_pack_code((string) \$v['product_code']), (string) \$v['language'])",
+    'src/Services/SDSAutoSendService.php'      => "self::attachmentName((string) \$itemIdentifier, (string) \$lang, \$usedAttachNames, \$aliasRows === null ? \$fg : null, \$aliasRows === null ? '' : \$aliasSheetCode)",
+    'src/Controllers/SDSSendQueueController.php' => "SDSAutoSendService::attachmentName((string) \$itemIdentifier, \$lang, \$usedNames, \$this->aliasRows === null ? \$fg : null, \$this->aliasRows === null ? '' : \$this->aliasSheetCode)",
 ];
+check(str_contains($src('src/Services/SDSAutoSendService.php'), "\$aliasSheetCode = \$alias ? AliasPublisher::printedCode(\$alias, \$this->db) : '';")
+    && str_contains($src('src/Controllers/SDSSendQueueController.php'), '$this->aliasSheetCode = AliasPublisher::printedCode($alias, $db);'),
+    'emails name an alias sheet after the code it prints (AliasPublisher::printedCode)');
 foreach ($sites as $rel => $needle) {
     check(str_contains($src($rel), $needle), basename($rel) . ' names the PDF with the language tag');
 }
 $queue = $src('src/Controllers/SDSSendQueueController.php');
-check(!str_contains($queue, "'_SDS.pdf'") && str_contains($queue, 'foreach ($languages as $lang)') && str_contains($queue, 'Customer::getLanguages($customer)'),
+check(!str_contains($queue, "'_SDS.pdf'") && !str_contains($queue, "'_SDS'") && str_contains($queue, 'foreach ($languages as $lang)') && str_contains($queue, 'Customer::getLanguages($customer)'),
     'SDS send queue: every one of the customer\'s languages, not English only');
-check(!str_contains($src('src/Services/SDSAutoSendService.php'), "'_SDS'"), 'shipment emails: no _SDS left');
+check(!str_contains($src('src/Services/SDSAutoSendService.php'), "'_SDS'"), 'shipment emails: no hand-built _SDS (only sds_file_name() writes it)');
 check(str_contains($queue, "ensurePublished((int) \$alias['id'], current_user_id(), 'Published for the SDS send queue', \$db, ['en'])")
     && str_contains($queue, 'AliasPublisher::onDisk(AliasPublisher::latestPerLanguage(AliasPublisher::publishedRows($full, $db), $wanted)) + $rows'),
     'queue alias: English is the gate; other languages that cannot be published fall back to what is on disk');
@@ -159,9 +184,10 @@ check($lockAt !== false && $lockAt < strpos($pns, '$this->processUnsentShipments
     && strpos($pns, '} finally {') !== false,
     'one auto-send at a time: a second sync finishing together defers instead of emailing the same shipments');
 $sfc = $fnBody($queue, 'public function sendForCustomer()') . $fnBody($queue, 'private function sendRows(');
-check(str_contains($sfc, "ORDER BY shipment_date, id") && str_contains($sfc, 'if ($onePerItem && isset($emailed[$stripped])) {')
-    && strpos($sfc, '$emailed[$stripped] = true;') > strpos($sfc, '$result = $this->sendEmail('),
-    'queue Send all: an OSHA-mode customer gets one email per product; later rows of it are resolved with that email');
+check(str_contains($sfc, "ORDER BY shipment_date, id") && str_contains($sfc, 'if (isset($emailed[$sendKey])) {')
+    && strpos($sfc, "\$sendKey .= '@' . (string) (\$item['shipment_date'] ?? '');") < strpos($sfc, 'if (isset($emailed[$sendKey])) {')
+    && strpos($sfc, '$emailed[$sendKey] = true;') > strpos($sfc, '$result = $this->sendEmail('),
+    'queue Send all: an OSHA-mode customer gets one email per product (every_order: per product and shipment date); later rows of it are resolved with that email');
 $bpq = $src('src/Services/BulkPublishQueue.php');
 check(str_contains($bpq, 'SELECT IS_USED_LOCK(?) AS holder, CONNECTION_ID() AS me') && str_contains($bpq, "(string) \$row['holder'] !== (string) \$row['me']"),
     'a run is detected by its runner lock held by another connection (orphaned rows do not count; the runner\'s own post-job auto-send is not deferred)');
@@ -186,7 +212,7 @@ $due = $fnBody($auto, 'private function currentPublishedId(');
 check(str_contains($due, 'AliasPublisher::latestPerLanguage(AliasPublisher::publishedRows($alias, $this->db)') && !str_contains($due, 'ensurePublished'),
     'the due check reads the published sheet without publishing anything');
 $retry = $fnBody($auto, 'private function retryPendingQueue(');
-check(str_contains($retry, "if ((\$customer['sds_send_mode'] ?? '') !== 'every_order') {") && str_contains($retry, "\$orders[\$planned[\$plannedKey]]['queue_ids'][] = (int) \$item['id'];"),
+check(str_contains($retry, "\$firstOrder = self::coveredByEarlierOrder(\$planned, \$customer, \$sendKey, \$orderKey);") && str_contains($retry, "\$orders[\$firstOrder]['queue_ids'][] = (int) \$item['id'];"),
     'retry: OSHA modes email an item once per run; its other held rows are resolved with that email');
 check(str_contains($retry, '$now = self::clampReason($this->sdsUnavailableReason());'), 'retry: a row that is no longer held but has no sheet shows the real reason');
 $sfo = $fnBody($auto, 'public function sendForOrderKeys(');
@@ -194,10 +220,10 @@ $sfoHold = substr($sfo, strpos($sfo, '$hold = $this->bulkHoldReason($fg);'), 400
 check(!str_contains($sfoHold, 'queueForReview') && str_contains($sfoHold, "\$results['held']"), 'send for selected orders: a held item is reported, not queued for the mode-based retry');
 check(substr_count($src('src/Controllers/CustomerController.php'), "item(s) not sent. Details: ") === 2, 'send for selected orders: the flash names items not sent even when other orders were sent or one failed');
 $report = $src('src/Controllers/ReportController.php');
-check(!str_contains($report, "'_SDS' . sds_language_suffix(")
-    && str_contains($report, "PDFService::versionedBaseName(\$safeCode, (int) \$row['version'], (string) \$lang) . '.pdf'")
-    && str_contains($report, "PDFService::versionedBaseName(\$safeCode, (int) \$v['version'], \$lang) . '.pdf'"),
-    'ReportController: both shipped-SDS ZIP entries are {item}_v{n}[_ESP].pdf');
+check(!str_contains($report, "'_SDS' . sds_language_suffix(") && !str_contains($report, 'versionedBaseName')
+    && substr_count($report, 'sds_unique_file_name($zipNames, \SDS\Services\SDSAutoSendService::fileCode((string) $itemCode') === 1
+    && substr_count($report, 'sds_unique_file_name($zipNames, \SDS\Services\AliasPublisher::printedCode($matchedAlias, $db), (string) $lang)') === 1,
+    'ReportController: both shipped-SDS ZIP entries are {item}[_ESP]_SDS.pdf (the old {item}_SDS_ESP form never comes back)');
 check(str_contains($report, "'_' . (sds_language_tag(\$exportLang) ?: 'EN')") && str_contains($src('scripts/export-worker.php'), "(sds_language_tag(\$language) ?: 'EN')"),
     'ZIP names: _ESP etc., EN kept so an English-only ZIP is told apart');
 check(str_contains($src('src/Controllers/SdsArchiveController.php'), 'self::archiveEntryName((string) $v[\'pdf_path\'], (int) $v[\'version\'], (string) $v[\'language\'])'), 'the archive names its entries');

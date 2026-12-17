@@ -168,7 +168,7 @@ class SDSReviewController
         }
         foreach ($rmRows as $r) {
             $r['_kind']        = 'rm';
-            $r['display_code'] = AliasResolver::stripPack((string) $r['internal_code']);
+            $r['display_code'] = sds_pack_code((string) $r['internal_code']);   // the code its resale sheet prints
             $r['description']  = $r['supplier_product_name'];
             $r['family']       = null;
             $r['is_active']    = 1;

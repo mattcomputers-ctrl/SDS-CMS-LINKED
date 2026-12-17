@@ -314,6 +314,16 @@ if ($hasNrCol && $rep) {
     echo "  base '{$baseCode}':" . str_repeat(' ', max(1, 12 - strlen($baseCode))) . "follows {$repNote}; aliases, labels and sends "
         . ($baseIgnored ? 'IGNORE it (No SDS required)' : 'treat it normally') . "\n";
 }
+// Migration 075: the "No SDS required items" list (packaging, services),
+// keyed by the code before its first hyphen.
+if (\SDS\Services\NoSdsItems::available($db)) {
+    $listRow = $db->fetch("SELECT item_code, note FROM no_sds_items WHERE item_key = ?", [RawMaterial::baseKey($code)]);
+    echo "  No SDS list:        " . ($listRow !== null
+        ? "YES, entered as {$listRow['item_code']} (key " . RawMaterial::baseKey($code) . "): shipments, SDSs Not Sent and reports ignore it"
+        : 'no') . "\n";
+} else {
+    echo "  No SDS list:        (table missing: migration 075 not applied)\n";
+}
 if ($exclusions === null) {
     echo "  import exclusion:   (table missing: migration 063 not applied)\n";
 } else {

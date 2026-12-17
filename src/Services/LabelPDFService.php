@@ -30,6 +30,16 @@ use SDS\Models\LabelTemplate;
  * "Hazard Statements:" and then "Precautionary Statements:" inline, as many
  * statements as fit at 6 pt or more (owner, 2026-12-15; see
  * statementLayout()).
+ *
+ * A label with nothing to show there says so (owner, 2026-12-17: "It will
+ * give customers confidence that the label is complete and not blank in
+ * error"): no pictograms, "No GHS pictograms required." in the pictogram
+ * field (pictogramNoteLayout()); no statements, "Hazard Statements: None
+ * required. Precautionary Statements: None required." and, for a product
+ * that is not classified, "Not classified as hazardous under OSHA HazCom
+ * 2024 (29 CFR 1910.1200)." (noStatementsLayout()). Never where the
+ * product's classification carries label elements (lead decision,
+ * 2026-12-17; pictogramNoteApplies(), noStatementsTail()).
  */
 class LabelPDFService
 {
@@ -79,6 +89,21 @@ class LabelPDFService
     private const H_NOTE_NONE = 'See SDS for hazard statements, precautionary statements, and more information.';
     private const P_NOTE_MORE = 'See SDS for more precautionary statements.';
     private const P_NOTE_NONE = 'See SDS for precautionary statements and more information.';
+
+    /**
+     * A label with no hazard and no precautionary statements, and no signal
+     * word or pictogram (owner, 2026-12-17; noStatementsLayout()):
+     * "Hazard Statements: None required. Precautionary Statements: None
+     * required.", the headings bold, then NOT_CLASSIFIED for a product that
+     * is not classified (the SDS prints its OSHA not-classified sentence).
+     * NONE_SHORT is the whole area where those do not fit at 6 pt.
+     */
+    private const NONE_REQUIRED = 'None required.';
+    private const NONE_SHORT = 'No hazard or precautionary statements required.';
+    private const NOT_CLASSIFIED = 'Not classified as hazardous under OSHA HazCom 2024 (29 CFR 1910.1200).';
+
+    /** The pictogram field of a label with no pictograms; legacy sheets: where the pictograms go (owner, 2026-12-17). */
+    private const NO_PICTOGRAMS = 'No GHS pictograms required.';
 
     /**
      * Advance widths (1/1000 em) of Helvetica and Helvetica-Bold for the
@@ -141,6 +166,14 @@ class LabelPDFService
      * @var array<string,array{size:float,lines:list<array>,rule:string,text:string}>
      */
     private array $statementLayouts = [];
+
+    /**
+     * "No GHS pictograms required." already laid out (pictogramNoteLayout()),
+     * by box size and base size.
+     *
+     * @var array<string,array{size:float,lines:list<array>}|null>
+     */
+    private array $pictogramNotes = [];
 
     /**
      * Widths (1/1000 em) of words in the statement area, by style and text.
@@ -297,6 +330,11 @@ class LabelPDFService
         $pictograms   = $section2['pictograms'] ?? $hazard['pictograms'] ?? [];
         $hStatements  = self::labelHazardStatements($section2, $hazard);
         $pStatements  = $section2['p_statements'] ?? $hazard['p_statements'] ?? [];
+        // What the statement area prints when there are no statements, and
+        // whether the pictogram field says none are required (owner and
+        // lead decision, 2026-12-17).
+        $noStatements = self::noStatementsTail($section2, $hazard, $signalWord, $pictograms);
+        $pictogramNote = self::pictogramNoteApplies($section2, $hazard, $pictograms);
 
         $supplierName    = $section1['manufacturer_name'] ?? '';
         $supplierAddress = $section1['manufacturer_address'] ?? '';
@@ -343,7 +381,7 @@ class LabelPDFService
                 $itemCode, $lotNumber, $signalWord,
                 $pictograms, $hStatements, $pStatements,
                 $supplierName, $supplierAddress, $supplierPhone,
-                $netWeight, $privateLabel, $prop65Text, $colorCode
+                $netWeight, $privateLabel, $prop65Text, $colorCode, $noStatements, $pictogramNote
             );
 
             $labelIndex++;
@@ -357,6 +395,11 @@ class LabelPDFService
      *
      * Each field is positioned by percentage (x, y, width, height: 0-100)
      * of the label area. Content auto-shrinks font to fit the field.
+     *
+     * @param ?string $noStatements what the statement area prints when there
+     *                              are no statements (noStatementsTail())
+     * @param bool $pictogramNote "No GHS pictograms required." in the
+     *                            pictogram field (pictogramNoteApplies())
      */
     private function renderTemplateLabel(
         \TCPDF $pdf,
@@ -366,7 +409,8 @@ class LabelPDFService
         array $pictograms, array $hStatements, array $pStatements,
         string $supplierName, string $supplierAddress, string $supplierPhone,
         string $netWeight, bool $privateLabel, string $prop65Text = '',
-        string $colorCode = 'none'
+        string $colorCode = 'none', ?string $noStatements = null,
+        bool $pictogramNote = false
     ): void {
         $pad = 1.0; // mm padding inside label
 
@@ -424,7 +468,17 @@ class LabelPDFService
                     break;
 
                 case 'pictograms':
-                    $this->renderPictogramsField($pdf, $fx, $fy, $fw, $fh, $pictograms);
+                    if ($pictogramNote) {
+                        // Owner, 2026-12-17: say so, centred in the field,
+                        // never larger than the statements.
+                        $noteSize = $this->pictogramNoteSize($pdf, $statementFrames, $statementSize, $hStatements, $pStatements, $noStatements);
+                        $note = $this->pictogramNoteLayout($pdf, $fw, $fh, $noteSize);
+                        if ($note !== null) {
+                            $this->drawLines($pdf, [['x' => $fx, 'y' => $fy, 'w' => $fw, 'h' => $fh]], $note, true, true);
+                        }
+                    } else {
+                        $this->renderPictogramsField($pdf, $fx, $fy, $fw, $fh, $pictograms);
+                    }
                     break;
 
                 case 'signal_word':
@@ -438,7 +492,7 @@ class LabelPDFService
                 case 'precautionary_statements':
                     // With a 'statements' field the old fields print nothing.
                     if (!$statementsDrawn && ($fieldType === 'statements') === $oneField) {
-                        $this->renderStatementArea($pdf, $statementFrames, $statementSize, $hStatements, $pStatements);
+                        $this->renderStatementArea($pdf, $statementFrames, $statementSize, $hStatements, $pStatements, $noStatements);
                         $statementsDrawn = true;
                     }
                     break;
@@ -956,17 +1010,34 @@ class LabelPDFService
      * TCPDF 7 print the same lines at the same places.
      *
      * @param list<array{x:float,y:float,w:float,h:float}> $frames
+     * @param ?string $noStatements what prints when there are no statements (noStatementsTail())
      */
-    private function renderStatementArea(\TCPDF $pdf, array $frames, float $baseSize, array $hStatements, array $pStatements): void
+    private function renderStatementArea(\TCPDF $pdf, array $frames, float $baseSize, array $hStatements, array $pStatements, ?string $noStatements = null): void
     {
         if ($frames === []) {
             return;
         }
         $dims = array_map(static fn(array $f): array => [$f['w'], $f['h']], $frames);
-        $layout = $this->statementLayout($pdf, $hStatements, $pStatements, $dims, $baseSize);
+        $layout = $this->statementLayout($pdf, $hStatements, $pStatements, $dims, $baseSize, $noStatements);
         if ($layout['lines'] === []) {
             return;
         }
+        $this->drawLines($pdf, $frames, $layout);
+    }
+
+    /**
+     * Draw laid-out lines (statementLines()) in $frames (absolute, mm), run
+     * by run with Cell() at an explicit position. Each line starts at the
+     * left of its frame (inside the cell padding), the first at its top;
+     * $centre: each line centred across its frame's width inside the
+     * padding; $middle: the lines of each frame together in the middle of
+     * its height.
+     *
+     * @param list<array{x:float,y:float,w:float,h:float}> $frames
+     * @param array{size:float,lines:list<array{frame:int,line:int,runs:list<array{style:string,text:string,x:float,w:float}>}>} $layout
+     */
+    private function drawLines(\TCPDF $pdf, array $frames, array $layout, bool $centre = false, bool $middle = false): void
+    {
         $pad = self::cellPadding($pdf);
         $lineH = self::linePitch($pdf, $layout['size']);
         // Baseline in the line where a Cell() of the line's height centres
@@ -974,9 +1045,23 @@ class LabelPDFService
         // below the top at a cell height ratio of 1.25. Every run is drawn
         // on it (calign 'L'), so bold and regular words share the baseline.
         $baseline = ($lineH + (self::HELVETICA_ASCENT - self::HELVETICA_DESCENT) / 1000 * $layout['size'] / self::scaleFactor($pdf)) / 2;
+        $shift = [];
+        if ($middle) {
+            foreach (array_count_values(array_column($layout['lines'], 'frame')) as $i => $n) {
+                $shift[$i] = max(0.0, ($frames[$i]['h'] - $pad['T'] - $pad['B'] - $n * $lineH) / 2);
+            }
+        }
         foreach ($layout['lines'] as $line) {
             $frame = $frames[$line['frame']];
             $y = $frame['y'] + $pad['T'] + $line['line'] * $lineH + $baseline;
+            if ($middle) {
+                $y += $shift[$line['frame']];
+            }
+            $x = $frame['x'];
+            if ($centre && $line['runs'] !== []) {
+                $last = $line['runs'][count($line['runs']) - 1];
+                $x += max(0.0, ($frame['w'] - $pad['L'] - $pad['R'] - ($last['x'] + $last['w'])) / 2);
+            }
             foreach ($line['runs'] as $run) {
                 $pdf->SetFont('helvetica', $run['style'], $layout['size']);
                 // Cell() prints its text inside the left padding; the cell
@@ -985,10 +1070,216 @@ class LabelPDFService
                 // break there) is written as a space, the same width:
                 // TCPDF 6 Cell() does that itself, TCPDF 7 would write
                 // U+00A0.
-                $pdf->SetXY($frame['x'] + $run['x'], $y);
+                $pdf->SetXY($x + $run['x'], $y);
                 $pdf->Cell($run['w'] / 0.9 + $pad['L'] + $pad['R'] + 1.0, $lineH, str_replace("\u{00A0}", ' ', $run['text']), 0, 0, 'L', false, '', 0, false, 'L', 'T');
             }
         }
+    }
+
+    /**
+     * "No GHS pictograms required." (owner, 2026-12-17) laid out for a box
+     * $w x $h mm: regular, from $baseSize down to 6 pt in 0.25 pt steps, the
+     * largest size at which it fits on one line, else the largest at which
+     * it fits on more (broken at spaces as the statement area breaks lines,
+     * statementLines(); never inside a word). Null when it does not fit at
+     * 6 pt (nothing prints). Memoised: every label on a sheet prints the
+     * same.
+     *
+     * @return array{size:float,lines:list<array>}|null
+     */
+    private function pictogramNoteLayout(\TCPDF $pdf, float $w, float $h, float $baseSize): ?array
+    {
+        $key = sprintf('%.6f|%.6f|%.6f', $w, $h, $baseSize);
+        if (array_key_exists($key, $this->pictogramNotes)) {
+            return $this->pictogramNotes[$key];
+        }
+        $pad = self::cellPadding($pdf);
+        $widest = max(array_map(fn(string $word): float => $this->statementTextWidth($word, ''), explode(' ', self::NO_PICTOGRAMS)));
+        $fitting = [];
+        foreach (self::statementSizes($baseSize, self::MIN_STATEMENT_FONT_SIZE) as $size) {
+            if ($widest * $size / 1000 / self::scaleFactor($pdf) > $w - $pad['L'] - $pad['R'] + 1e-9) {
+                continue;
+            }
+            $lines = $this->statementLines($pdf, [['', self::NO_PICTOGRAMS]], [[$w, $h]], $size);
+            if ($lines !== null && $lines !== []) {
+                $fitting[] = ['size' => $size, 'lines' => $lines];
+            }
+        }
+        $oneLine = array_values(array_filter($fitting, static fn(array $n): bool => count($n['lines']) === 1));
+        return $this->pictogramNotes[$key] = $oneLine[0] ?? $fitting[0] ?? null;
+    }
+
+    /**
+     * The largest size the pictogram note of a template label may print at
+     * (owner, 2026-12-17: within the statement size range, never larger
+     * than the statements): the label's statement size, or the size its
+     * statement area prints at when that is smaller (statements shrunk to
+     * fit). pictogramNoteLayout() never goes below 6 pt.
+     *
+     * @param list<array{x:float,y:float,w:float,h:float}> $frames the statement area's frames
+     */
+    private function pictogramNoteSize(\TCPDF $pdf, array $frames, float $baseSize, array $hStatements, array $pStatements, ?string $noStatements): float
+    {
+        if ($frames === []) {
+            return $baseSize;
+        }
+        $dims = array_map(static fn(array $f): array => [$f['w'], $f['h']], $frames);
+        $area = $this->statementLayout($pdf, $hStatements, $pStatements, $dims, $baseSize, $noStatements);
+        return $area['lines'] === [] ? $baseSize : min($baseSize, $area['size']);
+    }
+
+    /**
+     * Whether the label has a pictogram: a code that is not blank. A code
+     * whose picture is missing still counts (nothing prints for it, as
+     * before): "No GHS pictograms required." would not be true there.
+     */
+    private static function hasPictograms(array $codes): bool
+    {
+        foreach ($codes as $code) {
+            if (is_string($code) && trim($code) !== '') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * What the statement area prints when the label has no statements
+     * (owner, 2026-12-17; noStatementsLayout()): null, nothing, as before,
+     * when the label has a signal word or a pictogram ("None required" next
+     * to them would not be true; the hazard engine never gives either
+     * without hazard statements); else the sentence that follows "Hazard
+     * Statements: None required. Precautionary Statements: None required.":
+     * NOT_CLASSIFIED when the product is not classified
+     * (classificationValues()), '' when it is classified and every Section 2 hazard class, and there
+     * is one, has no label elements (Type G, classHasLabelElements()).
+     * Any other classified product (lead decision, 2026-12-17: a hazard
+     * override that lists "Skin Corrosion | Category 1B" and leaves the
+     * codes blank; a class with H-codes whose statements are missing):
+     * null, nothing, as before. The label never says nothing is required
+     * when the classification carries label elements.
+     */
+    private static function noStatementsTail(array $section2, array $hazard, ?string $signalWord, array $pictograms): ?string
+    {
+        if (trim((string) $signalWord) !== '' || self::hasPictograms($pictograms)) {
+            return null;
+        }
+        $s2 = self::classificationValues($section2, $hazard);
+        if (!SDSGenerator::section2IsClassified($s2)) {
+            return self::NOT_CLASSIFIED;
+        }
+        $classes = array_values(array_filter((array) ($s2['hazard_classes'] ?? []), 'is_array'));
+        if ($classes === []) {
+            return null;
+        }
+        foreach ($classes as $hc) {
+            if (self::classHasLabelElements($hc)) {
+                return null;
+            }
+        }
+        return '';
+    }
+
+    /**
+     * Whether the pictogram field prints "No GHS pictograms required."
+     * (owner, 2026-12-17; lead decision, 2026-12-17): the label has no
+     * pictogram code, and the product is not classified
+     * (classificationValues()) or nothing in its classification carries a pictogram: no Section 2
+     * hazard class whose GHSHazardData default has one, and no hazard
+     * statement code that has one by default (GHSHazardData::
+     * hCodeHasPictogram()). A class or code the table does not know counts
+     * as carrying one (no note). A classified product with no hazard class
+     * and no hazard statement code (a hazard override with only a signal
+     * word) is unknown: no note. For example, H227 alone (Flammable Liquids
+     * Category 4) or Eye Irritation 2B alone keeps the note; a hazard
+     * override that lists "Skin Corrosion | Category 1B" and no pictogram
+     * does not get it.
+     */
+    private static function pictogramNoteApplies(array $section2, array $hazard, array $pictograms): bool
+    {
+        if (self::hasPictograms($pictograms)) {
+            return false;
+        }
+        $s2 = self::classificationValues($section2, $hazard);
+        if (!SDSGenerator::section2IsClassified($s2)) {
+            return true;
+        }
+        $known = false;
+        foreach ((array) ($s2['hazard_classes'] ?? []) as $hc) {
+            if (is_array($hc) && self::classMayHavePictogram($hc)) {
+                return false;
+            }
+            $known = $known || (is_array($hc) && trim((string) ($hc['class'] ?? '')) !== '');
+        }
+        foreach ((array) ($s2['h_statements'] ?? []) as $stmt) {
+            $code = is_array($stmt) ? trim((string) ($stmt['code'] ?? '')) : '';
+            if ($code !== '' && GHSHazardData::hCodeHasPictogram($code) !== false) {
+                return false;
+            }
+            $known = $known || $code !== '';
+        }
+        return $known;
+    }
+
+    /**
+     * Section 2 as the classification test reads it: each value the label
+     * reads falling back to the hazard result as the label does. Not
+     * classified is the SDS's own test (SDSGenerator::section2IsClassified():
+     * the stored is_classified, else a signal word, pictogram, hazard class
+     * or hazard statement), the one its Section 2 and its Section 15 OSHA
+     * sentence follow.
+     */
+    private static function classificationValues(array $section2, array $hazard): array
+    {
+        $s2 = $section2;
+        foreach (['signal_word', 'pictograms', 'hazard_classes', 'h_statements'] as $k) {
+            $s2[$k] = $section2[$k] ?? $hazard[$k] ?? null;
+        }
+        return $s2;
+    }
+
+    /** The codes of a list that are not blank. */
+    private static function codeList(mixed $codes): array
+    {
+        return array_values(array_filter(array_map(static fn($c): string => is_scalar($c) ? trim((string) $c) : '', (array) $codes), static fn(string $c): bool => $c !== ''));
+    }
+
+    /**
+     * Whether a Section 2 hazard class carries label elements: H-codes of
+     * its own, or a pictogram, signal word or H-code in its GHSHazardData
+     * default (GHSHazardData::labelElements()). A class whose default the
+     * table cannot tell counts as carrying some. Only Type G (Self-Reactive
+     * Substances, Organic Peroxides) carries none.
+     */
+    private static function classHasLabelElements(array $hc): bool
+    {
+        if (self::codeList($hc['h_codes'] ?? []) !== []) {
+            return true;
+        }
+        $d = GHSHazardData::labelElements((string) ($hc['class'] ?? ''), (string) ($hc['category'] ?? ''), isset($hc['canonical']) ? (string) $hc['canonical'] : null);
+        return $d === null || $d['h_codes'] !== [] || $d['pictograms'] !== [] || trim((string) $d['signal_word']) !== '';
+    }
+
+    /**
+     * Whether a Section 2 hazard class may carry a pictogram: its
+     * GHSHazardData default has one, or one of its own H-codes has one by
+     * default (GHSHazardData::hCodeHasPictogram()); a class whose default
+     * the table cannot tell, and whose H-codes (if any) it cannot vouch
+     * for, counts as carrying one.
+     */
+    private static function classMayHavePictogram(array $hc): bool
+    {
+        $codes = self::codeList($hc['h_codes'] ?? []);
+        foreach ($codes as $code) {
+            if (GHSHazardData::hCodeHasPictogram($code) !== false) {
+                return true;
+            }
+        }
+        $d = GHSHazardData::labelElements((string) ($hc['class'] ?? ''), (string) ($hc['category'] ?? ''), isset($hc['canonical']) ? (string) $hc['canonical'] : null);
+        if ($d !== null) {
+            return $d['pictograms'] !== [];
+        }
+        return $codes === [];
     }
 
     private function renderSupplierInfo(\TCPDF $pdf, float $x, float $y, float $w, float $h, float $baseFontSize, string $name, string $address, string $phone, string $align = 'C', bool $dividerTop = true): void
@@ -1185,6 +1476,8 @@ class LabelPDFService
         $pictograms   = $section2['pictograms'] ?? $hazard['pictograms'] ?? [];
         $hStatements  = self::labelHazardStatements($section2, $hazard);
         $pStatements  = $section2['p_statements'] ?? $hazard['p_statements'] ?? [];
+        $noStatements = self::noStatementsTail($section2, $hazard, $signalWord, $pictograms);
+        $pictogramNote = self::pictogramNoteApplies($section2, $hazard, $pictograms);
 
         $supplierName    = $section1['manufacturer_name'] ?? '';
         $supplierAddress = $section1['manufacturer_address'] ?? '';
@@ -1219,7 +1512,7 @@ class LabelPDFService
                 $productName, $itemCode, $lotNumber, $signalWord,
                 $pictograms, $hStatements, $pStatements,
                 $supplierName, $supplierAddress, $supplierPhone,
-                $isBig, $netWeight, $privateLabel
+                $isBig, $netWeight, $privateLabel, $noStatements, $pictogramNote
             );
 
             $labelIndex++;
@@ -1228,6 +1521,12 @@ class LabelPDFService
         return $pdf->Output('', 'S');
     }
 
+    /**
+     * @param ?string $noStatements what the statement area prints when there
+     *                              are no statements (noStatementsTail())
+     * @param bool $pictogramNote "No GHS pictograms required." where the
+     *                            pictograms go (pictogramNoteApplies())
+     */
     private function renderLabel(
         \TCPDF $pdf,
         float $x, float $y, float $w, float $h,
@@ -1235,7 +1534,8 @@ class LabelPDFService
         ?string $signalWord, array $pictograms,
         array $hStatements, array $pStatements,
         string $supplierName, string $supplierAddress, string $supplierPhone,
-        bool $isBig, string $netWeight = '', bool $privateLabel = false
+        bool $isBig, string $netWeight = '', bool $privateLabel = false,
+        ?string $noStatements = null, bool $pictogramNote = false
     ): void {
         $pad = $isBig ? 1.5 : 1.0;
         $innerW = $w - 2 * $pad;
@@ -1309,15 +1609,29 @@ class LabelPDFService
             }
         }
 
+        $maxBottom = $y + $h - $pad;
+        $supplierH = $privateLabel ? 0 : ($isBig ? 6 : 5);
+
+        // ── No pictograms (owner, 2026-12-17; pictogramNoteApplies()) ──
+        // "No GHS pictograms required." where the pictograms go: centred
+        // across the inner width at the statement size (6 pt), as many
+        // lines as it needs (one), then the pictograms' gap.
+        if ($pictogramNote) {
+            $noteFrame = ['x' => $innerX, 'y' => $curY, 'w' => $innerW, 'h' => $maxBottom - $curY - $supplierH - 1];
+            $note = $noteFrame['h'] >= 1 && $innerW >= 1 ? $this->pictogramNoteLayout($pdf, $innerW, $noteFrame['h'], $tinySize) : null;
+            if ($note !== null) {
+                $this->drawLines($pdf, [$noteFrame], $note, true);
+                $curY += count($note['lines']) * self::linePitch($pdf, $note['size']) + ($isBig ? 1 : 0.5);
+            }
+        }
+
         // ── Hazard and precautionary statements ──
         // One statement area (owner, 2026-12-15): from below the pictograms
         // to 1 mm above the supplier line (the foot of the label when it
         // is a private label), the full inner width; see statementLayout().
-        $maxBottom = $y + $h - $pad;
-        $supplierH = $privateLabel ? 0 : ($isBig ? 6 : 5);
         $availH = $maxBottom - $curY - $supplierH - 1;
         if ($availH >= 1 && $innerW >= 1) {
-            $this->renderStatementArea($pdf, [['x' => $innerX, 'y' => $curY, 'w' => $innerW, 'h' => $availH]], $tinySize, $hStatements, $pStatements);
+            $this->renderStatementArea($pdf, [['x' => $innerX, 'y' => $curY, 'w' => $innerW, 'h' => $availH]], $tinySize, $hStatements, $pStatements, $noStatements);
         }
 
         // ── Supplier info ──
@@ -1423,6 +1737,10 @@ class LabelPDFService
      *  d. No hazard statements: the precautionary statements as in a., from
      *     the start of the paragraph; when not even the note without its
      *     heading fits at 6 pt, the note alone shrinks as in c.
+     *  e. No statements at all (owner, 2026-12-17): $noStatements null
+     *     (the label has a signal word or a pictogram, or its classification
+     *     carries label elements: noStatementsTail()), nothing; else
+     *     noStatementsLayout().
      * A statement with a code but no words (statementTexts()) counts as not
      * printed: its list does not all fit, so the "more" note follows (and,
      * for a hazard statement, no precautionary statements print); it is
@@ -1435,11 +1753,12 @@ class LabelPDFService
      * size: every label on a sheet prints the same.
      *
      * @param list<array{0:float,1:float}> $dims
+     * @param ?string $noStatements rule e. (noStatementsTail())
      * @return array{size:float,lines:list<array{frame:int,line:int,runs:list<array{style:string,text:string,x:float,w:float}>}>,rule:string,text:string}
      */
-    private function statementLayout(\TCPDF $pdf, array $hStatements, array $pStatements, array $dims, float $baseSize): array
+    private function statementLayout(\TCPDF $pdf, array $hStatements, array $pStatements, array $dims, float $baseSize, ?string $noStatements = null): array
     {
-        $key = md5(serialize([$hStatements, $pStatements, array_map(static fn(array $d): array => [round($d[0], 6), round($d[1], 6)], $dims), $baseSize]));
+        $key = md5(serialize([$hStatements, $pStatements, array_map(static fn(array $d): array => [round($d[0], 6), round($d[1], 6)], $dims), $baseSize, $noStatements]));
         if (isset($this->statementLayouts[$key])) {
             return $this->statementLayouts[$key];
         }
@@ -1449,7 +1768,7 @@ class LabelPDFService
             error_log('GHS label: no words for statement code(s) ' . implode(', ', array_merge($hMissing, $pMissing))
                 . '; counted as not printed, the label refers to the SDS.');
         }
-        $layout = $this->chooseStatementLayout($pdf, $h, $hMissing !== [], $p, $pMissing !== [], $dims, $baseSize);
+        $layout = $this->chooseStatementLayout($pdf, $h, $hMissing !== [], $p, $pMissing !== [], $dims, $baseSize, $noStatements);
         if ($layout['lines'] === [] && ($h !== [] || $p !== [] || $hMissing !== [] || $pMissing !== [])) {
             error_log('GHS label: the statement area (' . implode(', ', array_map(static fn(array $d): string => sprintf('%.1f x %.1f mm', $d[0], $d[1]), $dims))
                 . ') is too small for even the "See SDS" note; no statements printed.');
@@ -1458,14 +1777,14 @@ class LabelPDFService
     }
 
     /**
-     * statementLayout()'s content rules (a. to d.) for statements already
+     * statementLayout()'s content rules (a. to e.) for statements already
      * resolved (statementTexts()).
      *
      * @param list<array{code:string,text:string}> $h
      * @param list<array{code:string,text:string}> $p
      * @param list<array{0:float,1:float}> $dims
      */
-    private function chooseStatementLayout(\TCPDF $pdf, array $h, bool $hMissing, array $p, bool $pMissing, array $dims, float $baseSize): array
+    private function chooseStatementLayout(\TCPDF $pdf, array $h, bool $hMissing, array $p, bool $pMissing, array $dims, float $baseSize, ?string $noStatements = null): array
     {
         $fits = fn(array $segments): bool => $this->statementLines($pdf, $segments, $dims, self::MIN_STATEMENT_FONT_SIZE) !== null;
         $hHead = ['B', self::H_HEADING];
@@ -1501,10 +1820,13 @@ class LabelPDFService
             return $this->noteLayout($pdf, 'c: H note alone', self::H_NOTE_NONE, $dims, $baseSize);
         }
 
-        // d. No hazard statements: the precautionary statements start the paragraph.
+        // e. No statements at all.
         if ($p === [] && !$pMissing) {
-            return ['size' => max(self::MIN_STATEMENT_FONT_SIZE, $baseSize), 'lines' => [], 'rule' => 'no statements', 'text' => ''];
+            return $noStatements === null
+                ? ['size' => max(self::MIN_STATEMENT_FONT_SIZE, $baseSize), 'lines' => [], 'rule' => 'no statements', 'text' => '']
+                : $this->noStatementsLayout($pdf, $noStatements, $dims, $baseSize);
         }
+        // d. No hazard statements: the precautionary statements start the paragraph.
         foreach ($this->precautionaryOptions($p, $pMissing, []) as [$rule, $segments]) {
             if ($fits($segments)) {
                 return $this->sizedStatementLayout($pdf, 'd: ' . $rule, $segments, $dims, $baseSize);
@@ -1575,6 +1897,38 @@ class LabelPDFService
             }
         }
         return ['size' => self::NOTE_MIN_FONT_SIZE, 'lines' => [], 'rule' => $rule . ' (does not fit)', 'text' => ''];
+    }
+
+    /**
+     * Rule e. (owner, 2026-12-17): the statement area of a label with no
+     * statements, no signal word and no pictogram, so that it does not look
+     * blank in error. Content chosen at 6 pt as for statements (the first
+     * that fits), then the largest size from $baseSize down to 6 pt that
+     * fits it (sizedStatementLayout()); never below 6 pt:
+     *   1. bold "Hazard Statements:" "None required." bold "Precautionary
+     *      Statements:" "None required." and $tail (NOT_CLASSIFIED for a
+     *      product that is not classified) when it is not '';
+     *   2. the same without $tail;
+     *   3. "No hazard or precautionary statements required." alone;
+     *   4. nothing (logged).
+     */
+    private function noStatementsLayout(\TCPDF $pdf, string $tail, array $dims, float $baseSize): array
+    {
+        $heads = [['B', self::H_HEADING], ['', self::NONE_REQUIRED], ['B', self::P_HEADING]];
+        $options = [];
+        if ($tail !== '') {
+            $options['e: none required, not classified'] = [...$heads, ['', self::NONE_REQUIRED . ' ' . $tail]];
+        }
+        $options['e: none required'] = [...$heads, ['', self::NONE_REQUIRED]];
+        $options['e: none required, short'] = [['', self::NONE_SHORT]];
+        foreach ($options as $rule => $segments) {
+            if ($this->statementLines($pdf, $segments, $dims, self::MIN_STATEMENT_FONT_SIZE) !== null) {
+                return $this->sizedStatementLayout($pdf, $rule, $segments, $dims, $baseSize);
+            }
+        }
+        error_log('GHS label: the statement area (' . implode(', ', array_map(static fn(array $d): string => sprintf('%.1f x %.1f mm', $d[0], $d[1]), $dims))
+            . ') is too small for "' . self::NONE_SHORT . '" at 6 pt; nothing printed.');
+        return ['size' => self::MIN_STATEMENT_FONT_SIZE, 'lines' => [], 'rule' => 'e: none required (does not fit)', 'text' => ''];
     }
 
     /**

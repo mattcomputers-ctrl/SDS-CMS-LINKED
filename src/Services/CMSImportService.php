@@ -2459,7 +2459,12 @@ class CMSImportService
 
     /**
      * Import aliases from CMS Item table (ReplacedBy self-join).
-     * Alias ItemCode → customer_code, parent ItemCode → internal_code_base.
+     * Alias ItemCode → customer_code, parent ItemCode → internal_code_base
+     * (code before the first hyphen: the matching key for the company's own
+     * codes). customer_code_base is the alias code without its pack size
+     * (PackExtensions::strip(), the Admin Settings list; migration 074): an
+     * alias group, the aliases that share one SDS, is one internal_code_base
+     * and one customer_code_base. This is the only place aliases are written.
      */
     private function importAliases(array &$results): void
     {
@@ -2482,6 +2487,16 @@ class CMSImportService
         $pdo = $this->db->getPdo();
         $batchSize = 500;
         $total = 0;
+        // The list as saved now (a long-running sync must not keep an older one).
+        PackExtensions::resetCache();
+        $packList = PackExtensions::list($this->db);
+        // Before migration 074 (update.sh copies the code first, and goes on
+        // when a migration fails) the column is left out, so the aliases and
+        // the phases after them (families, shipments, customers) still import.
+        $withBase = PackExtensions::hasBaseColumn($this->db);
+        if (!$withBase) {
+            $results['errors'][] = 'Aliases imported without their code without the pack size: aliases.customer_code_base is missing (run migration 074, then scripts/refresh-alias-code-bases.php).';
+        }
 
         for ($offset = 0; $offset < count($aliases); $offset += $batchSize) {
             $batch = array_slice($aliases, $offset, $batchSize);
@@ -2501,8 +2516,11 @@ class CMSImportService
                     ? substr($internalCode, 0, strpos($internalCode, '-'))
                     : $internalCode;
 
-                $placeholders[] = '(?, ?, ?, ?)';
+                $placeholders[] = $withBase ? '(?, ?, ?, ?, ?)' : '(?, ?, ?, ?)';
                 $params[] = $customerCode;
+                if ($withBase) {
+                    $params[] = PackExtensions::strip($customerCode, $packList);
+                }
                 $params[] = $description;
                 $params[] = $internalCode;
                 $params[] = $internalCodeBase;
@@ -2512,7 +2530,15 @@ class CMSImportService
                 continue;
             }
 
-            $sql = "INSERT INTO `aliases` (`customer_code`, `description`, `internal_code`, `internal_code_base`)
+            $sql = $withBase
+                ? "INSERT INTO `aliases` (`customer_code`, `customer_code_base`, `description`, `internal_code`, `internal_code_base`)
+                    VALUES " . implode(', ', $placeholders) . "
+                    ON DUPLICATE KEY UPDATE
+                        `customer_code_base` = VALUES(`customer_code_base`),
+                        `description` = VALUES(`description`),
+                        `internal_code` = VALUES(`internal_code`),
+                        `internal_code_base` = VALUES(`internal_code_base`)"
+                : "INSERT INTO `aliases` (`customer_code`, `description`, `internal_code`, `internal_code_base`)
                     VALUES " . implode(', ', $placeholders) . "
                     ON DUPLICATE KEY UPDATE
                         `description` = VALUES(`description`),

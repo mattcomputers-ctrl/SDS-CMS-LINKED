@@ -47,16 +47,14 @@ class LookupController
         // LEFT JOIN finished_goods so resale-path SDSs (finished_good_id
         // IS NULL, raw_material_id set) are also downloadable. The
         // product code falls back to the RM's internal_code when there
-        // is no FG row.
+        // is no FG row (SdsFileName::forSheet() reads an alias group itself).
         $version = $db->fetch(
             "SELECT " . \SDS\Services\SDSAutoSendService::sheetColumns('sv') . ",
                     fg.product_code AS fg_product_code,
-                    rm.internal_code AS rm_internal_code,
-                    a.customer_code AS alias_code
+                    rm.internal_code AS rm_internal_code
              FROM sds_versions sv
              LEFT JOIN finished_goods fg ON fg.id = sv.finished_good_id
              LEFT JOIN raw_materials  rm ON rm.id = sv.raw_material_id
-             LEFT JOIN aliases        a  ON a.id  = sv.alias_id
              WHERE sv.id = ? AND sv.status = 'published' AND sv.is_deleted = 0",
             [(int) $id]
         );
@@ -83,17 +81,10 @@ class LookupController
             'ip_address'  => $_SERVER['REMOTE_ADDR'] ?? null,
         ]);
 
-        // Use alias code for filename when available, otherwise fall back
-        // to the FG product code or the RM's internal code. Strip pack
-        // extension (e.g. "-5G") from the display code.
-        $sourceCode = $version['alias_code']
-                   ?? $version['fg_product_code']
-                   ?? $version['rm_internal_code']
-                   ?? 'SDS';
-        // Same name as SDSController::download(): the language after the
-        // version (_ESP etc., nothing for English), unsafe characters replaced.
-        $displayCode = (string) preg_replace('/[^A-Za-z0-9_\-]/', '_', strip_pack_extension((string) $sourceCode));
-        $filename    = 'SDS_' . $displayCode . '_v' . $version['version'] . sds_language_suffix((string) $version['language']) . '.pdf';
+        // Same name as SDSController::download() (owner, 2026-12-15): the
+        // code the sheet prints without the pack size, the language before
+        // "_SDS", a version only on an older one: BK1080_ESP_SDS.pdf.
+        $filename = \SDS\Services\SdsFileName::forSheet($db, $version);
 
         $disposition = !empty($_COOKIE['sds_pdf_download']) ? 'attachment' : 'inline';
         header('Content-Type: application/pdf');

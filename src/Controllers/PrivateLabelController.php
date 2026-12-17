@@ -245,7 +245,7 @@ class PrivateLabelController
                     }
                     if (strcasecmp((string) $aliasBase, (string) $item['fg_product_code']) !== 0) {
                         throw new \RuntimeException(
-                            'Shared alias ' . strip_pack_extension((string) ($item['alias_customer_code'] ?? ('#' . $aliasId)))
+                            'Shared alias ' . \SDS\Services\PackExtensions::strip((string) ($item['alias_customer_code'] ?? ('#' . $aliasId)))
                             . ' no longer belongs to ' . $item['fg_product_code'] . '.'
                         );
                     }
@@ -292,7 +292,11 @@ class PrivateLabelController
                 $_SESSION['_flash']['error'] = 'Private label preview failed: ' . $e->getMessage();
                 redirect($backUrl);
             }
-            \SDS\Services\SDSPreviewResponse::send($bytes, \SDS\Services\SDSPreviewResponse::filename($sdsData));
+            // A draft: {Manufacturer}_{code}_DRAFT[_{lang}]_SDS.pdf, the name printed on it.
+            \SDS\Services\SDSPreviewResponse::send($bytes, \SDS\Services\SDSPreviewResponse::filename(
+                $sdsData,
+                \SDS\Services\SdsFileName::printedManufacturer($sdsData, (string) ($manufacturer['name'] ?? ''))
+            ));
         }
 
         view($mode === \SDS\Services\SDSPreviewResponse::MODE_HTML ? 'sds/preview' : 'sds/preview-pdf', [
@@ -867,7 +871,8 @@ class PrivateLabelController
 
     /**
      * GET /private-label/{id}/download — streams the stored PDF.
-     * Filename uses the identity frozen on the row (never re-resolved).
+     * File name: the code frozen on the row (never re-resolved) and the
+     * manufacturer name printed on the document (SdsFileName::forPrivateLabel()).
      */
     public function download(string $id): void
     {
@@ -909,10 +914,16 @@ class PrivateLabelController
             'language'        => $version['language'],
         ]);
 
-        $filename = 'PL_SDS_' . self::slug(self::frozenCode($version))
-                  . '_' . self::slug((string) $version['manufacturer_name'])
-                  . '_v' . (int) $version['version']
-                  . sds_language_suffix((string) $version['language']) . '.pdf';   // _ESP etc., nothing for English
+        // Owner, 2026-12-15: Acme_R1234_SDS.pdf / Acme_R1234_ESP_SDS.pdf —
+        // the manufacturer name printed on this document (its snapshot; the
+        // live name when none was stored), the frozen code as printed (a
+        // custom code keeps its hyphen), "_v{n}" only on an older version.
+        $filename = \SDS\Services\SdsFileName::forPrivateLabel(
+            $db,
+            $version,
+            self::frozenCode($version),
+            (string) $version['manufacturer_name']
+        );
 
         $disposition = !empty($_COOKIE['sds_pdf_download']) ? 'attachment' : 'inline';
         header('Content-Type: application/pdf');
@@ -993,7 +1004,16 @@ class PrivateLabelController
                 $_SESSION['_flash']['error'] = 'SDS preview failed: ' . $e->getMessage();
                 redirect($backUrl);
             }
-            \SDS\Services\SDSPreviewResponse::send($bytes, \SDS\Services\SDSPreviewResponse::filename($sdsData));
+            // A published row previews under its download name (the same
+            // call as download(); judged by the row's status, not the
+            // snapshot: snapshots stored before 2026-10-08 carry no
+            // meta.sds_version). A draft row: {Manufacturer}_{code}_DRAFT_SDS.pdf.
+            \SDS\Services\SDSPreviewResponse::send($bytes, \SDS\Services\SdsFileName::forPrivateLabel(
+                $db,
+                $version,
+                $code,
+                (string) $version['manufacturer_name']
+            ));
         }
 
         $storedPdfUrl = null;
@@ -1140,7 +1160,8 @@ class PrivateLabelController
         foreach (BulkPublishController::deduplicateAliasesByBaseCode($rows) as $a) {
             $out[] = [
                 'id'          => (int) $a['id'],
-                'code'        => (string) $a['customer_code'],
+                // What a shared-alias item prints: PrivateLabelPublisher::resolveIdentity().
+                'code'        => sds_pack_code((string) ($a['member_code'] ?? $a['customer_code'])),
                 'description' => (string) ($a['description'] ?? ''),
             ];
         }
@@ -1388,9 +1409,9 @@ class PrivateLabelController
 
     /**
      * The product code printed on a private_label_sds row: the frozen
-     * pl.product_code, falling back (legacy rows) to the alias base code,
-     * then the FG product code. Expects the row joined with alias_code and
-     * fg_product_code.
+     * pl.product_code, falling back (legacy rows) to the alias code without
+     * its pack size (pack extension list), then the FG product code. Expects
+     * the row joined with alias_code and fg_product_code.
      */
     private static function frozenCode(array $pl): string
     {
@@ -1398,7 +1419,7 @@ class PrivateLabelController
             return (string) $pl['product_code'];
         }
         if (!empty($pl['alias_code'])) {
-            return strip_pack_extension((string) $pl['alias_code']);
+            return \SDS\Services\PackExtensions::strip((string) $pl['alias_code']);
         }
         return (string) ($pl['fg_product_code'] ?? '');
     }
@@ -1416,14 +1437,5 @@ class PrivateLabelController
             return (string) $pl['alias_description'];
         }
         return (string) ($pl['fg_description'] ?? '');
-    }
-
-    /**
-     * Filename-safe slug: runs of non-alphanumerics become "_", trimmed.
-     */
-    private static function slug(string $value): string
-    {
-        $slug = trim((string) preg_replace('/[^A-Za-z0-9]+/', '_', $value), '_');
-        return $slug !== '' ? $slug : 'SDS';
     }
 }

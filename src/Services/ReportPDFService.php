@@ -294,11 +294,16 @@ class ReportPDFService
             $pdf->SetFont('helvetica', '', 7);
             $pdf->MultiCell(0, 4, 'SDS Prop 65 Warning: "Yes" when the item\'s SDS names the chemical in its Prop 65 warning, otherwise why not '
                 . '(for example below 0.01% in the product, or carbon black / titanium dioxide bound in a liquid).', 0, 'L');
+            // The CSV's "Concentration:" line.
+            $pdf->MultiCell(0, 4, 'Conc.: ' . Prop65TraceService::reportConcentrationNote(isset($data['trace_threshold']) ? (float) $data['trace_threshold'] : null), 0, 'L');
             $pdf->Ln(1);
 
-            $w = [24, 42, 18, 38, 19, 22, 17, 34, 35]; // = 249 usable landscape width
+            // Owner, 2026-12-17: no Raw Material(s) Listing It column; its 34 mm went to the
+            // text columns, so no column is narrower than before (= 249 usable landscape width):
+            // "at least 12.3456%" fits Conc., "cancer, developmental" fits Toxicity on one line.
+            $w = [26, 50, 18, 46, 19, 28, 22, 40];
             // The CSV's column names (docs/operations.md); long ones wrap onto two lines.
-            $headers = ['Item', 'Description', 'Total Qty (lbs)', 'Prop 65 Chemical', 'CAS Number', 'Toxicity', 'Conc.', 'Raw Material(s) Listing It', 'SDS Prop 65 Warning'];
+            $headers = ['Item', 'Description', 'Total Qty (lbs)', 'Prop 65 Chemical', 'CAS Number', 'Toxicity', 'Conc.', 'SDS Prop 65 Warning'];
 
             $renderHeader = function () use ($pdf, $w, $headers): void {
                 $pdf->SetFont('helvetica', 'B', 7);
@@ -330,12 +335,11 @@ class ReportPDFService
                     (string) $r['chem_name'],
                     (string) $r['cas'],
                     (string) $r['toxicity'],
-                    (string) $r['pct_display'],
-                    (string) ($r['raw_materials'] ?? ''),
+                    (string) $r['pct_display'],   // Conc.: as in the CSV (Prop65TraceService::reportConcentration())
                     (string) ($r['sds'] ?? ''),
                 ];
                 $rowH = 5;
-                foreach ([0, 1, 3, 5, 6, 7, 8] as $i) {
+                foreach ([0, 1, 3, 5, 6, 7] as $i) {
                     $rowH = max($rowH, PdfTextMetrics::stringHeight($pdf, $w[$i], $cells[$i], 1));
                 }
                 // 1 mm spare: TCPDF 6 draws a wrapped cell a little taller than

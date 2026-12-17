@@ -10,6 +10,9 @@ use SDS\Models\FinishedGood;
 use SDS\Models\RawMaterial;
 use SDS\Services\FormulaCalcService;
 use SDS\Services\HAPService;
+use SDS\Services\NoSdsItems;
+use SDS\Services\OrderHistoryFilter;
+use SDS\Services\Prop65Service;
 use SDS\Services\Prop65TraceService;
 use SDS\Services\SARA313Service;
 use SDS\Services\ReportPDFService;
@@ -150,6 +153,28 @@ class ReportController
     private const ROSS_MIXING_FACTOR  = 0.0032;
     private const ROSS_MILLING_FACTOR = 0.0108;
 
+    /**
+     * Ross report: CMS consumption rows (ItemCode, Description, lbs) less the
+     * items marked No SDS required (NoSdsItems::bases(): the raw-material
+     * flag and, since migration 075, the list): pails, lids and guides are
+     * not production chemistry, so they are in neither the lines nor the
+     * totals. Keyed by the code before the first hyphen (RawMaterial::baseKey()).
+     *
+     * @param list<array> $consumed
+     * @return list<array>
+     */
+    private static function withoutNoSdsConsumption(Database $db, array $consumed): array
+    {
+        $noSdsBases = NoSdsItems::bases($db);
+        if ($noSdsBases === []) {
+            return $consumed;
+        }
+        return array_values(array_filter(
+            $consumed,
+            static fn (array $row): bool => !isset($noSdsBases[RawMaterial::baseKey((string) ($row['ItemCode'] ?? ''))])
+        ));
+    }
+
     private function buildRossData(): ?array
     {
         if (!can_read('ross_report')) {
@@ -216,8 +241,9 @@ class ReportController
 
         // Migration 064: consumed items whose base is marked "No SDS
         // required" (pails, lids, guides; Qty is usually EA, not lbs) are
-        // left out of the lines and the totals.
-        $noSdsBases = RawMaterial::sdsNotRequiredBases($db);
+        // left out of the lines and the totals. Migration 075: the "No SDS
+        // required items" list too (withoutNoSdsConsumption()).
+        $consumed = self::withoutNoSdsConsumption($db, $consumed);
         $consRows = $db->fetchAll(
             "SELECT rm.internal_code, rmc.cas_number, rmc.pct_exact, rmc.pct_min, rmc.pct_max
              FROM raw_material_constituents rmc
@@ -252,9 +278,6 @@ class ReportController
             $lbs  = (float) $row['lbs'];
             if ($code === '' || $lbs <= 0) {
                 continue;
-            }
-            if (isset($noSdsBases[RawMaterial::baseKey($code)])) {
-                continue; // marked No SDS required: not production chemistry
             }
             $totalLbs += $lbs;
 
@@ -466,6 +489,14 @@ class ReportController
      * date range with PO number, unit price, and UOM, queried live from
      * CMS. Reversed invoice lines net to zero per order line and are
      * excluded.
+     *
+     * The box "Exclude packaging, services, fees, and other items marked No
+     * SDS required." (ticked by default; owner, 2026-12-17: "Change it so it
+     * also removes everything marked no sds required.") leaves out the rows
+     * of CMS GL groups Packaging and Services and of items marked No SDS
+     * required (OrderHistoryFilter). The rows are left out before netting;
+     * netting and the reversed-invoice rule are unchanged. Unticked, every
+     * line is listed as before.
      */
     public function orderHistory(): void
     {
@@ -486,19 +517,26 @@ class ReportController
             redirect('/reports');
         }
 
+        $excludeNoSds = OrderHistoryFilter::excludeRequested($_POST);
+
         $cmsFieldMap = ['bill_to' => 'BillTo', 'ship_to' => 'ShipTo', 'ship_to_name' => 'ShipToName'];
         $cmsField = $cmsFieldMap[$customerField] ?? 'ShipToName';
 
         try {
             $cms = \SDS\Services\CMSDatabase::getInstance();
+            // inv_gl: the inventory item's GL group (GLGroup is the key of
+            // CMS.dbo.GLGroup, so the LEFT JOIN adds no rows; an item without
+            // a group keeps its rows).
             $rows = $cms->fetchAll(
                 "SELECT sd.OrdDetail, sd.ItemCode, sd.ItemName, sd.DateShipped,
                         sd.QtyShipped, sd.PoNumber, sd.UnitPrice, sd.Unit,
                         alias_item.Description AS AliasDescription,
-                        inv_item.Description AS InvDescription
+                        inv_item.Description AS InvDescription,
+                        inv_gl.Description AS GLGroupName
                  FROM CMS.dbo.ShipmentDetails sd
                  LEFT JOIN CMS.dbo.Item alias_item ON alias_item.ItemCode = sd.ItemName
                  LEFT JOIN CMS.dbo.Item inv_item ON inv_item.ItemCode = sd.ItemCode
+                 LEFT JOIN CMS.dbo.GLGroup inv_gl ON inv_gl.GLGroup = inv_item.GLGroup
                  WHERE sd.{$cmsField} = ?
                    AND sd.DateShipped >= ? AND sd.DateShipped <= ?
                    AND NOT EXISTS (
@@ -520,6 +558,58 @@ class ReportController
             redirect('/reports');
         }
 
+        // The box: packaging, services, fees and items marked No SDS required.
+        $leftOutLines = 0;
+        if ($excludeNoSds) {
+            $db = Database::getInstance();
+            $bases = NoSdsItems::bases($db);
+            $itemBases = $bases === [] ? [] : NoSdsItems::itemBases($db, OrderHistoryFilter::codesOf($rows));
+            [$rows, $leftOut] = OrderHistoryFilter::split($rows, $bases, $itemBases);
+            $leftOutLines = self::countOrderHistoryLines($leftOut);
+        }
+        $lines = self::netOrderHistoryLines($rows);
+        if ($lines === [] && $leftOutLines > 0) {
+            $_SESSION['_flash']['error'] = OrderHistoryFilter::allLeftOutMessage($leftOutLines);
+            redirect('/reports');
+        }
+
+        $filename = 'Order_History_' . preg_replace('/[^a-zA-Z0-9]/', '_', $customerValue) . '_' . date('Ymd') . '.csv';
+        header('Content-Type: text/csv; charset=UTF-8');
+        header('Content-Disposition: attachment; filename="' . $filename . '"');
+        header('Cache-Control: no-cache, no-store, must-revalidate');
+
+        $output = fopen('php://output', 'w');
+        fputcsv($output, ['Order History Report'], escape: '\\');
+        fputcsv($output, ['Customer:', $customerValue], escape: '\\');
+        fputcsv($output, ['Date Range:', $dateFrom . ' to ' . $dateTo], escape: '\\');
+        fputcsv($output, OrderHistoryFilter::csvHeaderLine($excludeNoSds, $leftOutLines), escape: '\\');
+        fputcsv($output, ['Generated:', date('m/d/Y H:i')], escape: '\\');
+        fputcsv($output, [], escape: '\\');
+        fputcsv($output, ['Ship Date', 'PO Number', 'Item Code', 'Description', 'Units Shipped', 'UOM', 'Sales Price/Unit'], escape: '\\');
+        foreach ($lines as $l) {
+            fputcsv($output, [
+                $l['ship_date'],
+                $l['po_number'],
+                $l['item_code'],
+                $l['description'],
+                rtrim(rtrim(number_format($l['qty'], 4, '.', ''), '0'), '.'),
+                $l['uom'],
+                $l['unit_price'] !== null ? number_format($l['unit_price'], 2, '.', '') : '',
+            ], escape: '\\');
+        }
+        fclose($output);
+        exit;
+    }
+
+    /**
+     * Order History: CMS rows netted per order line (OrdDetail), sorted by
+     * ship date, item and PO. Lines that net to zero or less drop out.
+     *
+     * @param list<array> $rows
+     * @return list<array{ship_date:string, item_code:string, description:string, qty:float, po_number:string, unit_price:?float, uom:string}>
+     */
+    private static function netOrderHistoryLines(array $rows): array
+    {
         // Net quantities per order line (OrdDetail) — a reversed invoice
         // produces an offsetting negative movement on the same line, so
         // reversed lines net to zero and drop out.
@@ -554,32 +644,21 @@ class ReportController
 
         $lines = array_values(array_filter($lines, fn($l) => $l['qty'] > 0));
         usort($lines, fn($a, $b) => [$a['ship_date'], $a['item_code'], $a['po_number']] <=> [$b['ship_date'], $b['item_code'], $b['po_number']]);
+        return $lines;
+    }
 
-        $filename = 'Order_History_' . preg_replace('/[^a-zA-Z0-9]/', '_', $customerValue) . '_' . date('Ymd') . '.csv';
-        header('Content-Type: text/csv; charset=UTF-8');
-        header('Content-Disposition: attachment; filename="' . $filename . '"');
-        header('Cache-Control: no-cache, no-store, must-revalidate');
-
-        $output = fopen('php://output', 'w');
-        fputcsv($output, ['Order History Report'], escape: '\\');
-        fputcsv($output, ['Customer:', $customerValue], escape: '\\');
-        fputcsv($output, ['Date Range:', $dateFrom . ' to ' . $dateTo], escape: '\\');
-        fputcsv($output, ['Generated:', date('m/d/Y H:i')], escape: '\\');
-        fputcsv($output, [], escape: '\\');
-        fputcsv($output, ['Ship Date', 'PO Number', 'Item Code', 'Description', 'Units Shipped', 'UOM', 'Sales Price/Unit'], escape: '\\');
-        foreach ($lines as $l) {
-            fputcsv($output, [
-                $l['ship_date'],
-                $l['po_number'],
-                $l['item_code'],
-                $l['description'],
-                rtrim(rtrim(number_format($l['qty'], 4, '.', ''), '0'), '.'),
-                $l['uom'],
-                $l['unit_price'] !== null ? number_format($l['unit_price'], 2, '.', '') : '',
-            ], escape: '\\');
-        }
-        fclose($output);
-        exit;
+    /**
+     * Order History: how many report lines these CMS rows make, netted as
+     * the report nets them (netOrderHistoryLines()). The box's left-out rows
+     * are counted this way for "Excluded (N lines left out)" and the
+     * "everything left out" message: a line shipped in two partial shipments
+     * counts once, a reversed line (nets to zero) not at all.
+     *
+     * @param list<array> $rows
+     */
+    private static function countOrderHistoryLines(array $rows): int
+    {
+        return count(self::netOrderHistoryLines($rows));
     }
 
     /* ------------------------------------------------------------------
@@ -589,8 +668,8 @@ class ReportController
     /**
      * POST /reports/prop65 — items shipped to a customer in a date range
      * whose raw materials list a Prop 65 chemical, with the chemical(s),
-     * their concentration in each item, the raw material(s) that list them
-     * and whether the item's SDS prints the Prop 65 warning for them.
+     * their concentration in each item ("trace" for a trace amount) and
+     * whether the item's SDS prints the Prop 65 warning for them.
      */
     public function prop65(): void
     {
@@ -652,6 +731,12 @@ class ReportController
      * plain raw material (no resale SDS of its own) still is.
      * A resale pack variant folded into another raw material's item (same
      * data) is named as shipped ("RS500-5 (same data as RS500-1)").
+     * Owner, 2026-12-17: the Conc. column is the chemical's concentration in
+     * the product, "trace" for a trace amount, "up to X%" for one only
+     * Manual entries bring in, "unknown" / "at least X%" when a raw material
+     * lists it without a percentage (Prop65TraceService::reportConcentration());
+     * the Raw Material(s) Listing It column is gone (the Prop 65 Lookup page
+     * still shows the raw materials).
      */
     private function buildProp65Data(): ?array
     {
@@ -693,7 +778,8 @@ class ReportController
         $chemSummary   = [];
         // Migration 064: items whose base is marked "No SDS required" have no
         // chemistry to evaluate, so they are not listed as "could not be evaluated".
-        $noSdsBases    = RawMaterial::sdsNotRequiredBases($db);
+        // Migration 075: the "No SDS required items" list too (NoSdsItems::bases()).
+        $noSdsBases    = NoSdsItems::bases($db);
 
         // Each shipment line resolves to the SDS it gets (an alias, a finished
         // good, a private label custom code, a resale item:
@@ -775,6 +861,8 @@ class ReportController
 
         @set_time_limit(0);   // items whose data changed are run through the SDS rules again
         $chemistry = $trace->chemistries(array_values(array_unique(array_filter(array_column($items, 'source')))))['results'];
+        // The SDS's trace threshold (Admin Settings), as the SDS results were computed with it.
+        $traceThreshold = Prop65Service::autoTraceThresholdPct();
 
         foreach ($items as $itemCode => $info) {
             // PHP turns an all-digit array key (e.g. pail "5562") into an int;
@@ -807,8 +895,8 @@ class ReportController
                     'cas'           => $c['cas'],
                     'toxicity'      => $c['toxicity'],
                     'pct'           => (float) ($c['conc'] ?? 0.0),
-                    'pct_display'   => Prop65TraceService::formatPct($c['conc'], Prop65TraceService::UNKNOWN_PCT_PLAIN) . ($c['conc_basis'] === 'raw material' ? ' (raw material)' : ''),
-                    'raw_materials' => implode('; ', array_map([Prop65TraceService::class, 'sourceText'], $c['sources'])),
+                    // Conc. column (owner, 2026-12-17): its concentration in the product, "trace", or "up to X%"
+                    'pct_display'   => Prop65TraceService::reportConcentration($c, $traceThreshold),
                     'sds'           => $c['sds']['text'],
                     'sds_named'     => $c['sds']['named'],
                 ];
@@ -837,13 +925,73 @@ class ReportController
         uasort($chemSummary, fn($a, $b) => count($b['items']) <=> count($a['items']));
 
         return [
-            'customer_value' => $customerValue,
-            'date_from'      => $dateFrom,
-            'date_to'        => $dateTo,
-            'rows'           => $reportRows,
-            'chem_summary'   => $chemSummary,
-            'unevaluated'    => $unevaluated,
+            'customer_value'  => $customerValue,
+            'date_from'       => $dateFrom,
+            'date_to'         => $dateTo,
+            'rows'            => $reportRows,
+            'chem_summary'    => $chemSummary,
+            'unevaluated'     => $unevaluated,
+            'trace_threshold' => $traceThreshold,
         ];
+    }
+
+    /**
+     * The Prop 65 report CSV as rows of cells (outputProp65Csv() writes them):
+     * the same texts as the PDF (ReportPDFService::generateProp65()).
+     *
+     * @return list<list<string|int|float>>
+     */
+    public static function prop65CsvRows(array $data, ?string $generated = null): array
+    {
+        $out   = [];
+        $out[] = ['California Prop 65 Shipping Report'];
+        $out[] = ['Customer:', $data['customer_value']];
+        $out[] = ['Date Range:', $data['date_from'] . ' to ' . $data['date_to']];
+        $out[] = ['Generated:', $generated ?? date('m/d/Y H:i')];
+        $out[] = ['Lists:', 'Every shipped item with a raw material that lists a Prop 65 chemical (auto-detected from its composition, or a manual entry). SDS Prop 65 Warning: Yes when the item\'s SDS names the chemical, otherwise why not.'];
+        if (!empty($data['rows'])) {   // explains the Concentration column, so only with the table (as the PDF's note)
+            $out[] = ['Concentration:', Prop65TraceService::reportConcentrationNote(isset($data['trace_threshold']) ? (float) $data['trace_threshold'] : null)];
+        }
+        $out[] = [];
+
+        if (empty($data['rows'])) {
+            $out[] = ['No shipped item has a raw material that lists a Prop 65 chemical for this period.'];
+        } else {
+            $out[] = [
+                'Item', 'Description', 'Total Qty Shipped (lbs)',
+                'Prop 65 Chemical', 'CAS Number', 'Toxicity', 'Concentration',
+                'SDS Prop 65 Warning',
+            ];
+            foreach ($data['rows'] as $r) {
+                $out[] = [
+                    $r['item_code'],
+                    $r['description'],
+                    $r['qty_shipped'],
+                    $r['chem_name'],
+                    $r['cas'],
+                    $r['toxicity'],
+                    $r['pct_display'],
+                    $r['sds'],
+                ];
+            }
+
+            $out[] = [];
+            $out[] = [];
+            $out[] = ['Prop 65 Chemical Summary'];
+            $out[] = ['Chemical', 'CAS Number', 'Toxicity', 'Distinct Items Shipped', 'Items Whose SDS Warns'];
+            foreach ($data['chem_summary'] as $key => $s) {
+                $out[] = [$s['name'], $s['cas'] ?? $key, $s['toxicity'], count($s['items']), count($s['sds_items'] ?? [])];
+            }
+        }
+
+        if (!empty($data['unevaluated'])) {
+            $out[] = [];
+            $out[] = ['Items that could not be evaluated (no product/formula data):'];
+            foreach ($data['unevaluated'] as $code => $desc) {
+                $out[] = [$code, $desc];
+            }
+        }
+        return $out;
     }
 
     private function outputProp65Csv(array $data): void
@@ -854,53 +1002,9 @@ class ReportController
         header('Cache-Control: no-cache, no-store, must-revalidate');
 
         $output = fopen('php://output', 'w');
-
-        fputcsv($output, ['California Prop 65 Shipping Report'], escape: '\\');
-        fputcsv($output, ['Customer:', $data['customer_value']], escape: '\\');
-        fputcsv($output, ['Date Range:', $data['date_from'] . ' to ' . $data['date_to']], escape: '\\');
-        fputcsv($output, ['Generated:', date('m/d/Y H:i')], escape: '\\');
-        fputcsv($output, ['Lists:', 'Every shipped item with a raw material that lists a Prop 65 chemical (auto-detected from its composition, or a manual entry). SDS Prop 65 Warning: Yes when the item\'s SDS names the chemical, otherwise why not.'], escape: '\\');
-        fputcsv($output, [], escape: '\\');
-
-        if (empty($data['rows'])) {
-            fputcsv($output, ['No shipped item has a raw material that lists a Prop 65 chemical for this period.'], escape: '\\');
-        } else {
-            fputcsv($output, [
-                'Item', 'Description', 'Total Qty Shipped (lbs)',
-                'Prop 65 Chemical', 'CAS Number', 'Toxicity', 'Concentration',
-                'Raw Material(s) Listing It', 'SDS Prop 65 Warning',
-            ], escape: '\\');
-            foreach ($data['rows'] as $r) {
-                fputcsv($output, [
-                    $r['item_code'],
-                    $r['description'],
-                    $r['qty_shipped'],
-                    $r['chem_name'],
-                    $r['cas'],
-                    $r['toxicity'],
-                    $r['pct_display'],
-                    $r['raw_materials'],
-                    $r['sds'],
-                ], escape: '\\');
-            }
-
-            fputcsv($output, [], escape: '\\');
-            fputcsv($output, [], escape: '\\');
-            fputcsv($output, ['Prop 65 Chemical Summary'], escape: '\\');
-            fputcsv($output, ['Chemical', 'CAS Number', 'Toxicity', 'Distinct Items Shipped', 'Items Whose SDS Warns'], escape: '\\');
-            foreach ($data['chem_summary'] as $key => $s) {
-                fputcsv($output, [$s['name'], $s['cas'] ?? $key, $s['toxicity'], count($s['items']), count($s['sds_items'] ?? [])], escape: '\\');
-            }
+        foreach (self::prop65CsvRows($data) as $row) {
+            fputcsv($output, $row, escape: '\\');
         }
-
-        if (!empty($data['unevaluated'])) {
-            fputcsv($output, [], escape: '\\');
-            fputcsv($output, ['Items that could not be evaluated (no product/formula data):'], escape: '\\');
-            foreach ($data['unevaluated'] as $code => $desc) {
-                fputcsv($output, [$code, $desc], escape: '\\');
-            }
-        }
-
         fclose($output);
         exit;
     }
@@ -1004,48 +1108,13 @@ class ReportController
 
         $basePath = \SDS\Core\App::basePath();
 
-        $productCodes = [];
-        $reportItemsByProduct = [];
-        $unresolvedCodes = [];
-        // Migration 064: items whose base is marked "No SDS required" are
-        // skipped silently (no PDF, no _MISSING_ITEMS.csv row). The base is
-        // this export's own resolution, else the pack-stripped code; finished
-        // goods with a current formula are never in the set.
-        $noSdsBases   = RawMaterial::sdsNotRequiredBases($db);
-        $allItemNames = [];
-        $ignoredNoSds = [];
-        foreach ($filtered as $row) {
-            // Use item_name (alias code) if present, otherwise item_code.
-            // Key by the FULL code including pack extension — that's what
-            // appears on the invoice / packing slip and what the customer
-            // recognizes, so the ZIP filename should match it.
-            $itemName = trim(!empty($row['item_name']) ? $row['item_name'] : $row['item_code']);
-            $allItemNames[$itemName] = true;
-            $resolved = $this->resolveToProductCode($itemName, $db);
-            if (isset($noSdsBases[RawMaterial::baseKey($resolved ?? $this->stripPackExtension($itemName))])) {
-                $ignoredNoSds[$itemName] = true;
-                continue;
-            }
-            if ($resolved === null) {
-                // A resale item shipped under its own code (owner, 2026-12-14):
-                // its SDS is the raw material's resale sheet.
-                $target = \SDS\Services\SDSAutoSendService::resolveSendTarget($db, $itemName);
-                if ($target !== null && !empty($target['resale_rm_id'])) {
-                    $resolved = (string) $target['product_code'];
-                }
-            }
-            if ($resolved !== null) {
-                $productCodes[$resolved] = true;
-                $reportItemsByProduct[$resolved][$itemName] = true;
-            } else {
-                $unresolvedCodes[$itemName] = true;
-            }
-        }
+        [$productCodes, $reportItemsByProduct, $unresolvedCodes, $ignoredNoSds, $allItemNames] = $this->planShippedItems($filtered, $db);
 
         // Load aliases indexed by internal_code_base. Each pack-size variant
         // stays a distinct entry — dedupe on (internal_code_base,
         // customer_code) rather than a stripped key so e.g. R1005-2G and
-        // R1005-50 can both export with their own filenames.
+        // R1005-50 each find their alias. Both ship the same sheet, which
+        // the ZIP holds once (R1005_SDS.pdf, owner 2026-12-15).
         $allAliases = $db->fetchAll("SELECT * FROM aliases ORDER BY customer_code");
         $aliasesByBase = [];
         $seenAliases = [];
@@ -1071,7 +1140,15 @@ class ReportController
         }
 
         $addedFiles = 0;
-        $seen = [];
+        // Owner, 2026-12-15: entries are R1055_SDS.pdf / R1055_ESP_SDS.pdf
+        // (sds_unique_file_name() of SDSAutoSendService::fileCode(), as in
+        // emails: an alias item's code without its pack size, else the code
+        // the product's own sheet prints; no version). The same PDF goes in
+        // once ($seenPdfs, by path: pack sizes of one product share it); a
+        // DIFFERENT sheet that would get the same name gets R1055_2_SDS.pdf
+        // instead of being left out ($zipNames).
+        $seenPdfs = [];
+        $zipNames = [];
         $missingItems = [];
         $tempPdfs = [];
 
@@ -1116,15 +1193,14 @@ class ReportController
                     $missingItems[$itemCode] = 'Alias SDS could not be published: ' . $rows;
                     continue;
                 }
-                $safeCode = preg_replace('/[^a-zA-Z0-9_-]/', '_', $itemCode);
                 foreach ($rows as $lang => $row) {
-                    // R1055-84_v3.pdf / R1055-84_v3_ESP.pdf (owner, 2026-12-14); pack variants keep their own names.
-                    $zipName = \SDS\Services\PDFService::versionedBaseName($safeCode, (int) $row['version'], (string) $lang) . '.pdf';
-                    if (isset($seen[$zipName])) {
+                    $pdfFullPath = $basePath . '/' . ltrim((string) $row['pdf_path'], '/');
+                    if (isset($seenPdfs[$pdfFullPath])) {
                         continue;
                     }
-                    $seen[$zipName] = true;
-                    $zip->addFile($basePath . '/' . ltrim((string) $row['pdf_path'], '/'), $zipName);
+                    $seenPdfs[$pdfFullPath] = true;
+                    // The code the alias's sheet prints (UV49-9800 for UV49-9800-2G), as in emails.
+                    $zip->addFile($pdfFullPath, sds_unique_file_name($zipNames, \SDS\Services\AliasPublisher::printedCode($matchedAlias, $db), (string) $lang));
                     $addedFiles++;
                 }
             }
@@ -1165,17 +1241,15 @@ class ReportController
                     if (isset($addedLangs[$lang])) continue;
                     $addedLangs[$lang] = true;
 
-                    $safeCode = preg_replace('/[^a-zA-Z0-9_-]/', '_', $itemCode);
-                    $zipName  = \SDS\Services\PDFService::versionedBaseName($safeCode, (int) $v['version'], $lang) . '.pdf';   // R1055_v3.pdf / R1055_v3_ESP.pdf (owner, 2026-12-14)
-                    if (isset($seen[$zipName])) continue;
-                    $seen[$zipName] = true;
-
                     $pdfFullPath = $basePath . '/' . ltrim($v['pdf_path'], '/');
                     if (!file_exists($pdfFullPath)) {
                         $missingItems[$itemCode] = 'Published PDF missing on disk: ' . basename($v['pdf_path']);
                         continue;
                     }
-                    $zip->addFile($pdfFullPath, $zipName);
+                    if (isset($seenPdfs[$pdfFullPath])) continue;   // pack sizes of one product: one entry
+                    $seenPdfs[$pdfFullPath] = true;
+
+                    $zip->addFile($pdfFullPath, sds_unique_file_name($zipNames, \SDS\Services\SDSAutoSendService::fileCode((string) $itemCode, $fg), $lang));
                     $addedFiles++;
                 }
             }
@@ -1233,6 +1307,58 @@ class ReportController
         exit;
     }
 
+    /**
+     * The shipped-SDS export's items: each shipment line's code resolved to
+     * the product whose SDS it gets, or unresolved (a _MISSING_ITEMS.csv
+     * row). Migration 064: items whose base is marked "No SDS required" are
+     * skipped silently (no PDF, no _MISSING_ITEMS.csv row); migration 075:
+     * the "No SDS required items" list too (NoSdsItems::bases()). The base
+     * is this export's own resolution, else the pack-stripped code; finished
+     * goods with a current formula are never in the set.
+     *
+     * @param list<array> $filtered shipment_detail rows
+     * @return array{0: array<string,true>, 1: array<string,array<string,true>>, 2: array<string,true>, 3: array<string,true>, 4: array<string,true>}
+     *         product codes, shipped codes per product, unresolved codes, codes skipped as No SDS required, every shipped code
+     */
+    private function planShippedItems(array $filtered, Database $db): array
+    {
+        $productCodes = [];
+        $reportItemsByProduct = [];
+        $unresolvedCodes = [];
+        $noSdsBases   = NoSdsItems::bases($db);
+        $allItemNames = [];
+        $ignoredNoSds = [];
+        foreach ($filtered as $row) {
+            // Use item_name (alias code) if present, otherwise item_code.
+            // Key by the FULL code including pack extension — that's what
+            // appears on the invoice / packing slip and what alias matching
+            // uses. The ZIP entry is named from it without the pack size
+            // (owner, 2026-12-15: R1055-84 -> R1055_SDS.pdf).
+            $itemName = trim(!empty($row['item_name']) ? $row['item_name'] : $row['item_code']);
+            $allItemNames[$itemName] = true;
+            $resolved = $this->resolveToProductCode($itemName, $db);
+            if (isset($noSdsBases[RawMaterial::baseKey($resolved ?? $this->stripPackExtension($itemName))])) {
+                $ignoredNoSds[$itemName] = true;
+                continue;
+            }
+            if ($resolved === null) {
+                // A resale item shipped under its own code (owner, 2026-12-14):
+                // its SDS is the raw material's resale sheet.
+                $target = \SDS\Services\SDSAutoSendService::resolveSendTarget($db, $itemName);
+                if ($target !== null && !empty($target['resale_rm_id'])) {
+                    $resolved = (string) $target['product_code'];
+                }
+            }
+            if ($resolved !== null) {
+                $productCodes[$resolved] = true;
+                $reportItemsByProduct[$resolved][$itemName] = true;
+            } else {
+                $unresolvedCodes[$itemName] = true;
+            }
+        }
+        return [$productCodes, $reportItemsByProduct, $unresolvedCodes, $ignoredNoSds, $allItemNames];
+    }
+
     /* ------------------------------------------------------------------
      *  Build report data (shared between CSV and PDF)
      * ----------------------------------------------------------------*/
@@ -1286,8 +1412,9 @@ class ReportController
         $saraBreakdown = [];
         // Migration 064: items whose base is marked "No SDS required"
         // (pails, lids, guides; Qty is not lbs of product) are left out of
-        // the lines and the totals.
-        $noSdsBases    = RawMaterial::sdsNotRequiredBases($db);
+        // the lines and the totals. Migration 075: the "No SDS required
+        // items" list too (NoSdsItems::bases()).
+        $noSdsBases    = NoSdsItems::bases($db);
 
         foreach ($filtered as $row) {
             // Use item_name (alias) if present, otherwise item_code

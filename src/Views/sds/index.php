@@ -124,18 +124,19 @@
 
     <?php foreach ($aliasGrouped as $aliasId => $aliasInfo): ?>
         <?php
-            // Strip pack extension from the alias customer_code for display —
-            // the SDS covers the whole base product (e.g. BK1008), not a
-            // specific pack size (BK1008-50). The full code with extension
-            // is still the stored identifier for download URLs and audit.
-            $displayAliasCode = $aliasInfo['alias_code'];
-            $dashAt = strpos($displayAliasCode, '-');
-            if ($dashAt !== false) {
-                $displayAliasCode = substr($displayAliasCode, 0, $dashAt);
-            }
+            // The code the alias sheet prints, without the pack size — the
+            // SDS covers the whole product (e.g. BK1008), not a specific pack
+            // size (BK1008-50). AliasPublisher::printedCode() (the pack
+            // extension list). The full code with extension is still the
+            // stored identifier for download URLs and audit.
+            $displayAliasCode = ($aliasPrintCodes ?? [])[(int) $aliasId] ?? \SDS\Services\PackExtensions::strip((string) $aliasInfo['alias_code']);
+            // The description the group's sheet prints (its first alias by
+            // code: AliasPublisher::printedDescription()), not that of the
+            // alias the rows are stored under.
+            $displayAliasDescription = ($aliasPrintDescriptions ?? [])[(int) $aliasId] ?? (string) $aliasInfo['alias_description'];
         ?>
         <div class="card" style="margin-bottom: 1rem;">
-            <h4 style="margin-top: 0;"><?= e($displayAliasCode) ?> — <?= e($aliasInfo['alias_description']) ?></h4>
+            <h4 style="margin-top: 0;"><?= e($displayAliasCode) ?> — <?= e($displayAliasDescription) ?></h4>
             <table class="table">
                 <thead>
                     <tr><th>Version</th><th>Status</th><th>Published By</th><th>Date</th><th>Downloads</th><th>Actions</th></tr>

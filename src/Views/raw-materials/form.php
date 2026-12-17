@@ -85,7 +85,7 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
             <button type="submit" class="btn btn-sm btn-primary">Save SDS requirement</button>
         </form>
     <?php else: ?>
-        <p class="text-muted" style="margin-bottom: 0;">Only users with the "Raw Materials: mark No SDS required" permission can change this.</p>
+        <p class="text-muted" style="margin-bottom: 0;">Only users with the "Mark items No SDS required" permission can change this.</p>
     <?php endif; ?>
 </div>
 <?php endif; ?>

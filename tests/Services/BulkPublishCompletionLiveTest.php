@@ -13,7 +13,9 @@
  *     French sheet is completed;
  *   - a raw material changed while a run was writing a product's later
  *     languages: the product is stale (full new version), not "complete";
- *   - a language retired on purpose is not brought back;
+ *   - a language deleted on Admin > SDS Versions is published again at the
+ *     same version (owner, 2026-12-15: "We should not be able to retire a
+ *     language for a product");
  *   - completion is held back by Rule 3 (an unpublished sub-product).
  *
  * Run:
@@ -103,16 +105,22 @@ try {
     $stop = $fg('ZZBPTSTOP', [['raw_material_id' => $rm1]]);
     foreach ($languages as $l) { $sv(['finished_good_id' => $stop], $l, 2, '2026-09-01 00:00:00'); }
     $sv(['finished_good_id' => $stop], $first, 3, '2026-10-19 08:00:00');
+    // Alias rows are inserted in the order they were published (row ids follow time, as in
+    // production): the senders and the alias plan take the highest id as the newest sheet
+    // (an older v6 with a higher id than the v7 would be a group numbered out of order).
     $aliasA = (int) $db->insert('aliases', ['customer_code' => 'ZZBPTA', 'internal_code' => 'ZZBPTSTOP', 'internal_code_base' => 'ZZBPTSTOP']);
-    $sv(['finished_good_id' => $stop, 'alias_id' => $aliasA], $first, 7, '2026-10-19 08:01:00');
     foreach ($rest as $l) { $sv(['finished_good_id' => $stop, 'alias_id' => $aliasA], $l, 6, '2026-09-01 00:00:00'); }
+    $sv(['finished_good_id' => $stop, 'alias_id' => $aliasA], $first, 7, '2026-10-19 08:01:00');
 
     // CUT: base complete at v4, alias missing the last language (killed in the last pass).
     $cut = $fg('ZZBPTCUT', [['raw_material_id' => $rm1]]);
     foreach ($languages as $i => $l) { $sv(['finished_good_id' => $cut], $l, 4, sprintf('2026-10-19 %02d:00:00', 8 + $i)); }
     $aliasB = (int) $db->insert('aliases', ['customer_code' => 'ZZBPTB', 'internal_code' => 'ZZBPTCUT', 'internal_code_base' => 'ZZBPTCUT']);
+    $sv(['finished_good_id' => $cut, 'alias_id' => $aliasB], $lastL, 2, '2026-09-01 00:00:00');   // in publish order (ids follow time)
     foreach ($languages as $i => $l) {
-        $sv(['finished_good_id' => $cut, 'alias_id' => $aliasB], $l, $l === $lastL ? 2 : 3, $l === $lastL ? '2026-09-01 00:00:00' : sprintf('2026-10-19 %02d:01:00', 8 + $i));
+        if ($l !== $lastL) {
+            $sv(['finished_good_id' => $cut, 'alias_id' => $aliasB], $l, 3, sprintf('2026-10-19 %02d:01:00', 8 + $i));
+        }
     }
 
     // MID: first language at 08:00, the rest later from the same cached data;
@@ -121,7 +129,7 @@ try {
     foreach ($languages as $i => $l) { $sv(['finished_good_id' => $mid], $l, 5, $i === 0 ? '2026-10-19 08:00:00' : sprintf('2026-10-19 %02d:00:00', 10 + $i)); }
     $db->query("UPDATE raw_materials SET updated_at = '2026-10-19 09:00:00' WHERE id = ?", [$rm2]);
 
-    // RET: last language of v3 retired on purpose -> nothing.
+    // RET: last language of v3 deleted on Admin > SDS Versions -> published again at v3.
     $ret = $fg('ZZBPTRET', [['raw_material_id' => $rm1]]);
     foreach ($languages as $l) { $sv(['finished_good_id' => $ret], $l, 3, '2026-10-19 08:00:00', $l === $lastL ? 1 : 0); }
     $sv(['finished_good_id' => $ret], $lastL, 2, '2026-09-01 00:00:00');
@@ -135,7 +143,8 @@ try {
         $sv(['finished_good_id' => $par, 'alias_id' => $aliasP], $l, 2, sprintf('2026-10-19 10:00:%02d', $i === 0 ? 4 : 6 + $i));
     }
 
-    // RFI: the first language's v3 sheet retired on purpose, the rest at v3 -> nothing to do.
+    // RFI: the first language's v3 sheet deleted, the rest at v3 -> the first
+    // language again at v3; the alias (all at v4) is complete.
     $rfi = $fg('ZZBPTRFI', [['raw_material_id' => $rm1]]);
     $aliasR = (int) $db->insert('aliases', ['customer_code' => 'ZZBPTR', 'internal_code' => 'ZZBPTRFI', 'internal_code_base' => 'ZZBPTRFI']);
     foreach ($languages as $i => $l) {
@@ -161,10 +170,12 @@ try {
     check(!isset($incomplete['ZZBPTMID']), '... and not treated as a completion');
     check(($incomplete['ZZBPTSTOP'] ?? null) === [3, $rest], 'run stopped after the first language: the others completed at v3', $incomplete['ZZBPTSTOP'] ?? null);
     check(($incomplete['ZZBPTCUT'] ?? null) === [4, []], 'run killed in the last pass after the base sheet: completed for its alias', $incomplete['ZZBPTCUT'] ?? null);
-    check(!isset($incomplete['ZZBPTRET']) && !in_array('ZZBPTRET', $eligible, true), 'a language retired on purpose is not brought back');
+    check(($incomplete['ZZBPTRET'] ?? null) === [3, [$lastL]] && !in_array('ZZBPTRET', $eligible, true),
+        'a language deleted on Admin > SDS Versions is published again at the same version (not a new version)', $incomplete['ZZBPTRET'] ?? null);
     check(!isset($incomplete['ZZBPTHOLD']), 'completion waits for an unpublished sub-product (Rule 3)');
     check(!isset($incomplete['ZZBPTPAR']) && !in_array('ZZBPTPAR', $eligible, true), 'alias sheets an older parallel run wrote at the same version: complete (no endless completion)');
-    check(!isset($incomplete['ZZBPTRFI']) && !in_array('ZZBPTRFI', $eligible, true), 'first-language sheet retired on purpose: nothing to do, and no phantom completion');
+    check(($incomplete['ZZBPTRFI'] ?? null) === [3, [$first]] && !in_array('ZZBPTRFI', $eligible, true),
+        'first-language sheet deleted: that language again at v3; its alias sheets are complete (no phantom alias completion)', $incomplete['ZZBPTRFI'] ?? null);
 
     $items = BP::buildWorkItems($db, [], [], $languages, $mine($e['incomplete']), []);
     $got = [];
@@ -175,6 +186,8 @@ try {
     foreach ($rest as $l) { $want[] = "ZZBPTSTOP base {$l} v3"; }
     foreach ($rest as $l) { $want[] = "ZZBPTSTOP alias {$l} v7"; }
     $want[] = "ZZBPTCUT alias {$lastL} v3";
+    $want[] = "ZZBPTRET base {$lastL} v3";
+    $want[] = "ZZBPTRFI base {$first} v3";
     sort($got);
     sort($want);
     check($got === $want, 'completion items: base at the base version, alias at the version the run gave it', $got);

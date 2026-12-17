@@ -30,7 +30,7 @@
 <!-- Generate Report -->
 <div class="card" style="margin-bottom: 1rem;">
     <h2 class="card-title">Generate HAP / VOC Report</h2>
-    <p class="text-muted" style="margin-bottom: 0.75rem;">SDS exports will use aliases to match item names. A list of missing items (not yet in the SDS system) will be included when applicable. Items marked No SDS required (not chemicals) are left out of the shipped-SDS export and the HAP/VOC, Prop 65 and Ross reports.</p>
+    <p class="text-muted" style="margin-bottom: 0.75rem;">SDS exports will use aliases to match item names. A list of missing items (not yet in the SDS system) will be included when applicable. Items marked No SDS required (not chemicals; packaging and services on the <a href="/sds-send-queue/no-sds-items">No SDS required items</a> list) are left out of the shipped-SDS export and the HAP/VOC, Prop 65 and Ross reports.<?php if (can_read('order_history_report')): ?> The Order History report leaves out packaging, services, fees and other items marked No SDS required while the box next to its button is ticked (the default). Untick the box to list every shipped line.<?php endif; ?></p>
     <form id="reportForm">
         <input type="hidden" name="_csrf_token" value="<?= e(\SDS\Core\CSRF::token()) ?>">
         <div class="grid-2col">
@@ -67,12 +67,21 @@
             <button type="submit" class="btn btn-primary" formaction="/reports/generate" formmethod="POST">Download CSV</button>
             <button type="submit" class="btn btn-primary" formaction="/reports/generate-pdf" formmethod="POST">Download PDF</button>
             <button type="submit" class="btn btn-outline" formaction="/reports/prop65" formmethod="POST"
-                    title="Items shipped in the date range whose raw materials list a Prop 65 chemical (auto-detected or manual entry), with the raw materials, concentrations and whether the SDS prints the Prop 65 warning">Prop 65 Report (CSV)</button>
+                    title="Items shipped in the date range whose raw materials list a Prop 65 chemical (auto-detected or manual entry), with each chemical's concentration in the item (or trace) and whether the SDS prints the Prop 65 warning">Prop 65 Report (CSV)</button>
             <button type="submit" class="btn btn-outline" formaction="/reports/prop65-pdf" formmethod="POST"
                     title="Printable PDF version of the Prop 65 report">Prop 65 Report (PDF)</button>
             <?php if (can_read('order_history_report')): ?>
-            <button type="submit" class="btn btn-outline" formaction="/reports/order-history" formmethod="POST"
-                    title="Items shipped in the date range with PO number, unit price, and UOM. Reversed invoice lines are excluded.">Order History (CSV)</button>
+            <span style="display: inline-flex; gap: 0.4rem; align-items: center;">
+                <button type="submit" class="btn btn-outline" formaction="/reports/order-history" formmethod="POST"
+                        title="Items shipped in the date range with PO number, unit price, and UOM. Reversed invoice lines are excluded. While the box next to it is ticked, packaging, services, fees and other items marked No SDS required are left out.">Order History (CSV)</button>
+                <!-- Hidden 0 first: an unticked box sends 0; no field at all means exclude (OrderHistoryFilter). -->
+                <input type="hidden" name="exclude_no_sds" value="0">
+                <label for="exclude_no_sds" style="display: inline-flex; gap: 0.3rem; align-items: center; margin: 0; font-weight: normal;"
+                       title="Ticked: the Order History report leaves out CMS Packaging and Services items (pails, lids, drums, fees, shipping charges) and every item marked No SDS required. Untick it to list every shipped line.">
+                    <input type="checkbox" name="exclude_no_sds" id="exclude_no_sds" value="1" checked>
+                    Exclude packaging, services, fees, and other items marked No SDS required.
+                </label>
+            </span>
             <?php endif; ?>
             <div style="position: relative; display: inline-block;">
                 <button type="button" class="btn btn-outline" id="exportSdsBtn">Export SDS (ZIP) &#9662;</button>

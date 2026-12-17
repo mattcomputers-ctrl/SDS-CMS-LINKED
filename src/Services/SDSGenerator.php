@@ -237,7 +237,7 @@ class SDSGenerator
         $sds = [
             'meta' => [
                 'finished_good_id' => $finishedGoodId,
-                'product_code'     => $fg['product_code'],
+                'product_code'     => self::printedProductCode($fg),   // 2026-12-15: without the pack size
                 'description'      => $fg['description'],
                 'family'           => $fg['family'],
                 'language'         => $language,
@@ -363,6 +363,15 @@ class SDSGenerator
         $dustWarning = SDSReadinessService::combustibleDustNotAssessedWarning(self::combustibleDustStatus($fg, $calcResult));
         if ($dustWarning !== null) {
             $sds['warnings'][] = $dustWarning;
+        }
+
+        // Lead decision 2026-12-17: a Replace hazard override that lists a
+        // hazard class without its H-Codes (or has only a signal word or
+        // pictograms) -> operator warning (preview Warnings box; never
+        // printed, never blocks).
+        $overrideWarning = SDSReadinessService::hazardOverrideWithoutHCodesWarning($fgOverride, $hazardResult);
+        if ($overrideWarning !== null) {
+            $sds['warnings'][] = $overrideWarning;
         }
 
         // Section 16 abbreviations: master table filtered to the terms that
@@ -494,12 +503,17 @@ class SDSGenerator
         $rm = $calcResult['formula']['lines'][0] ?? [];
         $rmModel = \SDS\Models\RawMaterial::findById($rawMaterialId);
         $baseCode = AliasResolver::stripPack((string) ($rmModel['internal_code'] ?? ''));
+        // Printed code: the internal code without its pack size
+        // (sds_pack_code(): the pack extension list on Admin > Settings), so
+        // KT25-024U-01HA-5GR prints KT25-024U-01HA. base_code below stays the
+        // matching key (code before the first hyphen).
+        $printCode = sds_pack_code((string) ($rmModel['internal_code'] ?? ''));
         // Audit #6: resale sheet prints Substance only when the RM itself is marked Substance.
         $substanceMixture = SubstanceMixtureResolver::resolveForRawMaterial($rmModel['substance_mixture'] ?? null);
         $fg = [
             'id'                         => null,
-            'product_code'               => $baseCode,
-            'description'                => trim((string) ($rmModel['supplier_product_name'] ?? '')) !== '' ? trim((string) $rmModel['supplier_product_name']) : $baseCode,   // #69: blank -> code (identifier prints the code alone)
+            'product_code'               => $printCode,
+            'description'                => trim((string) ($rmModel['supplier_product_name'] ?? '')) !== '' ? trim((string) $rmModel['supplier_product_name']) : $printCode,   // #69: blank -> code (identifier prints the code alone)
             'family'                     => null,     // filled by attachFamily() from the RM's family
             'family_id'                  => isset($rmModel['family_id']) ? (int) $rmModel['family_id'] : null,
             'family_source'              => $rmModel['family_source'] ?? null,
@@ -664,7 +678,7 @@ class SDSGenerator
         $sds = [
             'meta' => [
                 'finished_good_id' => $finishedGoodId,
-                'product_code'     => $fg['product_code'],
+                'product_code'     => self::printedProductCode($fg),   // 2026-12-15: without the pack size
                 'description'      => $fg['description'],
                 'family'           => $fg['family'],
                 'language'         => $language,
@@ -791,6 +805,15 @@ class SDSGenerator
             $sds['warnings'][] = $dustWarning;
         }
 
+        // Lead decision 2026-12-17: a Replace hazard override that lists a
+        // hazard class without its H-Codes (or has only a signal word or
+        // pictograms) -> operator warning (preview Warnings box; never
+        // printed, never blocks).
+        $overrideWarning = SDSReadinessService::hazardOverrideWithoutHCodesWarning($this->buildFinishedGoodOverride($fg), $hazardResult);
+        if ($overrideWarning !== null) {
+            $sds['warnings'][] = $overrideWarning;
+        }
+
         // Section 16 abbreviations: master table filtered to the terms that
         // actually print on this sheet (audit #33). Runs last on purpose.
         $sds['sections'][16]['abbreviations'] = AbbreviationService::build($sds, $this->t);
@@ -859,9 +882,11 @@ class SDSGenerator
      * Replaces the product code and description in Section 1 and meta
      * while keeping all other sections identical to the parent finished good.
      * $aliasCode is printed verbatim (identifier, footer, PDF Title, file
-     * name): alias callers pass AliasResolver::stripPack(customer_code)
-     * (owner decision Q9: base code on every alias path); private label
-     * passes its resolved code, which is never cut at a hyphen.
+     * name): alias callers pass AliasPublisher::printedCode() (owner decision
+     * Q9: base code on every alias path; since 2026-12-17 the alias code
+     * without its pack size from the pack extension list, PackExtensions);
+     * private label passes its resolved code
+     * (PrivateLabelPublisher::resolveIdentity(); a custom code is never cut).
      *
      * @param  array  $sdsData        The original SDS data array.
      * @param  string $aliasCode      The alias customer code.
@@ -892,6 +917,22 @@ class SDSGenerator
         }
 
         return $aliasSds;
+    }
+
+    /**
+     * The product code a finished good's or resale raw material's own sheet
+     * prints (meta.product_code: Section 1, footer, PDF Title, file names).
+     * Owner, 2026-12-15: "The code without the pack extension should be
+     * what is listed in the file name and in the sheet itself." So a
+     * finished good prints sds_pack_code() of its code (the pack extension
+     * list, 2026-12-17: E6391-50 prints E6391). A resale base row already
+     * carries its printed code (computeBaseForResaleRawMaterial()), which is
+     * not cut twice.
+     */
+    public static function printedProductCode(array $fg): string
+    {
+        $code = (string) ($fg['product_code'] ?? '');
+        return !empty($fg['is_resale']) ? $code : sds_pack_code($code);
     }
 
     /**
@@ -1158,7 +1199,7 @@ class SDSGenerator
         $block = self::buildManufacturerBlock($company);
         return [
             'title' => $this->t->get('section1.title', []),
-            'product_identifier'    => self::productIdentifier((string) $fg['product_code'], (string) ($fg['description'] ?? '')),
+            'product_identifier'    => self::productIdentifier(self::printedProductCode($fg), (string) ($fg['description'] ?? '')),
             // The product family is internal (Section 1 default text, UV logic);
             // it is never printed on the sheet (Matt, 2026-10-09).
             'recommended_use'       => $this->resolveUseText($fg, $overrides, 'recommended_use'),

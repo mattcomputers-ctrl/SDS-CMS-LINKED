@@ -64,7 +64,7 @@ $countRow = $db->fetch(
      INNER JOIN (
          SELECT finished_good_id, language, MAX(version) AS max_ver
          FROM sds_versions
-         WHERE status = 'published' AND is_deleted = 0
+         WHERE status = 'published' AND is_deleted = 0 AND alias_id IS NULL
            AND pdf_path IS NOT NULL AND pdf_path != ''
            AND language = ?
          GROUP BY finished_good_id, language
@@ -72,7 +72,8 @@ $countRow = $db->fetch(
               AND sv.language = latest.language
               AND sv.version = latest.max_ver
               AND sv.status = 'published'
-              AND sv.is_deleted = 0",
+              AND sv.is_deleted = 0
+              AND sv.alias_id IS NULL",
     [$language]
 );
 $total = (int) ($countRow['cnt'] ?? 0);
@@ -129,9 +130,10 @@ try {
     $inZip   = 0;
     $partNum = 1;
 
-    $lastId = 0;
-    $seen   = [];
-    $added  = 0;
+    $lastId   = 0;
+    $seenPdfs = [];   // the same PDF goes in once (whole export)
+    $zipNames = [];   // names used so far, every part (sds_unique_file_name)
+    $added    = 0;
 
     while (true) {
         $versions = $db->fetchAll(
@@ -141,7 +143,7 @@ try {
              INNER JOIN (
                  SELECT finished_good_id, language, MAX(version) AS max_ver
                  FROM sds_versions
-                 WHERE status = 'published' AND is_deleted = 0
+                 WHERE status = 'published' AND is_deleted = 0 AND alias_id IS NULL
                    AND pdf_path IS NOT NULL AND pdf_path != ''
                    AND language = ?
                  GROUP BY finished_good_id, language
@@ -150,6 +152,7 @@ try {
                       AND sv.version = latest.max_ver
                       AND sv.status = 'published'
                       AND sv.is_deleted = 0
+                      AND sv.alias_id IS NULL
              WHERE sv.language = ? AND sv.id > ?
              ORDER BY sv.id ASC
              LIMIT " . EXPORT_QUERY_PAGE,
@@ -169,15 +172,16 @@ try {
                 continue;
             }
 
-            $safeCode = preg_replace('/[^a-zA-Z0-9_-]/', '_', $v['product_code']);
-            $zipName  = $safeCode . '-SDS' . $v['version'] . sds_language_suffix((string) $v['language']) . '.pdf';   // _ESP etc., nothing for English
-
-            if (isset($seen[$zipName])) {
+            if (isset($seenPdfs[$pdfFullPath])) {
+                $state['progress']++;
                 continue;
             }
-            $seen[$zipName] = true;
+            $seenPdfs[$pdfFullPath] = true;
 
-            $zip->addFile($pdfFullPath, $zipName);
+            // Owner, 2026-12-15: R1234_SDS.pdf / R1234_ESP_SDS.pdf (the code
+            // without its pack size, no version); a different sheet with the
+            // same name gets R1234_2_SDS.pdf. The ZIP names are unchanged.
+            $zip->addFile($pdfFullPath, sds_unique_file_name($zipNames, sds_pack_code((string) $v['product_code']), (string) $v['language']));
             $inZip++;
             $added++;
             $state['progress']++;
@@ -195,7 +199,8 @@ try {
                 $zip     = $next['zip'];
                 $zipPath = $next['path'];
                 $inZip   = 0;
-                $seen    = [];  // part boundary — filenames reset OK because no duplicates possible within the full list
+                // $zipNames is kept: names stay unique across the parts, so
+                // parts extracted into one folder never overwrite each other.
             }
         }
 

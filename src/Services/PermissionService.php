@@ -26,7 +26,9 @@ class PermissionService
         'dashboard'        => 'Dashboard',
         'raw_materials'    => 'Raw Materials',
         // Capability, not a page (precedent: hazard_override). Admins by default.
-        'rm_sds_not_required' => 'Raw Materials: mark "No SDS required" (non-chemicals)',
+        // Owner, 2026-12-17: also marks shipped items that are not raw materials
+        // (SDSs Not Sent > No SDS required items, migration 075); key kept.
+        'rm_sds_not_required' => 'Mark items "No SDS required" (non-chemicals, packaging, services)',
         'finished_goods'   => 'Finished Goods',
         'labels'           => 'GHS Labels',
         'label_templates'  => 'Label Templates',

@@ -303,8 +303,10 @@ class BulkPublishController
      * failing is retried without new versions of the others.
      *
      * @param array<string, array{live: ?int, any: ?int}> $byLanguage per language: the highest
-     *        published version that is not deleted (live) and including retired rows (any).
-     *        A language retired on purpose (Admin → SDS Versions) is not "missing".
+     *        published version that is not deleted (live) and including deleted rows (any).
+     *        A sheet deleted on Admin → SDS Versions counts as missing (owner, 2026-12-15:
+     *        "We should not be able to retire a language for a product"): the next run
+     *        publishes that language again at the current version.
      * @return array{version: int, missing: string[]}|null null when complete or never published
      */
     public static function missingLanguages(array $byLanguage, array $languages): ?array
@@ -316,7 +318,7 @@ class BulkPublishController
 
         $missing = [];
         foreach ($languages as $lang) {
-            if ((int) ($byLanguage[$lang]['any'] ?? 0) < $current) {
+            if ((int) ($byLanguage[$lang]['live'] ?? 0) < $current) {
                 $missing[] = $lang;
             }
         }
@@ -343,8 +345,10 @@ class BulkPublishController
      * in the run, so a change made after the first sheet must still make the
      * source stale (otherwise the later sheets' times would hide it). The same
      * time is where the alias and completion checks start ('since'), so
-     * retiring the first sheet moves none of them. Languages at an older
-     * version (still to be completed) do not count. DB-free.
+     * deleting the first sheet moves none of them (nor does publishing it
+     * again: completing a version never makes it younger, so the 2-year
+     * republish is not reset by it). Languages at an older version (still to
+     * be completed) do not count. DB-free.
      *
      * @param array<string, array{live: ?int, any?: ?int, last?: ?string, last_any?: ?string}> $byLanguage
      *        last: newest live sheet; last_any: newest sheet including retired ones
@@ -372,19 +376,542 @@ class BulkPublishController
         return $first;
     }
 
+    /* ------------------------------------------------------------------
+     *  2-year republish (owner, 2026-12-15)
+     *
+     *  "Once a sheet that is eligible to be published hits 2yrs old since
+     *  the last republish, it should be republished." A finished good or
+     *  resale item bulk publish can publish, whose current version was
+     *  FIRST published (currentVersionPublishedAt(), Rule 2's clock) on or
+     *  before ageCutoff(), gets a new version like a stale one ('age_due'),
+     *  with its aliases and active, non-frozen private-label items. Only
+     *  products shipped in the last AGE_SHIPPED_YEARS years (shippedScope()).
+     *  A due source whose republish failed in the last AGE_RETRY_HOURS hours
+     *  waits (ageHold()). Any new version resets the clock at its first
+     *  sheet, and completing missing languages does not, so a failing
+     *  language or an interrupted run never makes a new version every hour.
+     * ----------------------------------------------------------------*/
+
+    /** Default period in months (Admin Settings sds.max_sheet_age_months; 0 = off). */
+    public const MAX_SHEET_AGE_MONTHS = 24;
+
+    /** Only products shipped in the last this-many years are republished for age. */
+    public const AGE_SHIPPED_YEARS = 3;
+
+    /** A due source whose republish failed is tried again after this many hours. */
+    public const AGE_RETRY_HOURS = 24;
+
+    /**
+     * change_summary of finished-good and alias sheets published only because
+     * of their age. Resale sheets keep SDSReadinessService::
+     * BULK_RESALE_CHANGE_SUMMARY: any other summary counts as published by hand.
+     */
+    public const AGE_CHANGE_SUMMARY    = 'Bulk publish (2-year republish)';
+    public const AGE_PL_CHANGE_SUMMARY = 'Bulk publish (private label, 2-year republish)';
+
+    /** The period in months: Admin Settings, else config sds.max_sheet_age_months, else 24. 0 = off. */
+    public static function maxSheetAgeMonths(Database $db): int
+    {
+        try {
+            $row = $db->fetch("SELECT `value` FROM settings WHERE `key` = 'sds.max_sheet_age_months'");
+        } catch (\Throwable $e) {
+            $row = null;
+        }
+        return self::parseSheetAgeMonths($row !== null ? $row['value'] : App::config('sds.max_sheet_age_months', self::MAX_SHEET_AGE_MONTHS));
+    }
+
+    /** Pure: a setting value as months. Blank or not a whole number = the default; below 0 = 0 (off). */
+    public static function parseSheetAgeMonths(mixed $raw): int
+    {
+        $s = is_int($raw) ? (string) $raw : trim((string) $raw);
+        if (!preg_match('/^-?\d{1,6}$/', $s)) {
+            return self::MAX_SHEET_AGE_MONTHS;
+        }
+        return max(0, min(1200, (int) $s));
+    }
+
+    /**
+     * Pure, UTC: a source whose current version was first published at or
+     * before this time is due. null when $months is 0 (off). Calendar months
+     * (monthsBeforeUtc()): from 2026-08-31 10:00, 18 months back is the end of
+     * 2025-02-28, and from 2028-02-29, 24 months back is the end of 2026-02-28.
+     */
+    public static function ageCutoff(int $now, int $months): ?string
+    {
+        if ($months <= 0) {
+            return null;
+        }
+        return self::monthsBeforeUtc($now, $months);
+    }
+
+    /**
+     * Pure: $months calendar months before $now, UTC 'Y-m-d H:i:s', the time
+     * of day kept. When the target month does not have $now's day (31 August
+     * minus 18 months), every moment of that month is already $months months
+     * ago, so the result is the end of its last day (2025-02-28 23:59:59, not
+     * 3 March as PHP's modify('-18 months') gives). The result never runs
+     * ahead of the calendar and never goes back when $now moves forward.
+     */
+    public static function monthsBeforeUtc(int $now, int $months): string
+    {
+        $d   = new \DateTimeImmutable('@' . $now);
+        $t   = $d->setDate((int) $d->format('Y'), (int) $d->format('n'), 1)->modify('-' . $months . ' months');
+        $day = (int) $d->format('j');
+        if ($day > (int) $t->format('t')) {
+            return $t->format('Y-m-t') . ' 23:59:59';
+        }
+        return $t->setDate((int) $t->format('Y'), (int) $t->format('n'), $day)->format('Y-m-d H:i:s');
+    }
+
+    /** Pure: the current version's first sheet (UTC) is at or before the cutoff. */
+    public static function isAgeDue(?string $firstPublishedAt, ?string $cutoff): bool
+    {
+        return $cutoff !== null && $firstPublishedAt !== null && $firstPublishedAt !== '' && $firstPublishedAt <= $cutoff;
+    }
+
+    /** Pure: "2 years", "1 year", "18 months" for page and log text. */
+    public static function agePeriodLabel(int $months): string
+    {
+        if ($months > 0 && $months % 12 === 0) {
+            $y = intdiv($months, 12);
+            return $y . ($y === 1 ? ' year' : ' years');
+        }
+        return $months . ($months === 1 ? ' month' : ' months');
+    }
+
+    /**
+     * Pure: the codes shipments cover, resolved as the send path and the
+     * Prop 65 report resolve a shipped code: the code itself and without its
+     * pack extension (a finished good's product code, a resale item's base),
+     * the internal base of an alias with either code, and the finished good
+     * of an active private label item whose custom code it is (also followed
+     * by a pack extension: the longest custom code before a '-').
+     *
+     * @param iterable<string> $codes shipment item codes and item (alias) names
+     * @param iterable<array{customer_code:?string, internal_code_base:?string}> $aliases
+     * @param iterable<array{custom_code:?string, finished_good_id:int|string}> $plItems active private label items
+     * @return array{codes: array<string,true>, fg_ids: array<int,true>}
+     */
+    public static function shippedScopeFrom(iterable $codes, iterable $aliases, iterable $plItems): array
+    {
+        $aliasBases = [];
+        foreach ($aliases as $a) {
+            $k = strtoupper(trim((string) ($a['customer_code'] ?? '')));
+            $b = strtoupper(trim((string) ($a['internal_code_base'] ?? '')));
+            if ($k !== '' && $b !== '') {
+                $aliasBases[$k][$b] = true;
+            }
+        }
+        $plByCode = [];
+        foreach ($plItems as $p) {
+            $k = strtoupper(trim((string) ($p['custom_code'] ?? '')));
+            if ($k !== '') {
+                $plByCode[$k][(int) $p['finished_good_id']] = true;
+            }
+        }
+
+        $out = ['codes' => [], 'fg_ids' => []];
+        foreach ($codes as $raw) {
+            $up = strtoupper(trim((string) $raw));
+            if ($up === '') {
+                continue;
+            }
+            foreach (array_unique([$up, strtoupper(trim(strip_pack_extension($up)))]) as $c) {
+                if ($c === '') {
+                    continue;
+                }
+                $out['codes'][$c] = true;
+                foreach ($aliasBases[$c] ?? [] as $base => $_) {
+                    $out['codes'][(string) $base] = true;
+                }
+            }
+            $plFgs = $plByCode[$up] ?? null;
+            $pos   = strlen($up);
+            while ($plFgs === null && ($pos = strrpos(substr($up, 0, $pos), '-')) !== false && $pos > 0) {
+                $plFgs = $plByCode[rtrim(substr($up, 0, $pos))] ?? null;
+            }
+            foreach ($plFgs ?? [] as $fgId => $_) {
+                $out['fg_ids'][(int) $fgId] = true;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Codes and finished goods shipped in the last AGE_SHIPPED_YEARS years
+     * (shipment_detail: the item code and the alias code of each line,
+     * shippedScopeFrom()). If shipments cannot be read, everything counts as
+     * shipped ('all'), so no due sheet is skipped for it.
+     *
+     * @return array{codes: array<string,true>, fg_ids: array<int,true>, all?: bool}
+     */
+    public static function shippedScope(Database $db, ?int $now = null): array
+    {
+        $since = substr(self::monthsBeforeUtc($now ?? time(), self::AGE_SHIPPED_YEARS * 12), 0, 10);
+        try {
+            $codes = [];
+            foreach ($db->fetchAll("SELECT DISTINCT item_code, item_name FROM shipment_detail WHERE date_shipped >= ?", [$since]) as $r) {
+                $codes[] = (string) ($r['item_code'] ?? '');
+                $codes[] = (string) ($r['item_name'] ?? '');
+            }
+            $aliases = $db->fetchAll("SELECT customer_code, internal_code_base FROM aliases");
+        } catch (\Throwable $e) {
+            error_log('BulkPublishController::shippedScope: ' . $e->getMessage());
+            return ['codes' => [], 'fg_ids' => [], 'all' => true];
+        }
+        try {
+            $pl = $db->fetchAll("SELECT custom_code, finished_good_id FROM private_label_items WHERE is_active = 1 AND custom_code IS NOT NULL AND custom_code <> ''");
+        } catch (\Throwable $e) {
+            $pl = [];   // before migration 051
+        }
+        return self::shippedScopeFrom($codes, $aliases, $pl);
+    }
+
+    /** Pure: a product code (or resale base) or finished good is in shippedScope(). */
+    public static function inShippedScope(array $scope, string $code, ?int $fgId = null): bool
+    {
+        return !empty($scope['all'])
+            || isset($scope['codes'][strtoupper(trim($code))])
+            || ($fgId !== null && isset($scope['fg_ids'][$fgId]));
+    }
+
+    /**
+     * The bulk publish failures after $sinceUtc per sheet code and language
+     * (sds_publish_failures, migration 069: one row per code and language,
+     * the latest; [] before the migration). Base sheets only: a private-label
+     * document's failure is recorded with every language ("en,es,fr,de") and
+     * never holds its finished good.
+     *
+     * @return array<string, array<string, array{failed_at: string, message: string}>> upper-case code => language => failure
+     */
+    public static function recentPublishFailures(Database $db, string $sinceUtc): array
+    {
+        if (!\SDS\Services\PublishFailureLog::available($db)) {
+            return [];
+        }
+        $out = [];
+        try {
+            foreach ($db->fetchAll(
+                "SELECT item_code, language, message, failed_at FROM sds_publish_failures WHERE failed_at > ? ORDER BY failed_at DESC",
+                [$sinceUtc]
+            ) as $r) {
+                if (str_contains((string) $r['language'], ',')) {
+                    continue;
+                }
+                $out[strtoupper(trim((string) $r['item_code']))][strtolower(trim((string) $r['language']))]
+                    ??= ['failed_at' => (string) $r['failed_at'], 'message' => (string) $r['message']];
+            }
+        } catch (\Throwable $e) {
+            error_log('BulkPublishController::recentPublishFailures: ' . $e->getMessage());
+        }
+        return $out;
+    }
+
+    /**
+     * Pure: the failure that holds a due source for AGE_RETRY_HOURS hours, or
+     * null. Only a failed new version counts: a failure in a language that is
+     * at the source's current version. A language missing from the current
+     * version is only ever tried by a completion, which runs every hour and
+     * would otherwise keep the hold from running out (2026-12-16), so its
+     * failures do not count. The newest counted failure is returned.
+     *
+     * @param array<string, array{failed_at: string, message: string}> $failures language => failure (recentPublishFailures())
+     * @param string[] $missing the current version's missing languages (missingLanguages())
+     */
+    public static function ageRetryFailure(array $failures, array $missing): ?array
+    {
+        $newest = null;
+        foreach ($failures as $lang => $f) {
+            if (in_array((string) $lang, $missing, true)) {
+                continue;
+            }
+            if ($newest === null || $f['failed_at'] > $newest['failed_at']) {
+                $newest = $f;
+            }
+        }
+        return $newest;
+    }
+
+    /**
+     * Why a due source is not republished now, or null when it is: 'unshipped'
+     * (not shipped in the last AGE_SHIPPED_YEARS years) or 'retry' (a new
+     * version of it failed in the last AGE_RETRY_HOURS hours,
+     * ageRetryFailure(); $failure is set). The scope and the failures are
+     * loaded once per planner call, the first time a source is due, so a
+     * planner with nothing due reads neither.
+     */
+    private static function ageHold(Database $db, array &$ctx, string $code, ?int $fgId, array $byLang, array $languages, ?array &$failure = null): ?string
+    {
+        $failure = null;
+        $ctx['scope'] ??= self::shippedScope($db);
+        if (!self::inShippedScope($ctx['scope'], $code, $fgId)) {
+            return 'unshipped';
+        }
+        $ctx['failures'] ??= self::recentPublishFailures($db, \SDS\Services\PublishClock::nowUtc(time() - self::AGE_RETRY_HOURS * 3600));
+        $mine = $ctx['failures'][strtoupper(trim($code))] ?? [];
+        if ($mine === []) {
+            return null;
+        }
+        $failure = self::ageRetryFailure($mine, self::missingLanguages($byLang, $languages)['missing'] ?? []);
+        return $failure !== null ? 'retry' : null;
+    }
+
+    /** Planner state for the 2-year republish ($cutoff null = off). */
+    private static function ageContext(?string $cutoff): array
+    {
+        return ['cutoff' => $cutoff, 'scope' => null, 'failures' => null, 'blocked' => [], 'retry' => [], 'unshipped' => 0, 'frozen' => []];
+    }
+
+    /** Record a due source that is held (ageHold()): listed when retried later, counted when not shipped. */
+    private static function noteAgeHold(array &$ctx, string $hold, array $entry, ?array $failure): void
+    {
+        if ($hold === 'retry') {
+            $ctx['retry'][] = $entry + ['failed_at' => $failure['failed_at'] ?? null, 'reason' => $failure['message'] ?? ''];
+        } else {
+            $ctx['unshipped']++;
+        }
+    }
+
+    /** The planner's 'age' result from its state and final eligible list. */
+    private static function ageResult(array $ctx, array $eligible): array
+    {
+        return [
+            'cutoff'    => $ctx['cutoff'],
+            'due'       => array_values(array_filter($eligible, static fn (array $e): bool => !empty($e['age_due']))),
+            'blocked'   => $ctx['blocked'],
+            'retry'     => $ctx['retry'],
+            'unshipped' => $ctx['unshipped'],
+            'frozen'    => $ctx['frozen'],
+        ];
+    }
+
+    /**
+     * Active private label items with "Automatically republish with the base
+     * product" off (frozen) whose latest document was first published on or
+     * before the cutoff, made from one of $candidates (the finished goods
+     * bulk publish considers: id => product code) that shipped in the last
+     * AGE_SHIPPED_YEARS years. Listed, never republished (owner, 2026-12-15:
+     * "Respect the freeze, list it").
+     *
+     * Flat queries only (2026-12-16): the first version nested two grouped
+     * derived tables, which MariaDB 10.11 planned as LATERAL DERIVED and
+     * rebuilt once per frozen item (30 s with about 440 frozen items, on every
+     * planner call). Now: the frozen items; with any, their documents' first
+     * sheet per version (frozenFirstSheetsSql(), the highest version kept
+     * here); with any over the age, the shipments and the items' details.
+     *
+     * @param array<int,string> $candidates finished good id => product code
+     * @return list<array{pl_item_id:int, code:string, manufacturer:string, fg_id:int, product_code:string, version:int, first_published_at:string}>
+     */
+    private static function frozenPrivateLabelsOverAge(Database $db, array &$ctx, array $candidates): array
+    {
+        try {
+            $frozen = [];   // item id => finished good id
+            foreach ($db->fetchAll("SELECT id, finished_good_id FROM private_label_items WHERE is_active = 1 AND auto_republish = 0") as $r) {
+                if (isset($candidates[(int) $r['finished_good_id']])) {
+                    $frozen[(int) $r['id']] = (int) $r['finished_good_id'];
+                }
+            }
+            if ($frozen === []) {
+                return [];
+            }
+            $latest = [];   // item id => [version, first_at]
+            foreach (array_chunk(array_keys($frozen), 500) as $ids) {
+                foreach ($db->fetchAll(self::frozenFirstSheetsSql(count($ids)), $ids) as $r) {
+                    $id = (int) $r['item_id'];
+                    if (!isset($latest[$id]) || (int) $r['version'] > $latest[$id]['version']) {
+                        $latest[$id] = ['version' => (int) $r['version'], 'first_at' => (string) $r['first_at']];
+                    }
+                }
+            }
+            $over = [];
+            foreach ($latest as $id => $l) {
+                if (!self::isAgeDue($l['first_at'], $ctx['cutoff'])) {
+                    continue;
+                }
+                $ctx['scope'] ??= self::shippedScope($db);
+                if (self::inShippedScope($ctx['scope'], (string) $candidates[$frozen[$id]], $frozen[$id])) {
+                    $over[$id] = $l;
+                }
+            }
+            if ($over === []) {
+                return [];
+            }
+            $rows = [];
+            foreach (array_chunk(array_keys($over), 500) as $ids) {
+                array_push($rows, ...$db->fetchAll(
+                    "SELECT i.*, fg.product_code AS fg_product_code, fg.description AS fg_description,
+                            m.name AS manufacturer_name, a.customer_code AS alias_customer_code,
+                            a.description AS alias_description, a.internal_code_base AS alias_internal_code_base
+                     FROM private_label_items i
+                     INNER JOIN finished_goods fg ON fg.id = i.finished_good_id
+                     INNER JOIN manufacturers m ON m.id = i.manufacturer_id
+                     LEFT JOIN aliases a ON a.id = i.alias_id
+                     WHERE i.id IN (" . implode(',', array_fill(0, count($ids), '?')) . ")",
+                    $ids
+                ));
+            }
+        } catch (\Throwable $e) {
+            return [];   // before migration 051
+        }
+        $out = [];
+        foreach ($rows as $r) {
+            $id = (int) $r['id'];
+            $out[] = [
+                'pl_item_id'         => $id,
+                'code'               => \SDS\Services\PrivateLabelPublisher::resolveIdentity($r)['code'],
+                'manufacturer'       => (string) $r['manufacturer_name'],
+                'fg_id'              => (int) $r['finished_good_id'],
+                'product_code'       => (string) $r['fg_product_code'],
+                'version'            => $over[$id]['version'],
+                'first_published_at' => $over[$id]['first_at'],
+            ];
+        }
+        usort($out, static fn (array $a, array $b): int => [$a['product_code'], $a['pl_item_id']] <=> [$b['product_code'], $b['pl_item_id']]);
+        return $out;
+    }
+
+    /**
+     * The first sheet of every published version of $n private label items
+     * (placeholders for their ids): one flat grouped query, no derived table,
+     * so the optimizer cannot split it per item (frozenPrivateLabelsOverAge()).
+     */
+    public static function frozenFirstSheetsSql(int $n): string
+    {
+        return "SELECT item_id, version, MIN(published_at) AS first_at FROM private_label_sds
+                WHERE status = 'published' AND item_id IN (" . implode(',', array_fill(0, max(1, $n), '?')) . ")
+                GROUP BY item_id, version";
+    }
+
+    /**
+     * Pure: the 2-year republish of one bulk publish plan, for the Bulk SDS
+     * Publish page, the run log and the 2am email, from the two planners'
+     * 'age' results. One list shape for finished goods, resale items and
+     * private label documents: type, id, code, version, first_published_at,
+     * reason (and failed_at for a retry), sends_held (a blocked row whose
+     * shipments the send path holds in SDSs Not Sent; false: its current SDS
+     * is still sent). 'phone_waiting': due sources a blank
+     * company emergency phone keeps from publishing (buildWorkItems() skips them).
+     *
+     * @return array{on: bool, cutoff: ?string, due_fg: int, due_resale: int, due: list<array>, blocked: list<array>,
+     *               retry: list<array>, frozen: list<array>, unshipped: int, phone_waiting: int}
+     */
+    public static function ageReport(array $fgPlan, array $resalePlan, ?string $companyPhoneError): array
+    {
+        $fa  = $fgPlan['age'] ?? null;
+        $ra  = $resalePlan['age'] ?? null;
+        $row = static function (array $e, string $type, array $extra = []): array {
+            $isResale = $type === 'resale';
+            return [
+                'type'               => $type,
+                'id'                 => (int) ($isResale ? $e['rm_id'] : $e['id']),
+                // A resale item is listed under the code its sheet prints
+                // (sds_pack_code() of its raw-material code, owner 2026-12-15),
+                // not its matching key, the code before the first hyphen.
+                'code'               => (string) ($isResale ? ($e['printed_code'] ?? $e['base_code']) : $e['product_code']),
+                'version'            => (int) ($e['current_version'] ?? 0),
+                'first_published_at' => (string) ($e['first_published_at'] ?? ''),
+                'reason'             => (string) ($e['reason'] ?? ''),
+                'failed_at'          => $e['failed_at'] ?? null,
+                'sends_held'         => !empty($e['sends_held']),
+            ] + $extra;
+        };
+        $out = ['on' => $fa !== null || $ra !== null, 'cutoff' => $fa['cutoff'] ?? $ra['cutoff'] ?? null,
+                'due_fg' => count($fa['due'] ?? []), 'due_resale' => count($ra['due'] ?? []),
+                'due' => [], 'blocked' => [], 'retry' => [], 'frozen' => [],
+                'unshipped' => (int) ($fa['unshipped'] ?? 0) + (int) ($ra['unshipped'] ?? 0), 'phone_waiting' => 0];
+        foreach (['due', 'blocked', 'retry'] as $k) {
+            foreach ($fa[$k] ?? [] as $e) {
+                $out[$k][] = $row($e, 'fg');
+            }
+            foreach ($ra[$k] ?? [] as $e) {
+                $out[$k][] = $row($e, 'resale');
+            }
+        }
+        foreach ($fa['frozen'] ?? [] as $p) {
+            $out['frozen'][] = [
+                'type' => 'pl', 'id' => (int) $p['pl_item_id'], 'code' => (string) $p['code'], 'version' => (int) $p['version'],
+                'first_published_at' => (string) $p['first_published_at'], 'failed_at' => null, 'sends_held' => false,
+                'reason' => 'Frozen private label document of ' . $p['manufacturer'] . ', made from ' . $p['product_code']
+                    . ' ("Automatically republish with the base product" is off): only its Republish button makes a new version.',
+                'manufacturer' => (string) $p['manufacturer'], 'product_code' => (string) $p['product_code'],
+            ];
+        }
+        if ($companyPhoneError !== null) {
+            $out['phone_waiting'] = $out['due_fg'] + $out['due_resale'];
+        }
+        return $out;
+    }
+
+    /**
+     * The 2-year republish of the current state (both planners in full mode),
+     * for the 2am email: ageReport().
+     */
+    public static function currentAgeReport(Database $db): array
+    {
+        return self::ageReport(
+            self::computeEligibleFinishedGoods($db),
+            self::computeEligibleResaleItems($db),
+            \SDS\Services\SDSReadinessService::companyEmergencyPhoneErrorFromDb($db)
+        );
+    }
+
+    /**
+     * Pure: the run log lines (without indent) of an ageReport(); [] when
+     * there is nothing to say. $months: the period (maxSheetAgeMonths()).
+     *
+     * @return list<string>
+     */
+    public static function ageLogLines(array $report, int $months): array
+    {
+        if (empty($report['on'])) {
+            return $months <= 0 ? ['2-year republish: off (Admin Settings, 0 months)'] : [];
+        }
+        $period = self::agePeriodLabel($months);
+        $lines  = [];
+        $count  = static function (array $list, string $type): int {
+            return count(array_filter($list, static fn (array $r): bool => $r['type'] === $type));
+        };
+        if ($report['due_fg'] + $report['due_resale'] > 0) {
+            $lines[] = 'Due for 2-year republish: ' . $report['due_fg'] . ' finished goods, ' . $report['due_resale']
+                . ' resale items (current SDS first published on or before ' . $report['cutoff'] . ' UTC; included above)';
+        }
+        if ($report['phone_waiting'] > 0) {
+            $lines[] = '2-year republish waiting: the company emergency phone is blank (' . $report['phone_waiting'] . ' not published, private label documents included)';
+        }
+        if ($report['blocked'] !== []) {
+            $lines[] = 'Over ' . $period . ' old but blocked: ' . $count($report['blocked'], 'fg') . ' finished goods, '
+                . $count($report['blocked'], 'resale') . ' resale items';
+        }
+        if ($report['retry'] !== []) {
+            $lines[] = '2-year republish retried later (failed in the last ' . self::AGE_RETRY_HOURS . ' h): ' . count($report['retry']);
+        }
+        if ($report['frozen'] !== []) {
+            $lines[] = 'Frozen private label documents over ' . $period . ' old (not republished): ' . count($report['frozen']);
+        }
+        if ($report['unshipped'] > 0) {
+            $lines[] = 'Over ' . $period . ' old, not shipped in the last ' . self::AGE_SHIPPED_YEARS . ' years (not republished): ' . $report['unshipped'];
+        }
+        return $lines;
+    }
+
     /**
      * True when one of a source's aliases got a sheet from the source's
      * current-version run (published at or after $since) but is not at that
      * alias version in every configured language: a run stopped part-way
      * through an alias's languages, e.g. during the last (French) pass.
      * Judged by version, as the worker's superseded check is: a language whose
-     * newest sheet (retired included) is at or above the alias's run version
+     * newest sheet that is not deleted is at or above the alias's run version
      * is done, whenever it was written, so nothing is flagged that the worker
-     * would then skip. An alias with no sheet from that run (added later) is
-     * left to on-demand alias publishing, as before. DB-free.
+     * would then skip (both leave deleted sheets out, 2026-12-15). An alias with no sheet from that run (added later) is
+     * left to on-demand alias publishing, as before, unless aliasRepublishPlan() names it (2026-12-17: an alias code
+     * that shared another's sheet, a sheet that prints another code, a newest sheet numbered below an older one or
+     * level with another member's, or a newest sheet from another product: the per-language maxima here cannot see
+     * that). Only sheets published from the product the group resolves to now count (aliasSheetData()). DB-free.
      *
      * @param array<int, array<string, array{v: int, last: string}>> $aliasSheets
-     *        alias id => [language => highest version, newest sheet time]
+     *        alias group (its first member's id) => [language => highest
+     *        version, newest sheet time over every member: mergeAliasSheetTimes()]
      */
     public static function aliasesIncomplete(array $aliasSheets, string $since, array $languages): bool
     {
@@ -425,38 +952,332 @@ class BulkPublishController
     }
 
     /**
-     * Per alias base code (aliases.internal_code_base): the aliases bulk
-     * publish uses (deduplicateAliasesByBaseCode, in buildWorkItems' order),
-     * each with, per language, its highest version and newest sheet time
-     * (retired sheets included, so a sheet retired on purpose counts as done).
+     * Per alias base code (aliases.internal_code_base):
+     *  'times': the alias groups bulk publish uses (deduplicateAliasesByBaseCode,
+     *    in buildWorkItems' order, keyed by the first member by code), each
+     *    with, per language, the highest version and newest sheet time over
+     *    all its members (mergeAliasSheetTimes()). Deleted sheets do not
+     *    count (owner, 2026-12-15): a deleted alias sheet of the run is
+     *    missing and is published again.
+     *  'republish': the alias groups to publish again although the run gave
+     *    them nothing to complete (aliasRepublishPlan(): a group of its own
+     *    since 2026-12-17 with no sheet yet, sheets that print another code,
+     *    a newest sheet with a lower number than an older one or the same as
+     *    another member's, or a newest sheet from another product).
+     * Only sheets published from the product the base resolves to now
+     * (AliasResolver::sourcesForBases(), AliasPublisher::fromSource()) are
+     * the group's: the CMS sync can re-point an alias to another product, and
+     * the old product's sheets keep the alias id (reviewer, 2026-12-17). A
+     * base that resolves to nothing is left out of 'republish' (bulk publish
+     * cannot publish it; its shipments go to SDSs Not Sent with the reason).
+     * Two scans of the alias sheets (by the finished good and the raw
+     * material indexes), the sources in two queries, and one read of the
+     * newest sheet's file name and version per alias group.
      *
-     * @return array<string, array<int, array<string, array{v: int, last: string}>>>
+     * @return array{times: array<string, array<int, array<string, array{v: int, last: string}>>>, republish: array<string, array<int, string>>}
      */
-    private static function aliasSheetTimes(Database $db): array
+    private static function aliasSheetData(Database $db): array
     {
-        $byAlias = [];
-        foreach ($db->fetchAll(
-            "SELECT alias_id, language, MAX(version) AS v, MAX(published_at) AS last
-             FROM sds_versions
-             WHERE status = 'published' AND alias_id IS NOT NULL
-             GROUP BY alias_id, language"
-        ) as $r) {
-            if ($r['last'] !== null) {
-                $byAlias[(int) $r['alias_id']][(string) $r['language']] = ['v' => (int) $r['v'], 'last' => (string) $r['last']];
+        $groups  = [];
+        $srcOf   = [];   // alias id => the source its base resolves to (null: nothing)
+        $sources = \SDS\Services\AliasResolver::sourcesForBases($db);
+        foreach ($db->fetchAll("SELECT id, customer_code, description, internal_code_base FROM aliases ORDER BY customer_code") as $a) {
+            $groups[(string) $a['internal_code_base']][] = $a;
+            $srcOf[(int) $a['id']] = $sources[\SDS\Services\AliasResolver::sourceKey((string) $a['internal_code_base'])] ?? null;
+        }
+
+        $byAlias   = [];
+        $newest    = [];
+        $highest   = [];   // alias id => highest published, not deleted version (any language), current product
+        $newestAny = [];   // alias id => newest published, not deleted sheet id, any product
+        $otherHigh = [];   // alias id => highest published, not deleted version from ANOTHER product (a re-pointed alias)
+        foreach ([
+            "SELECT alias_id, language, finished_good_id, NULL AS raw_material_id, MAX(version) AS v, MAX(published_at) AS last, MAX(id) AS newest_id
+               FROM sds_versions
+              WHERE finished_good_id IS NOT NULL AND alias_id IS NOT NULL AND status = 'published' AND is_deleted = 0
+              GROUP BY finished_good_id, alias_id, language",
+            "SELECT alias_id, language, NULL AS finished_good_id, raw_material_id, MAX(version) AS v, MAX(published_at) AS last, MAX(id) AS newest_id
+               FROM sds_versions
+              WHERE raw_material_id IS NOT NULL AND finished_good_id IS NULL AND alias_id IS NOT NULL AND status = 'published' AND is_deleted = 0
+              GROUP BY raw_material_id, alias_id, language",
+        ] as $sql) {
+            foreach ($db->fetchAll($sql) as $r) {
+                $aid = (int) $r['alias_id'];
+                $newestAny[$aid] = max($newestAny[$aid] ?? 0, (int) $r['newest_id']);
+                if (!\SDS\Services\AliasPublisher::fromSource($r, $srcOf[$aid] ?? null)) {
+                    $otherHigh[$aid] = max($otherHigh[$aid] ?? 0, (int) $r['v']);
+                    continue;   // published from another product than the alias's now
+                }
+                $newest[$aid]  = max($newest[$aid] ?? 0, (int) $r['newest_id']);
+                $highest[$aid] = max($highest[$aid] ?? 0, (int) $r['v']);
+                if ($r['last'] !== null) {
+                    $lang = (string) $r['language'];
+                    $byAlias[$aid][$lang] = isset($byAlias[$aid][$lang])
+                        ? ['v' => max($byAlias[$aid][$lang]['v'], (int) $r['v']), 'last' => max($byAlias[$aid][$lang]['last'], (string) $r['last'])]
+                        : ['v' => (int) $r['v'], 'last' => (string) $r['last']];
+                }
             }
         }
 
-        $groups = [];
-        foreach ($db->fetchAll("SELECT id, customer_code, description, internal_code_base FROM aliases ORDER BY customer_code") as $a) {
-            $groups[(string) $a['internal_code_base']][] = $a;
-        }
         $out = [];
         foreach ($groups as $base => $rows) {
             foreach (self::deduplicateAliasesByBaseCode($rows) as $rep) {
-                $out[$base][(int) $rep['id']] = $byAlias[(int) $rep['id']] ?? [];
+                $out[$base][(int) $rep['id']] = self::mergeAliasSheetTimes($rep['member_ids'], $byAlias);
+            }
+        }
+        $resolvable = array_filter($groups, static fn(array $rows): bool => isset($srcOf[(int) $rows[0]['id']]));
+        return ['times' => $out, 'republish' => self::aliasRepublishByBase($db, $resolvable, $newest, $highest, $newestAny, $otherHigh)];
+    }
+
+    /**
+     * Pure: an alias group's sheets per language over ALL its members (the
+     * highest version and the newest sheet time of any member), so a group
+     * whose sheets sit under several alias ids is judged by its newest sheet
+     * (aliasMissingLanguages()), as the worker's superseded check
+     * (AliasPublisher::groupPublishedVersion()) and the senders
+     * (AliasPublisher::latestPerLanguage()) judge it (2026-12-17).
+     *
+     * @param list<int> $memberIds
+     * @param array<int, array<string, array{v: int, last: string}>> $byAlias alias id => language => highest version, newest sheet time
+     * @return array<string, array{v: int, last: string}>
+     */
+    public static function mergeAliasSheetTimes(array $memberIds, array $byAlias): array
+    {
+        $out = [];
+        foreach ($memberIds as $id) {
+            foreach ($byAlias[(int) $id] ?? [] as $lang => $p) {
+                $out[$lang] = isset($out[$lang])
+                    ? ['v' => max($out[$lang]['v'], (int) $p['v']), 'last' => max($out[$lang]['last'], (string) $p['last'])]
+                    : ['v' => (int) $p['v'], 'last' => (string) $p['last']];
             }
         }
         return $out;
+    }
+
+    /**
+     * Every alias group the next run publishes again when its product can be
+     * published (aliasRepublishPlan(), all internal bases that resolve to a
+     * product): scripts/alias-sheets-to-republish.php lists them.
+     *
+     * @return array<string, array<int, string>> base => first member's alias id => 'source' | 'new' | 'code' | 'number'
+     */
+    public static function aliasRepublishAll(Database $db): array
+    {
+        return self::aliasSheetData($db)['republish'];
+    }
+
+    /**
+     * aliasRepublishPlan() for every internal base in $groups (alias rows per
+     * internal_code_base, in customer_code order), with the newest sheet id
+     * and the highest version per alias ($newest, $highest: sheets of the
+     * product the base resolves to now) and the newest sheet id from any
+     * product ($newestAny). Reads the file name and version of the newest
+     * sheet of each alias group (by primary key, 1,000 at a time).
+     *
+     * @param array<string, list<array<string,mixed>>> $groups
+     * @param array<int,int> $newest    alias id => newest published, not deleted sheet id (current product)
+     * @param array<int,int> $highest   alias id => highest published, not deleted version (current product)
+     * @param array<int,int> $newestAny alias id => newest published, not deleted sheet id (any product)
+     * @param array<int,int> $otherHigh alias id => highest published, not deleted version from another product
+     * @return array<string, array<int, string>> base => first member's alias id => 'source' | 'new' | 'code' | 'number'
+     */
+    private static function aliasRepublishByBase(Database $db, array $groups, array $newest, array $highest, array $newestAny, array $otherHigh): array
+    {
+        $want = [];
+        foreach ($groups as $rows) {
+            foreach (self::aliasGroupNewest($rows, $newest) as $id) {
+                $want[$id] = true;
+            }
+        }
+        $paths    = [];
+        $versions = [];
+        foreach (array_chunk(array_keys($want), 1000) as $chunk) {
+            foreach ($db->fetchAll(
+                'SELECT id, pdf_path, version FROM sds_versions WHERE id IN (' . implode(',', array_fill(0, count($chunk), '?')) . ')',
+                $chunk
+            ) as $r) {
+                $paths[(int) $r['id']]    = (string) ($r['pdf_path'] ?? '');
+                $versions[(int) $r['id']] = (int) $r['version'];
+            }
+        }
+        $out = [];
+        foreach ($groups as $base => $rows) {
+            $plan = self::aliasRepublishPlan($rows, $newest, $paths, $versions, $highest, $newestAny, $otherHigh);
+            if ($plan !== []) {
+                $out[$base] = $plan;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * aliasRepublishPlan() for the aliases of one internal base (completionItems()),
+     * whose sheets come from $source now (the finished good or resale raw material being completed).
+     *
+     * @param array{fg:?int, rm:?int} $source
+     * @return array<int, string> first member's alias id => 'source' | 'new' | 'code' | 'number'
+     */
+    private static function aliasRepublishFor(Database $db, string $base, array $source): array
+    {
+        $rows = $db->fetchAll(
+            "SELECT id, customer_code, description, internal_code_base FROM aliases WHERE internal_code_base = ? ORDER BY customer_code",
+            [$base]
+        );
+        if ($rows === []) {
+            return [];
+        }
+        $ids       = array_map(static fn(array $r): int => (int) $r['id'], $rows);
+        $newest    = [];
+        $highest   = [];
+        $newestAny = [];
+        $otherHigh = [];
+        [$srcSql, $srcArgs] = \SDS\Services\AliasPublisher::sourceSql($source);
+        foreach ($db->fetchAll(
+            // ov: the highest number from another product. THEN NULL ELSE, not NOT (...):
+            // a resale row's finished_good_id IS NULL would make NOT (...) NULL.
+            "SELECT alias_id, MAX(CASE WHEN {$srcSql} THEN id END) AS newest_id, MAX(CASE WHEN {$srcSql} THEN version END) AS v, MAX(id) AS any_id,
+                    MAX(CASE WHEN {$srcSql} THEN NULL ELSE version END) AS ov
+               FROM sds_versions
+              WHERE alias_id IN (" . implode(',', array_fill(0, count($ids), '?')) . ") AND status = 'published' AND is_deleted = 0
+              GROUP BY alias_id",
+            array_merge($srcArgs, $srcArgs, $srcArgs, $ids)
+        ) as $r) {
+            $newestAny[(int) $r['alias_id']] = (int) $r['any_id'];
+            if ($r['ov'] !== null) {
+                $otherHigh[(int) $r['alias_id']] = (int) $r['ov'];
+            }
+            if ($r['newest_id'] !== null) {
+                $newest[(int) $r['alias_id']]  = (int) $r['newest_id'];
+                $highest[(int) $r['alias_id']] = (int) $r['v'];
+            }
+        }
+        $want     = self::aliasGroupNewest($rows, $newest);
+        $paths    = [];
+        $versions = [];
+        if ($want !== []) {
+            foreach ($db->fetchAll('SELECT id, pdf_path, version FROM sds_versions WHERE id IN (' . implode(',', array_fill(0, count($want), '?')) . ')', $want) as $r) {
+                $paths[(int) $r['id']]    = (string) ($r['pdf_path'] ?? '');
+                $versions[(int) $r['id']] = (int) $r['version'];
+            }
+        }
+        return self::aliasRepublishPlan($rows, $newest, $paths, $versions, $highest, $newestAny, $otherHigh);
+    }
+
+    /**
+     * Pure: the newest sheet id of each alias group among $rows (the aliases
+     * of one internal base; groups as AliasPublisher::dedupeRows()).
+     *
+     * @param array<int,int> $newest alias id => newest sheet id
+     * @return list<int>
+     */
+    private static function aliasGroupNewest(array $rows, array $newest): array
+    {
+        $byGroup = [];
+        foreach ($rows as $r) {
+            $key = mb_strtoupper(\SDS\Services\PackExtensions::strip((string) $r['customer_code']));
+            $id  = $newest[(int) $r['id']] ?? 0;
+            if ($id > 0) {
+                $byGroup[$key] = max($byGroup[$key] ?? 0, $id);
+            }
+        }
+        return array_values($byGroup);
+    }
+
+    /**
+     * Pure (owner, 2026-12-17): the alias groups of one internal base that a
+     * run of a source with nothing else to do publishes again, keyed by the
+     * group's first member by code (deduplicateAliasesByBaseCode(), the
+     * key completionItems() looks up; the sheet is written under
+     * AliasPublisher::nextWrite()'s member, at the group's next number):
+     *  'new'  the group has no sheet yet, but an alias of the same product
+     *         whose code has the same part before the first hyphen has one:
+     *         until 2026-12-17 they shared that sheet (UV49-9800-* shared the
+     *         UV49 sheet of UV49-8500-*), or the pack extension list changed;
+     *  'code' the group's newest sheet is stored under another code than the
+     *         group prints now (AliasPublisher::fileStemPrintsOtherCode():
+     *         UV49_v3.pdf for UV49-8500, R1055-84_v2.pdf for R1055), so it
+     *         prints that code. A file name in another form says nothing.
+     *  'number' the group's newest sheet has a lower version than another of
+     *         its sheets, or another member holds a sheet with the same
+     *         number or higher (AliasPublisher::newestIsNumberedLower()):
+     *         sheets numbered per alias before 2026-12-17 (a newest v1 under
+     *         Y1711UV-3G next to an older v3 under Y1711UV-50, or next to an
+     *         older v1 of the previous product version under Y1711UV-50), or
+     *         two groups a pack extension list change merged whose newer
+     *         sheets carry the lower number. The senders send the newest
+     *         sheet per language, so a customer would get a lower number than
+     *         before, and a language missing or deleted under the newest
+     *         sheet's member (a run that stopped part-way, Admin > SDS
+     *         Versions) is sent the other member's older sheet. Published
+     *         again at the group's next number in every language, that sheet
+     *         is then the newest and the highest, held by one member (no loop).
+     *         Sheets of a product the alias pointed at before count here as
+     *         another member's ($otherHigh): a pack size the CMS re-pointed
+     *         into this group may hold v5 of its old product next to the
+     *         group's v2, and the worker skips a completion at v2 (its check,
+     *         groupPublishedVersion(), counts every product), so the group is
+     *         published again above them, once (reviewer, 2026-12-17).
+     *  'source' the group's newest sheet was published from another product
+     *         than the one its alias code points at now ($newestAny above
+     *         $newest: the CMS re-pointed the alias; reviewer, 2026-12-17).
+     *         Those sheets are never sent; the group is published again
+     *         from its product, at the group's next number (above them).
+     * An alias group that never had a sheet and shares nothing is left to
+     * on-demand publishing, as before. Deleted sheets do not count.
+     *
+     * @param list<array{id:int|string, customer_code:string}> $rows aliases of ONE internal base, customer_code order
+     * @param array<int,int>    $newest    alias id => newest published, not deleted sheet id (of the product the base resolves to)
+     * @param array<int,string> $paths     sheet id => pdf_path
+     * @param array<int,int>    $versions  sheet id => version (of the $newest sheets)
+     * @param array<int,int>    $highest   alias id => highest published, not deleted version (of that product)
+     * @param array<int,int>    $newestAny alias id => newest published, not deleted sheet id of any product ([]: not checked)
+     * @param array<int,int>    $otherHigh alias id => highest published, not deleted version from another product ([]: none)
+     * @return array<int, string> first member's alias id => 'source' | 'new' | 'code' | 'number'
+     */
+    public static function aliasRepublishPlan(array $rows, array $newest, array $paths, array $versions, array $highest, array $newestAny = [], array $otherHigh = []): array
+    {
+        $groups = [];
+        foreach ($rows as $r) {
+            $code = (string) $r['customer_code'];
+            $key  = mb_strtoupper(\SDS\Services\PackExtensions::strip($code));
+            $id   = (int) $r['id'];
+            $groups[$key] ??= ['rep' => $id, 'printed' => \SDS\Services\PackExtensions::strip($code),
+                               'stem' => mb_strtoupper(trim(strip_pack_extension(trim($code)))), 'newest' => 0, 'any' => 0, 'owner' => 0, 'members' => [], 'other' => 0];
+            if (($newest[$id] ?? 0) > $groups[$key]['newest']) {
+                $groups[$key]['newest'] = $newest[$id];
+                $groups[$key]['owner']  = $id;
+            }
+            $groups[$key]['any']          = max($groups[$key]['any'], $newestAny[$id] ?? 0);
+            $groups[$key]['members'][$id] = $highest[$id] ?? 0;
+            $groups[$key]['other']        = max($groups[$key]['other'], $otherHigh[$id] ?? 0);
+        }
+        $stemHasSheet = [];
+        foreach ($groups as $g) {
+            if ($g['newest'] > 0 || $g['any'] > 0) {
+                $stemHasSheet[$g['stem']] = true;
+            }
+        }
+        $plan = [];
+        foreach ($groups as $g) {
+            if ($g['any'] > $g['newest']) {
+                $plan[$g['rep']] = 'source';   // its newest sheet is another product's (a re-pointed alias)
+                continue;
+            }
+            if ($g['newest'] === 0) {
+                if (isset($stemHasSheet[$g['stem']])) {
+                    $plan[$g['rep']] = 'new';
+                }
+                continue;
+            }
+            if (\SDS\Services\AliasPublisher::fileStemPrintsOtherCode($paths[$g['newest']] ?? '', $g['printed'])) {
+                $plan[$g['rep']] = 'code';
+            } elseif (isset($versions[$g['newest']]) && \SDS\Services\AliasPublisher::numberedLower($versions[$g['newest']], $g['owner'],
+                $g['other'] > 0 ? $g['members'] + [\SDS\Services\AliasPublisher::OTHER_SOURCE => $g['other']] : $g['members'])) {
+                // numbered below an older sheet, level with another member's, or at or below another product's (AliasPublisher::newestIsNumberedLower())
+                $plan[$g['rep']] = 'number';
+            }
+        }
+        return $plan;
     }
 
     /**
@@ -479,21 +1300,25 @@ class BulkPublishController
         //         determination on one of its constituents.
         // Rule 2: the FG's most recent non-alias published SDS must be older
         //         than the newest upstream change (formula, raw material,
-        //         constituent, or CAS determination) — otherwise skipped.
+        //         constituent, or CAS determination) — otherwise skipped,
+        //         unless the current SDS is 2+ years old and the product
+        //         shipped in the last 3 years (2-year republish, 'age_due').
         $eligibility = self::computeEligibleFinishedGoods($db);
         $eligibleFgs = $eligibility['eligible'];
         $blockedFgs  = $eligibility['blocked'];
 
-        // Count unique aliases (by base customer code) across eligible FGs only.
+        // Count alias groups (one per alias code without its pack size,
+        // aliases.customer_code_base) across eligible FGs only.
         $aliasCount = 0;
         if (!empty($eligibleFgs)) {
             $eligibleIds = array_column($eligibleFgs, 'id');
             $placeholders = implode(',', array_fill(0, count($eligibleIds), '?'));
+            $cb = \SDS\Services\PackExtensions::baseColumnSql($db, 'a');   // customer_code before migration 074
             $aliasStats = $db->fetch(
                 "SELECT COALESCE(SUM(sub.alias_cnt), 0) AS alias_count
                  FROM (
                      SELECT fg.id,
-                            COUNT(DISTINCT SUBSTRING_INDEX(a.customer_code, '-', 1)) AS alias_cnt
+                            COUNT(DISTINCT {$cb}) AS alias_cnt
                      FROM aliases a
                      INNER JOIN finished_goods fg ON fg.product_code = a.internal_code_base
                      WHERE fg.id IN ({$placeholders})
@@ -519,8 +1344,9 @@ class BulkPublishController
         ), 'base_code')));
         if (!empty($eligibleResaleBases)) {
             $placeholders = implode(',', array_fill(0, count($eligibleResaleBases), '?'));
+            $cb = \SDS\Services\PackExtensions::baseColumnSql($db);
             $resaleAliasStats = $db->fetch(
-                "SELECT COUNT(DISTINCT SUBSTRING_INDEX(customer_code, '-', 1)) AS cnt
+                "SELECT COUNT(DISTINCT internal_code_base, {$cb}) AS cnt
                  FROM aliases
                  WHERE internal_code_base IN ({$placeholders})",
                 $eligibleResaleBases
@@ -528,26 +1354,40 @@ class BulkPublishController
             $resaleAliasCount = (int) ($resaleAliasStats['cnt'] ?? 0);
         }
 
+        $languages = App::config('sds.supported_languages', ['en', 'es', 'fr', 'de']);
+        // A blank company phone blocks completing missing languages too (buildWorkItems).
+        $companyPhoneError = \SDS\Services\SDSReadinessService::companyEmergencyPhoneErrorFromDb($db);
+
         // Private label items (active + auto_republish) the worker will
         // regenerate for the eligible FGs — one PDF per item per language.
+        // With a blank company phone a product due only for the 2-year
+        // republish emits nothing, its private labels included (buildWorkItems).
         $plItemCount = 0;
-        if (!empty($eligibleFgs)) {
-            $eligibleIds  = array_column($eligibleFgs, 'id');
-            $placeholders = implode(',', array_fill(0, count($eligibleIds), '?'));
+        $plFgIds     = array_column(array_filter(
+            $eligibleFgs,
+            static fn (array $fg): bool => $companyPhoneError === null || empty($fg['age_due'])
+        ), 'id');
+        if (!empty($plFgIds)) {
+            $placeholders = implode(',', array_fill(0, count($plFgIds), '?'));
             $plStats = $db->fetch(
                 "SELECT COUNT(*) AS cnt
                  FROM private_label_items
                  WHERE finished_good_id IN ({$placeholders}) AND is_active = 1 AND auto_republish = 1",
-                $eligibleIds
+                $plFgIds
             );
             $plItemCount = (int) ($plStats['cnt'] ?? 0);
         }
 
-        $languages = App::config('sds.supported_languages', ['en', 'es', 'fr', 'de']);
-        // A blank company phone blocks completing missing languages too (buildWorkItems).
-        $companyPhoneError = \SDS\Services\SDSReadinessService::companyEmergencyPhoneErrorFromDb($db);
         $incompleteCount   = $companyPhoneError !== null ? 0
             : count($eligibility['incomplete'] ?? []) + count($resaleEligibility['incomplete'] ?? []);
+
+        // 2-year republish (owner, 2026-12-15): what is due, and what is over
+        // the age but not republished, with why. The hourly run only publishes
+        // with "Auto-run Bulk SDS Publish after every CMS sync" ticked.
+        $ageMonths = self::maxSheetAgeMonths($db);
+        $age       = self::ageReport($eligibility, $resaleEligibility, $companyPhoneError);
+        $autoRow   = $db->fetch("SELECT `value` FROM settings WHERE `key` = 'cms_sync.auto_bulk_publish'");
+        $cmsRow    = $db->fetch("SELECT `value` FROM settings WHERE `key` = 'cms_sync.enabled'");
 
         view('admin/bulk-publish', [
             'pageTitle'           => 'Bulk SDS Publish',
@@ -564,6 +1404,11 @@ class BulkPublishController
             'languages'           => $languages,
             'publishOrder'        => self::publishLanguageOrder($languages),
             'incompleteCount'     => $incompleteCount,
+            'ageMonths'           => $ageMonths,
+            'agePeriod'           => self::agePeriodLabel($ageMonths),
+            'age'                 => $age,
+            'autoBulkPublish'     => $autoRow === null || (string) $autoRow['value'] !== '0',
+            'cmsSyncEnabled'      => $cmsRow === null || (string) $cmsRow['value'] !== '0',   // as cron/cms-sync.php reads it
         ]);
     }
 
@@ -593,6 +1438,15 @@ class BulkPublishController
      * whose current version is missing languages (missingLanguages()); the
      * run publishes just those languages at that version.
      *
+     * 2-year republish (owner, 2026-12-15; not in upstream mode): a fresh FG
+     * whose current version was first published on or before ageCutoff(),
+     * shipped in the last AGE_SHIPPED_YEARS years and not failed in the last
+     * AGE_RETRY_HOURS hours, is 'eligible' with 'age_due' => true,
+     * 'first_published_at' and 'current_version'. 'age' (only while the
+     * period is not 0) reports it: due, blocked (over the age, Rule 1 or 3,
+     * with the reason), retry (failed recently), unshipped (count) and frozen
+     * private-label documents (ageReport()).
+     *
      * $withUpstreamRms (TSCA Review, 2026-10-21) adds 'upstream_rms': for
      * every candidate finished good, the raw material ids whose data its
      * sheet carries — Rule 1's set plus raw-material lines the walker
@@ -601,10 +1455,11 @@ class BulkPublishController
      * work, so its 'incomplete' is empty. $reviewedRms: the
      * loadReviewedRmIds() set when the caller already has it.
      *
-     * @return array{eligible:   array<int,array{id:int,product_code:string}>,
+     * @return array{eligible:   array<int,array{id:int,product_code:string,age_due?:bool}>,
      *               blocked:    array<int,array{id:int,product_code:string}>,
      *               incomplete: array<int,array{id:int,product_code:string,version:int,missing:string[]}>,
-     *               upstream_rms?: array<int,int[]>}
+     *               upstream_rms?: array<int,int[]>,
+     *               age?: array{cutoff:string, due:array, blocked:array, retry:array, unshipped:int, frozen:array}}
      */
     public static function computeEligibleFinishedGoods(Database $db, bool $withUpstreamRms = false, ?array $reviewedRms = null): array
     {
@@ -708,7 +1563,12 @@ class BulkPublishController
             ];
         }
         $languages  = App::config('sds.supported_languages', ['en', 'es', 'fr', 'de']);
-        $aliasTimes = $withUpstreamRms ? [] : self::aliasSheetTimes($db);
+        $aliasData  = $withUpstreamRms ? ['times' => [], 'republish' => []] : self::aliasSheetData($db);
+        $aliasTimes = $aliasData['times'];
+        // 2-year republish (owner, 2026-12-15): full mode only, so the upstream
+        // mode (send holds, TSCA scope, the 2am lists) stays as it was.
+        $ageCtx = self::ageContext($withUpstreamRms ? null : self::ageCutoff(time(), self::maxSheetAgeMonths($db)));
+        $rule1  = [];   // finished good id => true: blocked by Rule 1 (the age list's reason)
 
         // RM code lookup — re-check ingredients that were stored as raw
         // materials but actually match a finished good (with pack extension).
@@ -820,6 +1680,7 @@ class BulkPublishController
 
             if (!$allReviewed) {
                 $blocked[] = $entry;
+                $rule1[(int) $fg['id']] = true;
                 continue;
             }
 
@@ -834,8 +1695,23 @@ class BulkPublishController
                 if ($withUpstreamRms) {
                     continue;   // TSCA hold mode: 'incomplete' is not used
                 }
+                // 2-year republish: a fresh product whose current version was
+                // first published on or before the cutoff gets a new version
+                // (not a completion: that would leave its first sheet, and so
+                // its age, as it is). Held (not shipped, or failed in the last
+                // 24 hours): as before, only its missing languages.
+                if (self::isAgeDue($lastPub, $ageCtx['cutoff'])) {
+                    $ageInfo = ['first_published_at' => $lastPub, 'current_version' => self::currentVersion($byLang, $languages)];
+                    $hold    = self::ageHold($db, $ageCtx, (string) $fg['product_code'], (int) $fg['id'], $byLang, $languages, $failure);
+                    if ($hold === null) {
+                        $eligible[] = $entry + ['age_due' => true] + $ageInfo;
+                        continue;
+                    }
+                    self::noteAgeHold($ageCtx, $hold, $entry + $ageInfo, $failure);
+                }
                 $gap = self::missingLanguages($byLang, $languages);
-                if ($gap === null && self::aliasesIncomplete($aliasTimes[(string) $fg['product_code']] ?? [], $lastPub, $languages)) {
+                if ($gap === null && (self::aliasesIncomplete($aliasTimes[(string) $fg['product_code']] ?? [], $lastPub, $languages)
+                    || !empty($aliasData['republish'][(string) $fg['product_code']]))) {
                     $gap = ['version' => self::currentVersion($byLang, $languages), 'missing' => []];
                 }
                 if ($gap !== null) {
@@ -907,8 +1783,41 @@ class BulkPublishController
             return true;
         }));
 
+        // 2-year republish: blocked products (Rule 1 or 3) over the age and in
+        // scope are listed with the reason, never republished; frozen
+        // private-label documents of products in scope too.
+        if ($ageCtx['cutoff'] !== null) {
+            foreach ($blocked as $b) {
+                $bId     = (int) $b['id'];
+                $firstAt = self::currentVersionPublishedAt($versionsByFg[$bId] ?? [], $languages);
+                if (!self::isAgeDue($firstAt, $ageCtx['cutoff'])) {
+                    continue;
+                }
+                $ageCtx['scope'] ??= self::shippedScope($db);
+                if (!self::inShippedScope($ageCtx['scope'], (string) $b['product_code'], $bId)) {
+                    $ageCtx['unshipped']++;
+                    continue;
+                }
+                $ageCtx['blocked'][] = [
+                    'id' => $bId, 'product_code' => (string) $b['product_code'], 'first_published_at' => $firstAt,
+                    'current_version' => self::currentVersion($versionsByFg[$bId] ?? [], $languages),
+                    'reason' => isset($rule1[$bId])
+                        ? 'Blocked: a raw material in its formula has not been reviewed.'
+                        : 'Blocked: a finished good in its formula has no published SDS and cannot be published.',
+                    // What the send path does (the 2am email says it): it holds a
+                    // product its upstream mode blocks. Rule 1 always; Rule 3 only
+                    // a product that is out of date anyway, as the upstream mode
+                    // skips a fresh one before Rule 3. A fresh product (here only
+                    // because it is due, 'age_due') still has its current SDS sent.
+                    'sends_held' => isset($rule1[$bId]) || empty($b['age_due']),
+                ];
+            }
+            $ageCtx['frozen'] = self::frozenPrivateLabelsOverAge($db, $ageCtx, array_column($fgs, 'product_code', 'id'));
+        }
+
         return ['eligible' => $eligible, 'blocked' => $blocked, 'incomplete' => $incomplete]
-            + ($withUpstreamRms ? ['upstream_rms' => $upstreamByFg] : []);
+            + ($withUpstreamRms ? ['upstream_rms' => $upstreamByFg] : [])
+            + ($ageCtx['cutoff'] !== null ? ['age' => self::ageResult($ageCtx, $eligible)] : []);
     }
 
     /**
@@ -978,6 +1887,10 @@ class BulkPublishController
      * 'incomplete': fresh RMs whose current version is missing languages, as
      * in computeEligibleFinishedGoods().
      *
+     * 2-year republish (owner, 2026-12-15): as in computeEligibleFinishedGoods()
+     * ('age_due' entries, 'age' report without frozen private labels). In
+     * scope when the base code shipped (its own code, a pack size or an alias).
+     *
      * $clearedOnly (TSCA Review, 2026-10-21) returns just 'cleared': every
      * candidate the resale rule does not block, fresh or not, without the
      * freshness work. $reviewed: loadReviewedRmIds(), when already loaded.
@@ -1004,6 +1917,7 @@ class BulkPublishController
         $candidates = $db->fetchAll(
             "SELECT rm.id AS rm_id,
                     SUBSTRING_INDEX(rm.internal_code, '-', 1) AS base_code,
+                    rm.internal_code,
                     rm.updated_at,
                     rm.supplier_product_name,
                     (rep.rep_id IS NOT NULL) AS alias_representative
@@ -1127,7 +2041,12 @@ class BulkPublishController
             ];
         }
         $languages  = App::config('sds.supported_languages', ['en', 'es', 'fr', 'de']);
-        $aliasTimes = self::aliasSheetTimes($db);
+        $aliasData  = self::aliasSheetData($db);
+        $aliasTimes = $aliasData['times'];
+        // 2-year republish (owner, 2026-12-15), as for finished goods. The
+        // send-hold checks call this mode too: with nothing over the age it
+        // reads one setting; the shipments and failures only when needed.
+        $ageCtx = self::ageContext(self::ageCutoff(time(), self::maxSheetAgeMonths($db)));
 
         $eligible   = [];
         $blocked    = [];
@@ -1137,13 +2056,27 @@ class BulkPublishController
             $rmId = (int) $c['rm_id'];
             $entry = [
                 'rm_id'                => $rmId,
-                'base_code'            => $c['base_code'],
+                'base_code'            => $c['base_code'],                              // matching key
+                'printed_code'         => sds_pack_code((string) $c['internal_code']),  // what its resale sheet prints (lists)
                 'description'          => (string) ($c['supplier_product_name'] ?? $c['base_code']),
                 'alias_representative' => (bool) $c['alias_representative'],
             ];
 
             if (isset($resaleBlocks[$rmId])) {
                 $blocked[] = $entry + ['reason' => $resaleBlocks[$rmId]];
+                // Over the age and shipped: listed with the reason, not republished.
+                $firstAt = self::currentVersionPublishedAt($versionsByRm[$rmId] ?? [], $languages);
+                if (self::isAgeDue($firstAt, $ageCtx['cutoff'])) {
+                    $ageCtx['scope'] ??= self::shippedScope($db);
+                    if (self::inShippedScope($ageCtx['scope'], (string) $c['base_code'])) {
+                        $ageCtx['blocked'][] = $entry + ['first_published_at' => $firstAt,
+                            'current_version' => self::currentVersion($versionsByRm[$rmId] ?? [], $languages),
+                            'reason' => 'Blocked: ' . $resaleBlocks[$rmId],
+                            'sends_held' => true];   // the send path holds a blocked resale item (bulkHoldReasonFor())
+                    } else {
+                        $ageCtx['unshipped']++;
+                    }
+                }
                 continue;
             }
 
@@ -1153,11 +2086,24 @@ class BulkPublishController
             $byLang  = $versionsByRm[$rmId] ?? [];
             $lastPub = self::currentVersionPublishedAt($byLang, $languages);
             if ($lastPub !== null && $maxTs !== null && $lastPub >= $maxTs) {
+                // 2-year republish: a new version, as for finished goods (the
+                // worker keeps the resale change summary, so a sheet published
+                // by hand still lets an item without a composition publish).
+                if (self::isAgeDue($lastPub, $ageCtx['cutoff'])) {
+                    $ageInfo = ['first_published_at' => $lastPub, 'current_version' => self::currentVersion($byLang, $languages)];
+                    $hold    = self::ageHold($db, $ageCtx, (string) $c['base_code'], null, $byLang, $languages, $failure);
+                    if ($hold === null) {
+                        $eligible[] = $entry + ['age_due' => true] + $ageInfo;
+                        continue;
+                    }
+                    self::noteAgeHold($ageCtx, $hold, $entry + $ageInfo, $failure);
+                }
                 // Up to date — skip, not blocked — unless its current version
                 // is missing languages or alias sheets (completed at that version).
                 $gap = self::missingLanguages($byLang, $languages);
                 if ($gap === null && $entry['alias_representative']
-                    && self::aliasesIncomplete($aliasTimes[(string) $c['base_code']] ?? [], $lastPub, $languages)) {
+                    && (self::aliasesIncomplete($aliasTimes[(string) $c['base_code']] ?? [], $lastPub, $languages)
+                        || !empty($aliasData['republish'][(string) $c['base_code']]))) {
                     $gap = ['version' => self::currentVersion($byLang, $languages), 'missing' => []];
                 }
                 if ($gap !== null) {
@@ -1169,7 +2115,8 @@ class BulkPublishController
             $eligible[] = $entry;
         }
 
-        return ['eligible' => $eligible, 'blocked' => $blocked, 'incomplete' => $incomplete];
+        return ['eligible' => $eligible, 'blocked' => $blocked, 'incomplete' => $incomplete]
+            + ($ageCtx['cutoff'] !== null ? ['age' => self::ageResult($ageCtx, $eligible)] : []);
     }
 
     /**
@@ -1195,6 +2142,13 @@ class BulkPublishController
      * add the items that complete a current version in its missing
      * languages (completionItems()). The list is built once per job; the
      * order of items here does not matter, planWorkerBatches() sets it.
+     *
+     * 2-year republish (owner, 2026-12-15): the items of an 'age_due' source
+     * carry 'age_due' => true (the worker's change summary and audit data).
+     * With a blank company phone an age_due finished good emits nothing, not
+     * even its private-label items: its base sheet is not written, so it would
+     * still be due next hour and its private labels would be republished
+     * every hour.
      */
     public static function buildWorkItems(
         Database $db,
@@ -1214,8 +2168,12 @@ class BulkPublishController
         $baseLanguages     = $companyPhoneError === null ? $languages : [];
 
         foreach ($eligibleFgs as $fg) {
+            if ($companyPhoneError !== null && !empty($fg['age_due'])) {
+                continue;   // 2-year republish waits for the company phone (no hourly private-label loop)
+            }
+            $age     = !empty($fg['age_due']) ? ['age_due' => true] : [];
             $aliases = $companyPhoneError !== null ? [] : self::deduplicateAliasesByBaseCode($db->fetchAll(
-                "SELECT id, customer_code, description FROM aliases WHERE internal_code_base = ? ORDER BY customer_code",
+                "SELECT id, customer_code, description, internal_code_base FROM aliases WHERE internal_code_base = ? ORDER BY customer_code",
                 [$fg['product_code']]
             ));
 
@@ -1231,26 +2189,26 @@ class BulkPublishController
                     'product_code' => $fg['product_code'],
                     'language'     => $lang,
                     'version'      => $nextVersion,
-                ];
+                ] + $age;
             }
 
             foreach ($aliases as $alias) {
-                $aliasLastVersion = $db->fetch(
-                    "SELECT MAX(version) AS max_ver FROM sds_versions WHERE alias_id = ?",
-                    [(int) $alias['id']]
-                );
-                $aliasNextVersion = ((int) ($aliasLastVersion['max_ver'] ?? 0)) + 1;
+                // The group's next number, under the group's sheet owner (AliasPublisher::nextWrite():
+                // numbered over every member, so a pack size that sorts first never restarts at v1).
+                // The sheet prints the first member's description (dedupe row). Its source is this
+                // finished good (the aliases of its code resolve to it).
+                $next = \SDS\Services\AliasPublisher::nextWrite($alias, $db, null, ['fg' => (int) $fg['id'], 'rm' => null]);
 
                 foreach ($languages as $lang) {
                     $workItems[] = [
                         'id'                => $fg['id'],
                         'product_code'      => $fg['product_code'],
                         'language'          => $lang,
-                        'version'           => $aliasNextVersion,
-                        'alias_id'          => (int) $alias['id'],
+                        'version'           => $next['version'],
+                        'alias_id'          => $next['alias_id'],
                         'alias_code'        => $alias['customer_code'],
                         'alias_description' => $alias['description'],
-                    ];
+                    ] + $age;
                 }
             }
 
@@ -1266,13 +2224,14 @@ class BulkPublishController
             $plError = $plSourceVersion > 0 ? null
                 : 'Publish the base SDS for ' . $fg['product_code'] . ' first: it has no published version and the blank company emergency phone stops this run from publishing one';
             foreach (\SDS\Models\PrivateLabelItem::forFinishedGood((int) $fg['id'], true) as $pli) {
-                $workItems[] = self::privateLabelWorkItem($fg, $pli, $plSourceVersion, $plError);
+                $workItems[] = self::privateLabelWorkItem($fg, $pli, $plSourceVersion, $plError) + $age;
             }
         }
 
         foreach ($companyPhoneError === null ? $eligibleResaleItems : [] as $resale) {   // audit #68
             $rmId     = (int) $resale['rm_id'];
             $baseCode = (string) $resale['base_code'];
+            $age      = !empty($resale['age_due']) ? ['age_due' => true] : [];
 
             $lastVersion = $db->fetch(
                 "SELECT MAX(version) AS max_ver FROM sds_versions
@@ -1288,25 +2247,21 @@ class BulkPublishController
                     'product_code' => $baseCode,
                     'language'     => $lang,
                     'version'      => $nextVersion,
-                ];
+                ] + $age;
             }
 
             // Aliases resolve to the base's lowest-id raw material only
             // (AliasResolver::findRawMaterialByBase); a sibling that is a
             // candidate for its own published sheet carries no alias items.
             $resaleAliases = ($resale['alias_representative'] ?? true) ? self::deduplicateAliasesByBaseCode($db->fetchAll(
-                "SELECT id, customer_code, description FROM aliases
+                "SELECT id, customer_code, description, internal_code_base FROM aliases
                  WHERE internal_code_base = ?
                  ORDER BY customer_code",
                 [$baseCode]
             )) : [];
 
             foreach ($resaleAliases as $alias) {
-                $aliasLastVersion = $db->fetch(
-                    "SELECT MAX(version) AS max_ver FROM sds_versions WHERE alias_id = ?",
-                    [(int) $alias['id']]
-                );
-                $aliasNextVersion = ((int) ($aliasLastVersion['max_ver'] ?? 0)) + 1;
+                $next = \SDS\Services\AliasPublisher::nextWrite($alias, $db, null, ['fg' => null, 'rm' => $rmId]);   // as for finished goods
 
                 foreach ($languages as $lang) {
                     $workItems[] = [
@@ -1314,11 +2269,11 @@ class BulkPublishController
                         'rm_id'             => $rmId,
                         'product_code'      => $baseCode,
                         'language'          => $lang,
-                        'version'           => $aliasNextVersion,
-                        'alias_id'          => (int) $alias['id'],
+                        'version'           => $next['version'],
+                        'alias_id'          => $next['alias_id'],
                         'alias_code'        => $alias['customer_code'],
                         'alias_description' => $alias['description'],
-                    ];
+                    ] + $age;
                 }
             }
         }
@@ -1341,13 +2296,20 @@ class BulkPublishController
      * Work items that complete one source's current version (an 'incomplete'
      * entry: version + missing languages):
      *  - base items for the missing languages, at that version;
-     *  - alias items for every language in which the alias has no sheet from
-     *    that version's run (published since the version's first sheet), at
-     *    the alias version that run gave it, or the next one if it gave none;
+     *  - alias items for every language in which the alias group has no
+     *    sheet from that version's run (published since the version's first
+     *    sheet), at the version that run gave the group, or the group's next
+     *    one if it gave none (AliasPublisher::nextWrite(): every member's
+     *    sheets count, written under the group's sheet owner); every
+     *    language at the group's next one when aliasRepublishPlan() names
+     *    the group ('source', 'new', 'code', 'number'). Only the alias
+     *    sheets published from this source count (AliasPublisher::fromSource());
      *  - for an FG, its active auto-republish private-label items that are
      *    not yet derived from this version in every configured language
      *    (including items never published, as a normal run would emit them).
-     * Items carry 'completion' => true (counted in the runner's log).
+     * Items carry 'completion' => true (counted in the runner's log), and
+     * 'age_due' => true when the version is a 2-year republish (a finished
+     * good whose version's first sheet has AGE_CHANGE_SUMMARY).
      */
     private static function completionItems(Database $db, array $entry, bool $isResale, array $languages): array
     {
@@ -1357,16 +2319,35 @@ class BulkPublishController
             $code   = (string) $entry['base_code'];
             $srcSql = 'raw_material_id = ? AND alias_id IS NULL';
             $base   = ['type' => 'resale', 'rm_id' => $srcId, 'product_code' => $code];
+            $source = ['fg' => null, 'rm' => $srcId];
         } else {
             $srcId  = (int) $entry['id'];
             $code   = (string) $entry['product_code'];
             $srcSql = 'finished_good_id = ? AND alias_id IS NULL';
             $base   = ['id' => $srcId, 'product_code' => $code];
+            $source = ['fg' => $srcId, 'rm' => null];
+        }
+        // The alias sheets published from this source (a re-pointed alias's older sheets of another product do not count).
+        [$aliasSrcSql, $aliasSrcArgs] = \SDS\Services\AliasPublisher::sourceSql($source);
+
+        // A 2-year republish stopped part-way (2026-12-16): the rest of that
+        // version says so too ('age_due': change summary and audit data), read
+        // from the version's first sheet. Resale sheets all carry the resale
+        // change summary, so a resale completion stays plain.
+        $age = [];
+        if (!$isResale) {
+            $firstSheet = $db->fetch(
+                "SELECT change_summary FROM sds_versions WHERE {$srcSql} AND version = ? AND status = 'published' ORDER BY published_at ASC, id ASC LIMIT 1",
+                [$srcId, $version]
+            );
+            if ((string) ($firstSheet['change_summary'] ?? '') === self::AGE_CHANGE_SUMMARY) {
+                $age = ['age_due' => true];
+            }
         }
 
         $items = [];
         foreach ($entry['missing'] as $lang) {
-            $items[] = $base + ['language' => $lang, 'version' => $version, 'completion' => true];
+            $items[] = $base + ['language' => $lang, 'version' => $version, 'completion' => true] + $age;
         }
 
         // When this version's run began (currentVersionPublishedAt), the same
@@ -1377,41 +2358,51 @@ class BulkPublishController
         )['t'] ?? null;
 
         $aliases = ($isResale && !($entry['alias_representative'] ?? true)) ? [] : self::deduplicateAliasesByBaseCode($db->fetchAll(
-            "SELECT id, customer_code, description FROM aliases WHERE internal_code_base = ? ORDER BY customer_code",
+            "SELECT id, customer_code, description, internal_code_base FROM aliases WHERE internal_code_base = ? ORDER BY customer_code",
             [$code]
         ));
+        // Alias groups to publish again at their next version in every language (aliasRepublishPlan()):
+        // no sheet yet since the group split, sheets that print another code, a newest sheet
+        // numbered below an older one or level with another member's (then the group's per-language
+        // maxima below mix two members' sheets and say nothing about this run), or a newest sheet
+        // from another product (a re-pointed alias).
+        $republish = $aliases === [] ? [] : self::aliasRepublishFor($db, $code, $source);
         foreach ($aliases as $alias) {
-            $aliasId = (int) $alias['id'];
-            // Per language: highest version and newest sheet (retired included,
-            // so a sheet retired on purpose counts as done).
+            $aliasId = (int) $alias['id'];   // the group's first member by code (the plan's key)
+            // The group's sheet owner, its next number and its members (AliasPublisher::nextWrite()):
+            // the group is judged and written as one, whichever member its sheets sit under.
+            $next = \SDS\Services\AliasPublisher::nextWrite($alias, $db, null, $source);
+            // Per language over every member: highest version and newest sheet, of this source,
+            // deleted sheets left out (a deleted sheet is missing, as in aliasSheetData()).
             $langs = [];
             foreach ($db->fetchAll(
                 "SELECT language, MAX(version) AS v, MAX(published_at) AS last FROM sds_versions
-                 WHERE alias_id = ? AND status = 'published'
+                 WHERE alias_id IN (" . implode(',', array_fill(0, count($next['ids']), '?')) . ") AND status = 'published' AND is_deleted = 0
+                   AND {$aliasSrcSql}
                  GROUP BY language",
-                [$aliasId]
+                array_merge($next['ids'], $aliasSrcArgs)
             ) as $r) {
                 if ($r['last'] !== null) {
                     $langs[(string) $r['language']] = ['v' => (int) $r['v'], 'last' => (string) $r['last']];
                 }
             }
             // By version, as the worker's superseded check: languages below the
-            // version the run gave this alias; if it gave none, the next one.
+            // version the run gave this alias group; if it gave none, the group's next one.
             $runVersion = 0;
             $todo = $since !== null ? self::aliasMissingLanguages($langs, (string) $since, $languages, $runVersion) : [];
-            if ($runVersion === 0) {
-                $runVersion = ((int) ($db->fetch("SELECT MAX(version) AS v FROM sds_versions WHERE alias_id = ?", [$aliasId])['v'] ?? 0)) + 1;
+            if ($runVersion === 0 || isset($republish[$aliasId])) {
+                $runVersion = $next['version'];
                 $todo       = $languages;
             }
             foreach ($todo as $lang) {
                 $items[] = $base + [
                     'language'          => $lang,
                     'version'           => $runVersion,
-                    'alias_id'          => $aliasId,
+                    'alias_id'          => $next['alias_id'],
                     'alias_code'        => $alias['customer_code'],
                     'alias_description' => $alias['description'],
                     'completion'        => true,
-                ];
+                ] + $age;
             }
         }
 
@@ -1428,12 +2419,35 @@ class BulkPublishController
                 }
                 if ($sources === [] || min($sources) < $version) {
                     $items[] = self::privateLabelWorkItem(['id' => $srcId, 'product_code' => $code], $pli, $version, null)
-                        + ['completion' => true];
+                        + ['completion' => true] + $age;
                 }
             }
         }
 
         return $items;
+    }
+
+    /**
+     * The highest version already published (not deleted) of the sheet a
+     * base, resale or alias work item writes, in the item's language:
+     * scripts/publish-worker.php skips the item when this is at or above the
+     * item's version (a manual publish, or another run, wrote a newer sheet
+     * since the work list was built; never write an older one). A deleted
+     * sheet does not count (owner, 2026-12-15): that language is published
+     * again. An alias item is judged over its whole group
+     * (AliasPublisher::groupPublishedVersion(), 2026-12-17), as its version
+     * was numbered (AliasPublisher::nextWrite()). Not for private label items.
+     */
+    public static function publishedVersionFor(array $item, Database $db): int
+    {
+        $lang = (string) $item['language'];
+        if (isset($item['alias_id'])) {
+            return \SDS\Services\AliasPublisher::groupPublishedVersion((int) $item['alias_id'], $lang, $db);
+        }
+        $row = (($item['type'] ?? null) === 'resale')
+            ? $db->fetch("SELECT MAX(version) AS v FROM sds_versions WHERE raw_material_id = ? AND alias_id IS NULL AND language = ? AND status = 'published' AND is_deleted = 0", [(int) $item['rm_id'], $lang])
+            : $db->fetch("SELECT MAX(version) AS v FROM sds_versions WHERE finished_good_id = ? AND alias_id IS NULL AND language = ? AND status = 'published' AND is_deleted = 0", [(int) $item['id'], $lang]);
+        return (int) ($row['v'] ?? 0);
     }
 
     /**
@@ -1858,36 +2872,17 @@ class BulkPublishController
      * ----------------------------------------------------------------*/
 
     /**
-     * Strip the pack extension from a code (everything after the first "-").
-     */
-    public static function stripPackExtension(string $code): string
-    {
-        $pos = strpos($code, '-');
-        return $pos !== false ? substr($code, 0, $pos) : $code;
-    }
-
-    /**
-     * Deduplicate alias rows by base customer code (pack extension stripped).
+     * Deduplicate alias rows (of one internal base) to one per alias group:
+     * the alias code without its pack size (pack extension list, owner
+     * 2026-12-17; it was the code before the first hyphen).
      *
-     * Returns one row per unique base code, using the first occurrence's id
-     * and description, with customer_code set to the base (no pack extension).
+     * Returns one row per group, using the first occurrence's id and
+     * description, with customer_code set to the code the group's sheet
+     * prints (AliasPublisher::dedupeRows()).
      */
     public static function deduplicateAliasesByBaseCode(array $rows): array
     {
-        $seen = [];
-        $result = [];
-
-        foreach ($rows as $row) {
-            $baseCode = self::stripPackExtension($row['customer_code']);
-            if (isset($seen[$baseCode])) {
-                continue;
-            }
-            $seen[$baseCode] = true;
-            $row['customer_code'] = $baseCode;
-            $result[] = $row;
-        }
-
-        return $result;
+        return \SDS\Services\AliasPublisher::dedupeRows($rows);
     }
 
     private function jsonResponse(array $data, int $status = 200): void

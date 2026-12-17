@@ -152,7 +152,7 @@ $helper = $fnBody($auto, 'private function sendOrderAndQueueFailures(');
 check(str_contains($helper, "\$queue(\$orderItem, 'Email send failed — ' . \$e->getMessage());") && str_contains($helper, "\$row = \$orderItem['row'] ?? ["), 'Phase A and catch-up queue failed items with their shipment line');
 check(substr_count($auto, '$this->sendOrderAndQueueFailures(') === 2, 'both Phase A and catch-up use it');
 $retry = $fnBody($auto, 'private function retryPendingQueue(');
-check(str_contains($retry, "\$reason = self::clampReason('Email send failed — ' . \$e->getMessage());") && str_contains($retry, "\$orders[\$orderKey]['ids_by_item'][\$strippedName][] = (int) \$item['id'];"), 'retry: a failed email becomes the row reason; only items that went out are marked sent');
+check(str_contains($retry, "\$reason = self::clampReason('Email send failed — ' . \$e->getMessage());") && str_contains($retry, "\$orders[\$orderKey]['ids_by_item'][\$sendKey][] = (int) \$item['id'];"), 'retry: a failed email becomes the row reason; only items that went out are marked sent');
 check(str_contains($retry, "AND (reason IS NULL OR reason NOT LIKE 'Email send failed%')"), '... keeping the first error (server replies carry per-attempt IDs)');
 check(str_contains($retry, '$now = self::clampReason($this->sdsUnavailableReason());') && str_contains($retry, "if (!\$this->aliasNotRequired && \$now !== (string) (\$item['reason'] ?? '')) {"), 'retry: a row still without a sheet shows today\'s reason (alias gate changed, item resolves since)');
 check(str_contains($retry, 'ORDER BY q.shipment_date, q.id'), 'retry: a fixed order (the earliest row of an item sends)');

@@ -353,13 +353,214 @@ function sanitize_filename(string $name): string
 }
 
 /**
- * Strip the pack extension from a product/alias code.
+ * The code before the first hyphen.
  * e.g. "ABC123-5G" → "ABC123", "XYZ" → "XYZ"
+ *
+ * The matching key for the company's own codes: a shipped or inventory code
+ * to its finished good, raw material or alias internal base (CMS sync,
+ * shipment resolution, No SDS required). It is not an alias's identity
+ * (owner, 2026-12-17: each alias code is a different product, UV49-8500 and
+ * UV49-9800 are two): alias groups, printed codes and file names use the
+ * pack extension list, PackExtensions::strip() / sds_pack_code().
  */
 function strip_pack_extension(string $code): string
 {
     $pos = strpos($code, '-');
     return $pos !== false ? substr($code, 0, $pos) : $code;
+}
+
+/**
+ * The product code without its pack size, as printed on the sheet and used
+ * in SDS file names: PackExtensions::strip() with the pack extension list of
+ * Admin > Settings (owner, 2026-12-17; replaces the 2026-12-15 rule "a
+ * hyphen within 4 characters of the end starts the pack", which also cut
+ * product codes such as UV49-9800 and 56-330). Every list entry the code
+ * ends in is cut; the code is kept whole when nothing would be left.
+ * e.g. "R1055-84" → "R1055", "UV49-9800-50" → "UV49-9800", "56-330" →
+ *      "56-330", "E6391-50-10" → "E6391", "-84" → "-84"
+ *
+ * Idempotent. Not for private-label custom codes (customer codes, printed
+ * as typed). Matching own codes keeps strip_pack_extension().
+ */
+function sds_pack_code(string $code): string
+{
+    return \SDS\Services\PackExtensions::strip($code);
+}
+
+/**
+ * Plain ASCII for a file name: Latin letters lose their accents, strokes
+ * and hooks (é → e, Ł → L, Vietnamese ự → u, pinyin ǎ → a, Yoruba ṣ → s),
+ * ß → ss, ẞ → SS, Æ → AE, Œ → OE, Þ → TH, Ǆ → DZ. A fixed table covering
+ * every such letter of Latin-1, Latin Extended-A and -B and Latin Extended
+ * Additional (U+00C0-U+024F, U+1E00-U+1EFF), so the result never depends
+ * on the server locale (iconv //TRANSLIT does) or on the intl extension.
+ * Accents typed as separate combining marks (decomposed text: "e" +
+ * U+0301) are dropped after the table, so for every letter in the table
+ * both spellings give the same result ("Société", "Huǎng"). Other
+ * characters (Greek, CJK, ...) are left for the caller to replace.
+ */
+function sds_transliterate(string $text): string
+{
+    static $map = null;
+    if ($map === null) {
+        $map = [];
+        $groups = [
+            'A' => 'ÀÁÂÃÄÅĀĂĄẠẢẤẦẨẪẬẮẰẲẴẶǍǞǠǺȀȂȦḀȺ', 'a' => 'àáâãäåāăąªạảấầẩẫậắằẳẵặǎǟǡǻȁȃȧḁẚ',
+            'B' => 'ḂḄḆƁƂɃ', 'b' => 'ḃḅḇƀƃ',
+            'C' => 'ÇĆĈĊČḈƇȻ', 'c' => 'çćĉċčḉƈȼ',
+            'D' => 'ĎĐÐḊḌḎḐḒƊƋ', 'd' => 'ďđðḋḍḏḑḓƌȡ',
+            'E' => 'ÈÉÊËĒĔĖĘĚẸẺẼẾỀỂỄỆȄȆȨḔḖḘḚḜɆ', 'e' => 'èéêëēĕėęěẹẻẽếềểễệȅȇȩḕḗḙḛḝɇ',
+            'F' => 'ḞƑ', 'f' => 'ḟƒ',
+            'G' => 'ĜĞĠĢǦǴḠƓǤ', 'g' => 'ĝğġģǧǵḡǥ',
+            'H' => 'ĤĦȞḢḤḦḨḪ', 'h' => 'ĥħȟḣḥḧḩḫẖ',
+            'I' => 'ÌÍÎÏĨĪĬĮİỈỊǏȈȊḬḮƗ', 'i' => 'ìíîïĩīĭįıỉịǐȉȋḭḯ',
+            'J' => 'ĴɈ', 'j' => 'ĵǰȷɉ',
+            'K' => 'ĶǨḰḲḴƘ', 'k' => 'ķĸǩḱḳḵƙ',
+            'L' => 'ĹĻĽĿŁḶḸḺḼȽ', 'l' => 'ĺļľŀłḷḹḻḽƚȴ',
+            'M' => 'ḾṀṂ', 'm' => 'ḿṁṃ',
+            'N' => 'ÑŃŅŇŊǸṄṆṈṊƝȠ', 'n' => 'ñńņňŉŋǹṅṇṉṋƞȵ',
+            'O' => 'ÒÓÔÕÖØŌŎŐƠỌỎỐỒỔỖỘỚỜỞỠỢǑǪǬȌȎȪȬȮȰṌṎṐṒƟǾ', 'o' => 'òóôõöøōŏőºơọỏốồổỗộớờởỡợǒǫǭȍȏȫȭȯȱṍṏṑṓǿ',
+            'P' => 'ṔṖƤ', 'p' => 'ṕṗƥ',
+            'q' => 'ɋ',
+            'R' => 'ŔŖŘȐȒṘṚṜṞɌ', 'r' => 'ŕŗřȑȓṙṛṝṟɍ',
+            'S' => 'ŚŜŞŠȘṠṢṤṦṨ', 's' => 'śŝşšșſṡṣṥṧṩẛȿ',
+            'T' => 'ŢŤŦȚṪṬṮṰƬƮȾ', 't' => 'ţťŧțṫṭṯṱẗƫƭȶ',
+            'U' => 'ÙÚÛÜŨŪŬŮŰŲƯỤỦỨỪỬỮỰǓǕǗǙǛȔȖṲṴṶṸṺ', 'u' => 'ùúûüũūŭůűųưụủứừửữựǔǖǘǚǜȕȗṳṵṷṹṻ',
+            'V' => 'ṼṾƲ', 'v' => 'ṽṿ',
+            'W' => 'ŴẀẂẄẆẈ', 'w' => 'ŵẁẃẅẇẉẘ',
+            'X' => 'ẊẌ', 'x' => 'ẋẍ',
+            'Y' => 'ÝŶŸỲỴỶỸȲẎƳɎỾ', 'y' => 'ýÿŷỳỵỷỹȳẏẙƴɏỿ',
+            'Z' => 'ŹŻŽẐẒẔƵȤ', 'z' => 'źżžẑẓẕƶȥɀ',
+            'AE' => 'ÆǢǼ', 'ae' => 'æǣǽ',
+            'DZ' => 'ǄǱ', 'Dz' => 'ǅǲ', 'dz' => 'ǆǳ',
+            'IJ' => 'Ĳ', 'ij' => 'ĳ',
+            'LJ' => 'Ǉ', 'Lj' => 'ǈ', 'lj' => 'ǉ',
+            'NJ' => 'Ǌ', 'Nj' => 'ǋ', 'nj' => 'ǌ',
+            'OE' => 'Œ', 'oe' => 'œ',
+            'SS' => 'ẞ', 'ss' => 'ß',
+            'TH' => 'Þ', 'th' => 'þ',
+        ];
+        foreach ($groups as $ascii => $letters) {
+            foreach (preg_split('//u', $letters, -1, PREG_SPLIT_NO_EMPTY) ?: [] as $letter) {
+                $map[$letter] = $ascii;
+            }
+        }
+    }
+    $text = strtr($text, $map);
+    // Combining marks (decomposed accents) carry no letter of their own.
+    // Malformed UTF-8 makes preg_replace return null: keep the table result.
+    return preg_replace('/\p{Mn}+/u', '', $text) ?? $text;
+}
+
+/**
+ * The manufacturer part of a private-label file name (owner, 2026-12-15:
+ * the name printed on that document): accents simplified, letters and
+ * digits kept, every other character (spaces included) becomes "_", runs
+ * collapsed, trimmed, cut to 40 characters. Blank → "" (no prefix).
+ * e.g. "Acme Inks, Inc." → "Acme_Inks_Inc", "Société Générale" → "Societe_Generale"
+ */
+function sds_manufacturer_file_part(string $name): string
+{
+    $part = trim((string) preg_replace('/[^A-Za-z0-9]+/', '_', sds_transliterate(trim($name))), '_');
+    return rtrim(substr($part, 0, 40), '_');
+}
+
+/**
+ * The code part of an SDS file name: accents simplified, then anything but
+ * letters, digits, "_" and "-" becomes "_" (hyphens kept: "ABC-123").
+ * A code with no letter or digit left is blank.
+ */
+function sds_file_code(string $code): string
+{
+    $code = trim((string) preg_replace('/[^A-Za-z0-9_-]/', '_', sds_transliterate(trim($code))), '_');
+    return preg_match('/[A-Za-z0-9]/', $code) === 1 ? $code : '';
+}
+
+/**
+ * The name people see for an SDS PDF: downloads, previews, email
+ * attachments and ZIP entries (owner, 2026-12-15; replaces the 2026-12-14
+ * email name R1055_v3_ESP.pdf). One rule for every such site:
+ *
+ *   [{Manufacturer}_]{code}[_{n}][_v{version} | _DRAFT][_{language}]_SDS.pdf
+ *
+ *   R1234_SDS.pdf          current sheet, English
+ *   R1234_ESP_SDS.pdf      Spanish (_FRA, _DEU; sds_language_tag())
+ *   R1234_v2_SDS.pdf       an older (superseded) version downloaded from history
+ *   R1234_DRAFT_DEU_SDS.pdf a draft preview
+ *   R1234_2_SDS.pdf        a second, different sheet with the same name in one
+ *                          email or ZIP (sds_unique_file_name())
+ *   Acme_R1234_FRA_SDS.pdf private label (sds_manufacturer_file_part())
+ *
+ * $code is the code as printed (callers cut the pack size with
+ * sds_pack_code(), the pack extension list, where it applies; private-label
+ * custom codes are not cut).
+ * Only ASCII letters, digits, "_" and "-" appear in the result. A blank code
+ * is left out: SDS.pdf, ESP_SDS.pdf, v2_SDS.pdf, Acme_SDS.pdf.
+ * Stored server files keep their versioned names (PDFService::versionedBaseName()).
+ *
+ * @param int  $supersededVersion version number of an older version (0 = the current one)
+ * @param bool $draft             a draft preview (wins over $supersededVersion)
+ * @param int  $clash             2, 3, ... for the second, third sheet with the same name
+ */
+function sds_file_name(
+    string $code,
+    string $lang = 'en',
+    string $manufacturer = '',
+    int $supersededVersion = 0,
+    bool $draft = false,
+    int $clash = 1
+): string {
+    $parts = [];
+    $mfg = sds_manufacturer_file_part($manufacturer);
+    if ($mfg !== '') {
+        $parts[] = $mfg;
+    }
+    $code = sds_file_code($code);
+    if ($code !== '') {
+        $parts[] = $code;
+    }
+    if ($clash > 1) {
+        $parts[] = (string) $clash;
+    }
+    if ($draft) {
+        $parts[] = 'DRAFT';
+    } elseif ($supersededVersion > 0) {
+        $parts[] = 'v' . $supersededVersion;
+    }
+    $tag = sds_language_tag($lang);
+    if ($tag !== '') {
+        $parts[] = $tag;
+    }
+    $parts[] = 'SDS';
+    return implode('_', $parts) . '.pdf';
+}
+
+/**
+ * sds_file_name() for one entry of an email or a ZIP: the first sheet gets
+ * the plain name, a different sheet that would get the same name gets
+ * R1234_2_SDS.pdf, then _3, ... Names are compared without regard to case
+ * (Windows and most mail clients treat R1234_SDS.pdf and r1234_sds.pdf as
+ * one file). The name returned is recorded in $used. Callers attach or add
+ * the same PDF only once (by its path), so only different sheets are numbered.
+ *
+ * @param array<string,true> $used lower-case names already in the email / ZIP
+ */
+function sds_unique_file_name(
+    array &$used,
+    string $code,
+    string $lang = 'en',
+    string $manufacturer = '',
+    int $supersededVersion = 0,
+    bool $draft = false
+): string {
+    for ($n = 1; ; $n++) {
+        $name = sds_file_name($code, $lang, $manufacturer, $supersededVersion, $draft, $n);
+        $key  = strtolower($name);
+        if (!isset($used[$key])) {
+            $used[$key] = true;
+            return $name;
+        }
+    }
 }
 
 /**
@@ -380,8 +581,10 @@ function sds_language_tag(string $lang): string
 }
 
 /**
- * The language part of an SDS PDF name, placed after the version:
- * UVNG009_v3.pdf (English), UVNG009_v3_ESP.pdf (Spanish).
+ * The language part of a STORED SDS PDF name, placed after the version:
+ * UVNG009_v3.pdf (English), UVNG009_v3_ESP.pdf (Spanish); also the SDS
+ * Archive entries. Names people see are built by sds_file_name(), which
+ * puts the tag before "_SDS" (UVNG009_ESP_SDS.pdf).
  * e.g. "es" → "_ESP", "en" → ""
  */
 function sds_language_suffix(string $lang): string

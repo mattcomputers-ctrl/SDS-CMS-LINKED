@@ -267,6 +267,51 @@
             <small class="text-muted">Uses the same eligibility rules as the <a href="/bulk-publish">Bulk SDS Publish</a> page.</small>
         </div>
 
+        <div class="form-group">
+            <label>Republish SDSs older than (months)</label>
+            <input type="number" name="sds__max_sheet_age_months" min="0" max="1200" step="1" required style="max-width: 120px;"
+                value="<?= e($settings['sds.max_sheet_age_months'] ?? (string) \SDS\Controllers\BulkPublishController::parseSheetAgeMonths(\SDS\Core\App::config('sds.max_sheet_age_months', \SDS\Controllers\BulkPublishController::MAX_SHEET_AGE_MONTHS))) ?>">
+            <small class="text-muted" style="display: block;">The 2-year republish. Bulk SDS Publish gives a finished good or resale item a new SDS version when its current version was first published this many months ago or more, if it can be published and it shipped in the last 3 years. Its aliases and private label documents get one too. Customers who get SDSs when they change receive it with their next shipment. 0 = off. Default 24.</small>
+        </div>
+
+        <div class="form-group">
+            <label for="sds__pack_extensions">Pack extensions</label>
+            <?php $packListShown = isset($packPending['text']) ? (string) $packPending['text'] : \SDS\Services\PackExtensions::toText($packList ?? \SDS\Services\PackExtensions::list()); ?>
+            <textarea id="sds__pack_extensions" name="sds__pack_extensions" rows="6" style="max-width: 420px; font-family: monospace;"><?= e($packListShown) ?></textarea>
+            <?php if (isset($packPending['changed'])): ?>
+                <label style="display: block; margin-top: 0.3rem;">
+                    <input type="checkbox" name="pack_extensions_confirm" value="<?= (int) $packPending['changed'] ?>">
+                    Yes, save this list: <?= (int) $packPending['changed'] ?> <?= (int) $packPending['changed'] === 1 ? 'alias prints' : 'aliases print' ?> a different product code, and each of their SDSs gets a new version.
+                </label>
+            <?php endif; ?>
+            <small class="text-muted" style="display: block;">
+                A product code or alias that ends in one of these has it left off the SDS and the SDS file names, and the pack sizes of one product share one SDS: UV49-9800-50 and UV49-9800-84 both get the UV49-9800 SDS.
+                GHS labels never show an alias code. A resale item's GHS label shows the code its SDS shows.
+                Each different alias code is its own product with its own SDS (UV49-8500 and UV49-9800).
+                List only pack sizes, never a part of a product code: for UV49-9800-50 list -50, not -9800.
+                One per line, or separated by commas or spaces. The hyphen in front is optional. Letters and digits only, up to 10. An empty list leaves every code whole.
+                If a change would make more than <?= (int) \SDS\Controllers\AdminController::PACK_CONFIRM_ALIASES ?> aliases print a different code, or empties the list, the page asks you to confirm before it saves.
+            </small>
+            <?php if (!empty($packUnlisted)): ?>
+                <div class="alert alert-muted" style="margin-top: 0.5rem; font-size: 0.85rem;">
+                    <strong>Code endings in use that are not on the list.</strong>
+                    These print as part of the code. If one of them is a pack size, add it to the list.
+                    <table class="table" style="margin-top: 0.4rem; max-width: 640px;">
+                        <thead><tr><th>Ending</th><th>Codes</th><th>For example</th></tr></thead>
+                        <tbody>
+                        <?php foreach ($packUnlisted as $u): ?>
+                            <tr>
+                                <td><code><?= e($u['suffix']) ?></code></td>
+                                <td><?= (int) $u['count'] ?></td>
+                                <td><?= e(implode(', ', $u['examples'])) ?></td>
+                            </tr>
+                        <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+            <?php endif; ?>
+        </div>
+
         <?php if (!empty($settings['cms_sync.last_run_at'])): ?>
         <div class="alert alert-muted" style="margin-top: 0.5rem; font-size: 0.85rem;">
             Last sync ran at <strong><?= e($settings['cms_sync.last_run_at']) ?></strong>

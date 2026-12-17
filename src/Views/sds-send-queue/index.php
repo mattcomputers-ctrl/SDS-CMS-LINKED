@@ -10,6 +10,20 @@ $show        = $show ?? 'all';
 $canCheck    = $canCheck ?? false;
 $bulkRunning = $bulkRunning ?? false;
 $canEdit     = can_edit('sds_send_queue');
+// Owner, 2026-12-17: "No SDS required" on each row (SDSSendQueueController::index()
+// worked out what it would do per item; the rm_sds_not_required permission).
+$noSdsTargets   = $noSdsTargets ?? [];
+$noSdsListReady = $noSdsListReady ?? false;
+$noSdsConfirm = static function (array $t): ?string {
+    $covers = ' It covers ' . $t['key'] . ' and its pack sizes (' . $t['key'] . '-...).'
+        . ' Its shipments are not sent, it is left off the reports, and its rows here are cleared.';
+    return match ($t['kind']) {
+        'raw_material' => 'Mark raw material ' . $t['rm_code'] . ' "No SDS required"?'
+            . ' Only for an item that is not a chemical: no resale SDS or GHS label is made for it.' . $covers,
+        'item'         => 'Mark ' . $t['code'] . ' "No SDS required"?' . $covers,
+        default        => null,
+    };
+};
 
 $statusBadge = static function (?string $st): string {
     return match ($st) {
@@ -42,6 +56,7 @@ $ago = static function (?string $utc): string {
     Shipments whose SDS has not gone to the customer yet. <strong>Re-check</strong> looks again at whether each SDS is
     generated and ready to send (nothing is sent); <strong>Send all ready</strong> sends the ready ones to each
     customer's regulatory email, in the customer's languages. The hourly auto-send also re-checks and sends them.
+    Items that need no SDS (packaging, services): <a href="/sds-send-queue/no-sds-items">No SDS required items</a>.
 </p>
 
 <?php if ($bulkRunning): ?>
@@ -188,6 +203,17 @@ $ago = static function (?string $utc): string {
                         <form method="POST" action="/sds-send-queue/<?= (int) $item['id'] ?>/dismiss" style="display: inline;" onsubmit="return confirm('Dismiss this item? It will not be sent.');">
                             <?= csrf_field() ?>
                             <button type="submit" class="btn btn-sm btn-outline">Dismiss</button>
+                        </form>
+                        <?php endif; ?>
+                        <?php
+                        $nsTarget  = $noSdsTargets[\SDS\Services\SendQueueCheck::item($item)] ?? null;
+                        $nsConfirm = $nsTarget !== null && ($nsTarget['kind'] !== 'item' || $noSdsListReady) ? $noSdsConfirm($nsTarget) : null;
+                        ?>
+                        <?php if ($nsConfirm !== null): ?>
+                        <form method="POST" action="/sds-send-queue/<?= (int) $item['id'] ?>/no-sds-required" style="display: inline;"
+                              onsubmit="return confirm(<?= e((string) json_encode($nsConfirm, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)) ?>);">
+                            <?= csrf_field() ?>
+                            <button type="submit" class="btn btn-sm btn-outline" title="Packaging, services and other items that need no SDS">No SDS required</button>
                         </form>
                         <?php endif; ?>
                     </td>

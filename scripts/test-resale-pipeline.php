@@ -162,8 +162,8 @@ if ($resaleAlias === null) {
         ? pass("resolveByCustomerCode({$resaleAlias['customer_code']}) → resale")
         : fail('resolveByCustomerCode failed or wrong type');
 
-    // Pack-ext stripped should resolve to the same RM
-    $baseCode = AliasResolver::stripPack($resaleAlias['customer_code']);
+    // The alias code without its pack size (pack extension list) should resolve to the same RM
+    $baseCode = \SDS\Services\PackExtensions::strip($resaleAlias['customer_code']);
     if ($baseCode !== $resaleAlias['customer_code']) {
         $byBase = AliasResolver::resolveByCustomerCode($baseCode);
         ($byBase !== null && $byBase['type'] === 'resale' && $byBase['rm']['id'] === $resolved['rm']['id'])

@@ -1,5 +1,12 @@
 <?php include dirname(__DIR__) . '/layouts/main.php'; ?>
 
+<?php if (!empty($aliasRefusal)): ?>
+<div class="alert alert-danger" role="alert">
+    <?= e((string) $aliasRefusal['message']) ?>
+    <a href="<?= e((string) $aliasRefusal['link']) ?>">Print the <?= e((string) $aliasRefusal['own_code']) ?> label.</a>
+</div>
+<?php endif; ?>
+
 <div class="card">
     <h2>Generate GHS Labels</h2>
     <p class="text-muted">Generate GHS-compliant product labels with hazard information, pictograms, and lot tracking.</p>
@@ -8,20 +15,27 @@
         <?= csrf_field() ?>
         <input type="hidden" name="finished_good_id" id="resolved_fg_id">
         <input type="hidden" name="resale_code" id="resolved_resale_code">
+        <input type="hidden" name="label_source" id="resolved_label_source">
 
         <div class="form-group">
             <label for="product_search">Product <span class="text-danger">*</span></label>
             <select id="product_search" class="searchable-select">
-                <option value="">— Select a product code, alias, or resale code —</option>
+                <option value="">— Select a product code or resale code —</option>
+                <?php $preselected = false; ?>
                 <?php foreach ($products as $p): ?>
+                    <?php $isSelected = !$preselected && ($selectedCode ?? '') !== '' && strcasecmp((string) $p['code'], (string) $selectedCode) === 0; ?>
+                    <?php $preselected = $preselected || $isSelected; ?>
                     <option value="<?= e($p['type'] . ':' . ($p['type'] === 'fg' ? (string) $p['fg_id'] : $p['resale_code'])) ?>"
                             data-fg-id="<?= $p['type'] === 'fg' ? (int) $p['fg_id'] : '' ?>"
                             data-resale-code="<?= e($p['type'] === 'fg' ? '' : $p['resale_code']) ?>"
-                            ><?= e($p['code']) ?> — <?= e($p['description']) ?><?php if ($p['type'] === 'alias'): ?> (alias)<?php elseif ($p['type'] === 'rm'): ?> (resale)<?php endif; ?></option>
+                            data-source="<?= e((string) $p['type']) ?>"
+                            <?= $isSelected ? 'selected' : '' ?>
+                            ><?= e($p['code']) ?> — <?= e($p['description']) ?><?php if ($p['type'] === 'rm'): ?> (resale)<?php endif; ?></option>
                 <?php endforeach; ?>
             </select>
             <small class="text-muted">
-                Finished goods, aliases, and resale raw materials all appear here.
+                Finished goods and resale raw materials, under our own codes.
+                GHS labels are the manufacturing labels: they never show a customer code (alias).
                 Pack extensions are ignored &mdash; DSS0100 and DSS0100-20 produce identical labels.
             </small>
         </div>
@@ -154,8 +168,8 @@
     <ul>
         <li><strong>Product Identifier</strong> — Product name and item code</li>
         <li><strong>Signal Word</strong> — "DANGER" or "WARNING"</li>
-        <li><strong>Hazard and Precautionary Statements</strong> — One combined statement area: "Hazard Statements:" and the hazard statements, then on the same line "Precautionary Statements:" and the precautionary statements (prevention, response, storage, disposal). Words only, no H- or P-codes; 6 pt or larger; as many as fit, with a note to see the SDS when some do not. A template has one Hazard &amp; Precautionary Statements field for them. An older template that still has separate hazard and precautionary fields (another field is in the way) fills them as one area, hazard field first.</li>
-        <li><strong>Pictograms</strong> — GHS hazard pictograms (red diamond symbols)</li>
+        <li><strong>Hazard and Precautionary Statements</strong> — One combined statement area: "Hazard Statements:" and the hazard statements, then on the same line "Precautionary Statements:" and the precautionary statements (prevention, response, storage, disposal). Words only, no H- or P-codes; 6 pt or larger; as many as fit, with a note to see the SDS when some do not. A template has one Hazard &amp; Precautionary Statements field for them. An older template that still has separate hazard and precautionary fields (another field is in the way) fills them as one area, hazard field first. A product with no statements, no signal word and no pictograms prints "Hazard Statements: None required. Precautionary Statements: None required.", and when it is not classified, "Not classified as hazardous under OSHA HazCom 2024 (29 CFR 1910.1200)." Not when its classification calls for statements (for example a hazard override that lists Skin Corrosion but no H-codes): the area then stays blank.</li>
+        <li><strong>Pictograms</strong> — GHS hazard pictograms (red diamond symbols). A product with none prints "No GHS pictograms required." in their place. A classified product does not when its classification calls for a pictogram (for example a hazard override that lists Skin Corrosion but no pictogram) or uses a hazard class the system does not know, or when its hazard override has only a Signal Word (no Hazard Class and no H-Code).</li>
         <li><strong>Supplier Identification</strong> — Company name, address, and phone number</li>
         <li><strong>Lot Number</strong> — Up to 12-digit production lot identifier</li>
     </ul>
@@ -168,6 +182,7 @@ document.addEventListener('DOMContentLoaded', function() {
     var productSelect = document.getElementById('product_search');
     var fgIdInput     = document.getElementById('resolved_fg_id');
     var resaleInput   = document.getElementById('resolved_resale_code');
+    var sourceInput   = document.getElementById('resolved_label_source');
     var labelForm     = document.getElementById('labelForm');
 
     function syncProduct() {
@@ -176,13 +191,16 @@ document.addEventListener('DOMContentLoaded', function() {
         if (!opt || !opt.value) {
             fgIdInput.value = '';
             resaleInput.value = '';
+            sourceInput.value = '';
             return;
         }
         fgIdInput.value = opt.getAttribute('data-fg-id') || '';
         resaleInput.value = opt.getAttribute('data-resale-code') || '';
+        sourceInput.value = opt.getAttribute('data-source') || '';
     }
 
     if (productSelect) productSelect.addEventListener('change', syncProduct);
+    syncProduct();   // a product selected by /labels?code=...
 
     if (labelForm) {
         labelForm.addEventListener('submit', function(e) {

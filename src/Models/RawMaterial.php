@@ -762,8 +762,10 @@ class RawMaterial
      * Pack-stripped bases (keys from baseKey()) whose representative raw
      * material (lowest id for the base, the row aliases and labels resolve
      * to) is marked No SDS required. A base that is a finished good with a
-     * current formula is never included, so the flag can never hide a
-     * formula product. [] before migration 064.
+     * current formula, as its code or its code before the first hyphen
+     * (E6391-50 has the base E6391; reviewer, 2026-12-17), is never
+     * included, so the flag can never hide a formula product. [] before
+     * migration 064.
      *
      * @return array<string,true>
      */
@@ -783,7 +785,7 @@ class RawMaterial
                    AND NOT EXISTS (
                        SELECT 1 FROM finished_goods fg
                        JOIN formulas f ON f.finished_good_id = fg.id AND f.is_current = 1
-                       WHERE fg.product_code = SUBSTRING_INDEX(rm.internal_code, '-', 1)
+                       WHERE SUBSTRING_INDEX(fg.product_code, '-', 1) = SUBSTRING_INDEX(rm.internal_code, '-', 1)
                    )"
             );
         } catch (\Throwable $e) {

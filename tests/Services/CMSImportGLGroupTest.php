@@ -159,7 +159,7 @@ check(str_contains($bp, "'resaleBlocked'       => array_slice(\$blockedResale, 0
 $bv = (string) file_get_contents($basePath . '/src/Views/admin/bulk-publish.php');
 check(str_contains($bv, "e((string) (\$b['reason'] ?? ''))") && str_contains($bv, 'unreviewed, or no composition'), 'bulk page shows why resale items are blocked');
 $lc = (string) file_get_contents($basePath . '/src/Controllers/LabelController.php');
-check(str_contains($lc, "resaleAutoPublishError((int) \$resolved['rm_id']") && substr_count($lc, "'rm_id'        => \$rmId,") === 2, 'GHS labels check the resale rule for both resale branches');
+check(str_contains($lc, "resaleAutoPublishError((int) \$resolved['rm_id']") && substr_count($lc, "'rm_id'        => \$rmId,") === 1, 'GHS labels check the resale rule for the resale branch (raw materials; aliases print no label)');
 check(strpos($lc, 'resaleAutoPublishError') < strpos($lc, "\$sdsData     = \$resolved['sds_builder']();"), 'labels check before building the sheet');
 $sc = (string) file_get_contents($basePath . '/src/Controllers/SDSController.php');
 $pr = fn_body($sc, 'public function publishResale(');

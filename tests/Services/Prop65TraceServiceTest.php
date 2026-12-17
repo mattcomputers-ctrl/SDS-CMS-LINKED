@@ -36,7 +36,9 @@
  *      shipped, the "Shipped in the last 3 years" match; round 3: a private
  *      label custom code two items share (both), an alias code that is also
  *      a finished good's code (pick list), the base row of a resale extra
- *      row.
+ *      row; 2026-12-17: a private label item named after a multi-hyphen
+ *      alias (ZZ-9500-2G) prints ZZ-9500 and counts as shipped when the
+ *      alias shipped (matched on ZZ, the code before the first hyphen).
  * The DB-backed comparison against a fresh computeBase is a separate scratch
  * check (see docs/post-update-checklist.md 3.8r).
  *
@@ -538,12 +540,17 @@ $rc = $src('src/Controllers/ReportController.php');
 check(str_contains($rc, '$trace->chemistries(') && str_contains($rc, '$trace->shipmentTargets($rawCode)') && !str_contains($rc, 'getInhalationOnlyCas'), 'Prop 65 report uses the service (no rule of its own), resolving each shipped code as the page does (every private label item of a shared custom code)');
 check(str_contains($rc, "\$items[implode(', ', \$codes)] = \$g;") && str_contains($rc, "'shown'   => \$r['display'] ?? \$this->stripPackExtension(\$rawCode),"),
     'report: a private label custom code keeps its code; lines of one stripped code that resolve to different products are not merged');
-check(str_contains($rc, 'Prop65TraceService::formatPct($c[\'conc\'], Prop65TraceService::UNKNOWN_PCT_PLAIN)'), 'report: unknown concentration written as plain text');
+// 2026-12-17: the Conc. column is Prop65TraceService::reportConcentration() (unknown: "n/a", plain text);
+// the Raw Material(s) Listing It column is gone (Prop65ReportConcentrationTest.php).
+check(str_contains($rc, "'pct_display'   => Prop65TraceService::reportConcentration(\$c, \$traceThreshold),")
+    && P::reportConcentration(['conc' => null, 'conc_basis' => null, 'sources' => [], 'sds' => ['named' => false]], 0.1) === 'n/a',
+    'report: Conc. column from the service, unknown concentration written as plain text');
 check(str_contains($rc, "'sds'           => \$c['sds']['text'],") && str_contains($rc, "'SDS Prop 65 Warning'"), 'report CSV has the SDS column');
 $pdf = $src('src/Services/ReportPDFService.php');
 check(str_contains($pdf, "'SDS Prop 65 Warning'") && str_contains($pdf, 'Shipped Items Whose Raw Materials List a Prop 65 Chemical'), 'report PDF has the SDS column');
-check(str_contains($pdf, "'Raw Material(s) Listing It', 'SDS Prop 65 Warning'];") && str_contains($pdf, '$headH = max($headH, PdfTextMetrics::stringHeight($pdf, $w[$i], $h, 1));'),
-    'report PDF: the CSV column name "Raw Material(s) Listing It", headers wrap');
+check(str_contains($pdf, "'Toxicity', 'Conc.', 'SDS Prop 65 Warning'];") && !str_contains($pdf, 'Listing It\'') && !str_contains($rc, "'Raw Material(s) Listing It'")
+    && str_contains($pdf, '$headH = max($headH, PdfTextMetrics::stringHeight($pdf, $w[$i], $h, 1));'),
+    'report CSV and PDF: no Raw Material(s) Listing It column (2026-12-17); PDF headers wrap');
 check(str_contains($src('src/Core/App.php'), "\$router->get('/prop65-lookup',           'Prop65LookupController@index');"), 'route GET /prop65-lookup');
 check(str_contains($src('src/Middleware/AuthMiddleware.php'), "'/prop65-lookup'         => 'reports',"), 'needs read access to Reports');
 $main = $src('src/Views/layouts/main.php');
@@ -634,7 +641,7 @@ $w2 = $rmm->invoke(null, $w2);
 $wp->setValue($svc2, $w2);
 $items2 = $svc2->items();
 check($w2['resaleByBase']['RSX'] === 1 && isset($items2['resale:1'], $items2['resale:2']) && $items2['resale:1']['code'] === 'RSX-1' && $items2['resale:2']['code'] === 'RSX-5'
-    && $items2['resale:1']['aliases'][0]['code'] === 'CRSX' && $items2['resale:2']['aliases'] === [],
+    && $items2['resale:1']['aliases'][0]['code'] === 'CRSX-1' && $items2['resale:2']['aliases'] === [],
     'a base with aliases: its row is the alias representative (lowest id, as AliasResolver), not the sibling with a published sheet; the sibling whose data differs gets its own row; '
     . 'the row is shown under RSX-1, not RSX, because the bare code RSX gets RSX-5\'s published sheet (typing the code shown opens the row)', array_map(static fn ($i) => $i['code'], $items2));
 check($items2['resale:3']['code'] === 'RS7' && $items2['resale:5']['code'] === 'RS9', 'a base row the bare code resolves to keeps the base code');
@@ -732,6 +739,63 @@ $sk->setValue($svc2, ['items' => ['pl:1' => true, 'resale:4' => true], 'aliases'
 check($svc2->itemShipped($items2['pl:1']) && !$svc2->itemShipped($items2['pl:3']) && !$svc2->itemShipped($items2['fg:20']),
     'shipped tick box: ACME-100 shipped does not mark ACME-300 (full private label code) or its finished good');
 check($svc2->itemShipped($items2['resale:4']) && !$svc2->itemShipped($items2['resale:3']), 'shipped tick box: the resale pack variant that shipped, not its base row');
+
+// A private label item named after an alias with a second hyphen (ZZ-9500-2G; CMS: UV00-9500-2G).
+// The item prints ZZ-9500 (sds_pack_code), and whether its alias shipped is matched on its alias
+// group (owner, 2026-12-17: the internal base and the alias code without its pack size, so any pack
+// size of ZZ-9500 counts, another alias code such as ZZ-9800 does not).
+$w5 = $w2;
+$w5['alias'][7] = ['id' => 7, 'customer_code' => 'ZZ-9500-2G', 'description' => 'Customer ZZ', 'internal_code' => 'E1-2G', 'internal_code_base' => 'E1'];
+$w5['alias'][8] = ['id' => 8, 'customer_code' => 'QQ-9800-2G', 'description' => 'Customer QQ', 'internal_code' => 'E2-2G', 'internal_code_base' => 'E2'];
+$w5['aliasByCode'] += ['ZZ-9500-2G' => 7, 'QQ-9800-2G' => 8];
+$w5['aliasesByBase']['E1'][] = 7;
+$w5['aliasesByBase']['E2'] = [8];
+$w5['pl'][8] = ['id' => 8, 'finished_good_id' => 20, 'alias_id' => 7, 'custom_code' => null, 'custom_description' => null, 'manufacturer_name' => 'Societe Generale Inks', 'alias_customer_code' => 'ZZ-9500-2G', 'alias_description' => 'Customer ZZ'];
+$w5['pl'][9] = ['id' => 9, 'finished_good_id' => 21, 'alias_id' => 8, 'custom_code' => null, 'custom_description' => null, 'manufacturer_name' => 'Acme', 'alias_customer_code' => 'QQ-9800-2G', 'alias_description' => 'Customer QQ'];
+$shipDb = new class extends \SDS\Core\Database {
+    public array $rows = [];
+    public function __construct() {}
+    public function fetchAll(string $sql, array $params = []): array
+    {
+        return str_contains($sql, 'FROM shipment_detail') ? $this->rows : [];
+    }
+};
+$shipDb->rows = [['item_code' => 'E1-2G', 'item_name' => 'ZZ-9500-2G']];   // ZZ-9500-2G shipped, QQ-9800-2G did not
+$svc5 = $ref->newInstanceWithoutConstructor();
+$wp->setValue($svc5, $w5);
+$dbp = $ref->getProperty('db');
+$dbp->setAccessible(true);
+$dbp->setValue($svc5, $shipDb);
+$items5 = $svc5->items();
+check(($items5['pl:8']['code'] ?? null) === 'ZZ-9500' && ($items5['pl:8']['identity'] ?? null) === 'shared_alias' && ($items5['pl:9']['code'] ?? null) === 'QQ-9800',
+    'a private label item named after alias ZZ-9500-2G shows the code its sheet prints (ZZ-9500)', [$items5['pl:8'] ?? null, $items5['pl:9'] ?? null]);
+check(isset($svc5->shippedKeys()['aliases']['E1|ZZ-9500']) && !isset($svc5->shippedKeys()['aliases']['E2|QQ-9800']) && !isset($svc5->shippedKeys()['aliases']['ZZ']),
+    'shipped aliases are keyed on their alias group (internal base and the alias code without its pack size: E1|ZZ-9500)', $svc5->shippedKeys());
+check($svc5->itemShipped($items5['pl:8']) && !$svc5->itemShipped($items5['pl:9']),
+    'shipped tick box: a private label item named after a multi-hyphen alias that shipped counts as shipped (ZZ-9500-2G); one whose alias did not ship does not (QQ-9800-2G)');
+check(array_values(array_filter(['pl:8', 'pl:9', 'fg:20'], static fn (string $k): bool => $svc5->itemShipped($items5[$k]))) === ['pl:8', 'fg:20'],
+    'shipped-only list: the private label item stays in (its finished good E1 shipped too, through the alias)');
+
+// Owner, 2026-12-17: another alias code of the same product (ZZ-9800-2G, also E1) is another product. Its
+// shipment does not mark the item named after ZZ-9500 shipped; the report shows each alias code on its own row.
+$w6 = $w5;
+$w6['alias'][9] = ['id' => 9, 'customer_code' => 'ZZ-9800-2G', 'description' => 'Customer ZZ other', 'internal_code' => 'E1-2G', 'internal_code_base' => 'E1'];
+$w6['aliasByCode']['ZZ-9800-2G'] = 9;
+$w6['aliasesByBase']['E1'][] = 9;
+$shipDb6 = clone $shipDb;
+$shipDb6->rows = [['item_code' => 'E1-2G', 'item_name' => 'ZZ-9800-2G']];
+$svc6 = $ref->newInstanceWithoutConstructor();
+$wp->setValue($svc6, $w6);
+$dbp->setValue($svc6, $shipDb6);
+$items6 = $svc6->items();
+check(!$svc6->itemShipped($items6['pl:8']) && $svc6->itemShipped($items6['fg:20']) && isset($svc6->shippedKeys()['aliases']['E1|ZZ-9800']),
+    'ZZ-9800-2G shipped: the private label item named after ZZ-9500 did not ship (its finished good did)', $svc6->shippedKeys());
+check($svc6->resolveShipment('ZZ-9800-2G')['display'] === 'ZZ-9800' && $svc6->resolveShipment('ZZ-9500-2G')['display'] === 'ZZ-9500'
+    && $svc6->resolveShipment('ZZ-9800-2G')['source'] === $svc6->resolveShipment('ZZ-9500-2G')['source'],
+    'Prop 65 report: an alias line is shown under the alias code without its pack size (two rows for one chemistry)');
+$e1Aliases = array_column($items6['fg:20']['aliases'], 'code');
+check(in_array('ZZ-9500', $e1Aliases, true) && in_array('ZZ-9800', $e1Aliases, true) && !in_array('ZZ', $e1Aliases, true),
+    'Prop 65 Lookup: the finished good lists each alias code without its pack size (ZZ-9500, ZZ-9800), not ZZ', $e1Aliases);
 
 echo "\n{$checks} checks, {$failures} failures\n";
 exit($failures === 0 ? 0 : 1);

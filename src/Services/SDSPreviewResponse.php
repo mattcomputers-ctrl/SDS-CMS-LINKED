@@ -49,19 +49,32 @@ final class SDSPreviewResponse
     }
 
     /**
-     * Inline filename: SDS_{code}_draft[_{lang}].pdf for an unstamped preview,
-     * SDS_{code}_v{n}[_{lang}].pdf once meta.sds_version is stamped — the same
-     * shape and character set as SDSController::download(); the language as
-     * sds_language_suffix() gives it (nothing for English, _ESP etc.).
+     * Inline file name (owner, 2026-12-15; sds_file_name()):
+     *   draft (meta.sds_version not stamped)  {code}_DRAFT[_{lang}]_SDS.pdf
+     *   published version                     its download name: {code}[_{lang}]_SDS.pdf,
+     *                                         or {code}_v{n}[_{lang}]_SDS.pdf when $superseded
+     * {code} is meta.product_code, the code printed on the sheet (a
+     * private-label custom code keeps its hyphen). A private-label sheet
+     * starts with its manufacturer: $manufacturer when given (callers pass
+     * SdsFileName::printedManufacturer()), else Section 1 manufacturer_name
+     * when meta.filename_tag marks the sheet as private label ("PL...").
      */
-    public static function filename(array $sdsData): string
+    public static function filename(array $sdsData, ?string $manufacturer = null, bool $superseded = false): string
     {
-        $meta = is_array($sdsData['meta'] ?? null) ? $sdsData['meta'] : [];
-        $code = (string) preg_replace('/[^A-Za-z0-9_\-]/', '_', (string) ($meta['product_code'] ?? '')); // Q9/#60: printed code, PL custom codes keep their hyphen
+        $meta    = is_array($sdsData['meta'] ?? null) ? $sdsData['meta'] : [];
         $version = (int) ($meta['sds_version'] ?? 0);
-        $tail    = $version > 0 ? 'v' . $version : 'draft';
+        if ($manufacturer === null) {
+            $tag          = (string) ($meta['filename_tag'] ?? '');
+            $manufacturer = ($tag === 'PL' || str_starts_with($tag, 'PL_')) ? SdsFileName::printedManufacturer($sdsData) : '';
+        }
 
-        return 'SDS_' . ($code !== '' ? $code . '_' : '') . $tail . sds_language_suffix((string) ($meta['language'] ?? 'en')) . '.pdf';
+        return sds_file_name(
+            (string) ($meta['product_code'] ?? ''),
+            (string) ($meta['language'] ?? 'en'),
+            $manufacturer,
+            ($version > 0 && $superseded) ? $version : 0,
+            $version <= 0
+        );
     }
 
     /**

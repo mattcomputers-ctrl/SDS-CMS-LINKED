@@ -81,7 +81,7 @@ use SDS\Models\RawMaterial;
 final class Prop65TraceService
 {
     /** Bump when the stored result shape or rules change. */
-    public const CACHE_VERSION = 'p65trace-5';
+    public const CACHE_VERSION = 'p65trace-6';   // 6: 'conc_rows', 'conc_min', 'trace_unfiltered', 'hidden_manual', manual sources' 'sds_reads', auto sources' 'no_pct_row', 'no_pct_comp' (report Conc. column, 2026-12-17)
 
     public const SHIPPED_YEARS = 3;
 
@@ -267,14 +267,7 @@ final class Prop65TraceService
             if ($c === null) {
                 continue;
             }
-            $eff = null;
-            if (isset($c['pct_exact']) && $c['pct_exact'] !== null && $c['pct_exact'] !== '') {
-                $eff = (float) $c['pct_exact'];
-            } elseif (isset($c['pct_max']) && $c['pct_max'] !== null && $c['pct_max'] !== '') {
-                $eff = (float) $c['pct_max'];
-            } elseif (isset($c['pct_min']) && $c['pct_min'] !== null && $c['pct_min'] !== '') {
-                $eff = (float) $c['pct_min'];
-            }
+            $eff    = self::constituentPct($c);
             $rows[] = [
                 'cas_number'      => $cas,
                 'chemical_name'   => (string) ($lr['chemical_name'] ?? ''),
@@ -285,6 +278,21 @@ final class Prop65TraceService
             ];
         }
         return $rows;
+    }
+
+    /**
+     * Effective % of one constituent row, as the edit page shows it: exact,
+     * else the range maximum, else the minimum; null when % Exact, % Max and
+     * % Min are all blank (the SDS counts that row as 0 %).
+     */
+    public static function constituentPct(array $c): ?float
+    {
+        foreach (['pct_exact', 'pct_max', 'pct_min'] as $f) {
+            if (isset($c[$f]) && $c[$f] !== '') {
+                return (float) $c[$f];
+            }
+        }
+        return null;
     }
 
     /**
@@ -638,6 +646,187 @@ final class Prop65TraceService
     }
 
     /**
+     * Conc. column of the Prop 65 shipping report: a trace amount; (sprintf) a
+     * chemical only Manual entries bring in; a raw material lists it without
+     * a percentage (nothing else known, or (sprintf) what the others give).
+     */
+    public const REPORT_TRACE    = 'trace';
+    public const REPORT_UP_TO    = 'up to %s';
+    public const REPORT_UNKNOWN  = 'unknown';
+    public const REPORT_AT_LEAST = 'at least %s';
+
+    /**
+     * The Conc. column of the Prop 65 shipping report, CSV and PDF (owner,
+     * 2026-12-17: "list concentration of the cas number in the finished good
+     * in the Conc. column. List trace if it's listed as a trace amount"):
+     *
+     *  - "trace" when it is a trace amount by the SDS's own rule
+     *    (Prop65Service::analyse(), per printed name: a name gets "(trace)"
+     *    only when every entry printed under it is trace: each composition
+     *    row, which adds up every raw material, below the setting
+     *    prop65.auto_trace_threshold_pct on its own, each Manual entry the SDS
+     *    reads marked trace). When the SDS warning names the chemical, exactly
+     *    as the warning marks it (sdsColumn()'s 'trace', "Yes (trace)": every
+     *    name it is printed under marked, so an Override synonym's Trace tick
+     *    decides for a carbon black bound in a liquid). When only the warning
+     *    before the liquid filter names it (carbon black / titanium dioxide
+     *    bound in a liquid), exactly as that warning marks it
+     *    ('trace_unfiltered'; verifiers, 2026-12-17: a Manual entry on the
+     *    raw material of its auto row, which the sources do not show, R3CBSAME).
+     *    Both warnings skip a composition row below 0.01 %, so that row never
+     *    drops the mark (only matters with a threshold below 0.01 %: carbon
+     *    black at 0.008 % bound, plus a Manual entry with Trace ticked, is
+     *    "trace" at 0.005 %; the note says so, VCC1).
+     *    When no warning names it (below 0.01 % in the product, trade secret,
+     *    not on the list, ...), the same rule on its own entries: every
+     *    composition row of it ('conc_rows'; a CAS typed two ways is two rows)
+     *    below $threshold and every Manual entry of it that the SDS reads
+     *    ('sds_reads'; also one on a raw material that lists the CAS as a
+     *    constituent, which is not a source: 'hidden_manual') marked trace;
+     *    a Manual entry the SDS ignores (raw material not marked Prop 65, CAS
+     *    not on the list, ...) does not count.
+     *    Brought in only by Manual entries: every one the SDS reads marked
+     *    trace, or when it reads none, every one as marked (the SDS never
+     *    compares a Manual entry's percentage with the threshold).
+     *  - a raw material lists it in its composition without a percentage
+     *    (pct_exact, pct_min and pct_max blank) on any of its rows of that
+     *    CAS (the auto source's 'no_pct_row'; 'pct_in_rm' null, the last row's,
+     *    for a source without it): row order does not matter (verifiers,
+     *    2026-12-17: R3PBTW1 / R3PBTW2). The SDS counts that row as 0 %
+     *    (Formula::resolveConstituentPct()), so its amount in the product is
+     *    not known (verifiers, 2026-12-17: "trace" and "0%" claimed what
+     *    nothing shows): "unknown", or "at least X%" when the other rows and
+     *    raw materials give X % for certain (their lower bound, 'conc_min':
+     *    a range's % Min, 0 for a row with % Max only; reviewers, 2026-12-17:
+     *    lead 1-5 % at 10 % gave "at least 0.5%", now "at least 0.1%"; % Max
+     *    only gives "unknown"). Unless the SDS
+     *    warning marks it "(trace)" (the line above). Also for a CAS only
+     *    Manual entries bring in (an Override entry for a CAS not on the
+     *    list) whose composition rows come with such a row on a raw material
+     *    of the product ('no_pct_comp'; X the sum of their lower bounds,
+     *    'conc_min'; verifiers,
+     *    2026-12-17: VLO1 "unknown", VLO3 "at least 0.2%", was "0%" / "0.2%").
+     *  - otherwise its concentration in the product: the SDS composition
+     *    value (spellings of one CAS summed, 'conc'), formatPct(); also for a
+     *    CAS only Manual entries list (not on the list, Override) that is in
+     *    the composition all the same;
+     *  - brought in only by Manual entries (no measured concentration):
+     *    "up to X%", X = the share of the product of the raw materials whose
+     *    Manual entries list it (each raw material once), the figure the SDS
+     *    uses for a Manual entry;
+     *  - "n/a" when unknown (not in the SDS composition, SDS not computed).
+     *
+     * $chem: a chemical of chemistries() / computeFresh(); $threshold:
+     * Prop65Service::autoTraceThresholdPct(), the value the SDS result was
+     * computed with (it is part of every cache signature).
+     */
+    public static function reportConcentration(array $chem, float $threshold): string
+    {
+        $manual = array_values(array_filter((array) ($chem['sources'] ?? []), static fn ($s): bool => is_array($s) && ($s['kind'] ?? '') === 'manual'));
+        // The Manual entries the SDS reads: sources, and those hidden behind their raw material's auto row ('hidden_manual').
+        $read   = array_values(array_filter(array_merge($manual, array_filter((array) ($chem['hidden_manual'] ?? []), 'is_array')),
+            static fn (array $s): bool => (bool) ($s['sds_reads'] ?? true)));
+        $allTrace = static function (array $sources): bool {
+            foreach ($sources as $s) {
+                if (empty($s['rm_trace'])) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        $conc  = isset($chem['conc']) ? (float) $chem['conc'] : null;
+        $basis = $chem['conc_basis'] ?? null;
+        // Its composition rows (buildChemistry()); a chemical without them (the safety net) its composition value.
+        $rows  = isset($chem['conc_rows']) ? array_map('floatval', (array) $chem['conc_rows'])
+            : ($basis === 'composition' && $conc !== null ? [$conc] : []);
+        $sds   = (array) ($chem['sds'] ?? []);
+        // The SDS's own trace mark: as its printed warning marks it, else as its warning before the
+        // liquid filter does (bound in a liquid); null when neither names it.
+        $mark  = !empty($sds['named']) ? !empty($sds['trace'])
+            : (isset($chem['trace_unfiltered']) ? (bool) $chem['trace_unfiltered'] : null);
+        // A composition source with a row of this CAS without a percentage on its raw material (its
+        // amount is not known; a raw material at 0 % of the product adds nothing either way).
+        $noPct = !empty($chem['no_pct_comp']);   // a CAS only Manual entries bring in, with such a row (buildChemistry())
+        if (!$noPct && $basis === 'composition') {
+            foreach ((array) ($chem['sources'] ?? []) as $s) {
+                if (is_array($s) && ($s['kind'] ?? '') === 'auto'
+                    && (!empty($s['no_pct_row']) || (array_key_exists('pct_in_rm', $s) && $s['pct_in_rm'] === null))
+                    && (!isset($s['rm_pct']) || (float) $s['rm_pct'] > 0.0)) {
+                    $noPct = true;
+                    break;
+                }
+            }
+        }
+
+        if ($mark !== null) {
+            $trace = $mark;
+        } elseif ($noPct) {
+            $trace = false;
+        } elseif ($rows !== []) {
+            $trace = max($rows) < $threshold && $allTrace($read);
+        } else {
+            $trace = $manual !== [] && $allTrace($read !== [] ? $read : $manual);
+        }
+        if ($trace) {
+            return self::REPORT_TRACE;
+        }
+        if ($noPct) {
+            // X: what the other rows give for certain, their lower bound ('conc_min': a range's % Min, 0 for
+            // "% Max only"), not the composition value (a range's top). A result cached without it: as before.
+            $known = array_key_exists('conc_min', $chem) && $chem['conc_min'] !== null ? (float) $chem['conc_min']
+                : ($basis === 'composition' ? $conc : ($rows !== [] ? round(array_sum($rows), 6) : null));
+            return $known !== null && $known >= 0.0001 ? sprintf(self::REPORT_AT_LEAST, self::formatPct($known)) : self::REPORT_UNKNOWN;
+        }
+        if ($rows !== []) {
+            return self::formatPct($basis === 'composition' && $conc !== null ? $conc : round(array_sum($rows), 6));
+        }
+        if ($basis !== 'raw material') {
+            return self::formatPct($conc, self::UNKNOWN_PCT_PLAIN);
+        }
+        $share = null;
+        $seen  = [];
+        foreach ($manual as $s) {
+            $rm = (int) ($s['rm'] ?? 0);
+            if (isset($s['rm_pct']) && !isset($seen[$rm])) {
+                $seen[$rm] = true;
+                $share     = ($share ?? 0.0) + (float) $s['rm_pct'];
+            }
+        }
+        // A chemical the SDS names without a listing (buildChemistry()'s safety net) has no sources: its entry's figure.
+        $share ??= $conc;
+        return $share !== null ? sprintf(self::REPORT_UP_TO, self::formatPct(round($share, 6))) : self::UNKNOWN_PCT_PLAIN;
+    }
+
+    /**
+     * The report's Conc. column explained: after "Concentration:" in the
+     * CSV's header lines, after "Conc.:" in the PDF's note. $threshold: the
+     * trace threshold the report used, null when not known. States the rule
+     * as applied (reportConcentration(); verifiers, 2026-12-17): "trace"
+     * follows the SDS's own "(trace)" mark; for carbon black / titanium
+     * dioxide bound in a liquid, the mark of the warning before the SDS
+     * leaves them out ('trace_unfiltered'; that warning skips composition
+     * rows below 0.01 %, so with a threshold below 0.01 % a 0.008 % row plus
+     * a Manual entry with Trace ticked is "trace": verifiers, 2026-12-17,
+     * VCC1). Where the SDS names the chemical nowhere, the same rule: each
+     * composition row (which adds up all raw materials, so two raw materials
+     * at 0.05 % each are 0.1 %, not trace) below the threshold and each
+     * manual entry the SDS uses with Trace ticked (one it does not use does
+     * not count). Also why a row says "unknown" or "at least X%". Plain
+     * ASCII (Excel opens a CSV without a BOM as Windows-1252). Three lines at
+     * most in the PDF.
+     */
+    public static function reportConcentrationNote(?float $threshold): string
+    {
+        $setting = 'the Auto-Trace Threshold in Admin Settings' . ($threshold !== null ? ' (' . self::formatPct($threshold) . ')' : '');
+        return 'The chemical\'s concentration in the product (its SDS composition). '
+            . '"trace": the SDS marks it "(trace)" in its Prop 65 warning (carbon black / titanium dioxide bound in a liquid: as marked there '
+            . 'before the SDS leaves them out); when the SDS does not name it at all, each of its composition rows '
+            . '(all raw materials added up) is below ' . $setting . ' and each manual entry the SDS uses has Trace ticked. '
+            . '"up to X%": only manual entries list it; X is those raw materials\' share of the product. '
+            . '"unknown" or "at least X%": a raw material lists it without a percentage; X is the least its other rows and raw materials give.';
+    }
+
+    /**
      * The search box as a CAS number, canonical (TSCAService::normaliseCas:
      * pasted spaces and dashes folded, zero padding dropped), or null. A
      * leading "CAS", "CAS No.", "CAS-No.", "CAS number", "CAS RN", "CAS#"
@@ -814,8 +1003,10 @@ final class Prop65TraceService
             // before migration 051: no private label registry
         }
 
-        // No SDS required bases + resale items
-        $w['noSds'] = RawMaterial::sdsNotRequiredBases($db);
+        // No SDS required bases + resale items. The raw-material flag and
+        // (migration 075) the "No SDS required items" list: a shipped code
+        // marked either way has nothing to evaluate (NoSdsItems::bases()).
+        $w['noSds'] = NoSdsItems::bases($db);
         $published = [];
         try {
             foreach ($db->fetchAll(
@@ -1303,7 +1494,25 @@ final class Prop65TraceService
             'aliases' => [], 'source' => 'fg:' . $fgId, 'link' => '/private-label/items/' . $plId . '/edit',
             'manufacturer' => (string) $pl['manufacturer_name'], 'made_from' => ['id' => $fgId, 'code' => $fg['code']],
             'identity' => $id['source'], 'inactive' => !$fg['active'],
+            // 'code' is what the sheet prints (UV00-9500 for alias UV00-9500-2G); whether the
+            // alias shipped is matched on its alias group, itemShipped().
+            'alias_key' => $id['source'] === 'shared_alias'
+                ? self::aliasShipKey((string) ($pl['alias_customer_code'] ?? ''), (string) ($w['alias'][(int) ($pl['alias_id'] ?? 0)]['internal_code_base'] ?? ''))
+                : null,
         ];
+    }
+
+    /**
+     * The key a shipped alias is recorded under (shippedKeys()['aliases']) and
+     * a private label item named after an alias is looked up by: its alias
+     * group, the internal base and the alias code without its pack size
+     * (PackExtensions::strip(), owner 2026-12-17: UV00-9500-2G and
+     * UV00-9500-84 are one product, UV49-8500-2G and UV49-9800-2G two, and
+     * B1876-50 of E5847 is not B1876-80 of E4216).
+     */
+    private static function aliasShipKey(string $customerCode, string $internalBase): string
+    {
+        return self::codeKey($internalBase) . '|' . self::upper(PackExtensions::strip($customerCode));
     }
 
     /**
@@ -1329,14 +1538,14 @@ final class Prop65TraceService
         return null;
     }
 
-    /** Aliases whose internal base is $baseKey, one per pack-stripped customer code. */
+    /** Aliases whose internal base is $baseKey, one per alias group: the code without its pack size (pack extension list). */
     private function aliasesFor(string $baseKey): array
     {
         $w   = $this->world();
         $out = [];
         foreach ($w['aliasesByBase'][$baseKey] ?? [] as $aid) {
             $a    = $w['alias'][$aid];
-            $code = strip_pack_extension(trim((string) $a['customer_code']));
+            $code = PackExtensions::strip((string) $a['customer_code']);
             $k    = self::upper($code);
             if ($k === '' || isset($out[$k])) {
                 continue;
@@ -1611,7 +1820,11 @@ final class Prop65TraceService
      * The chemicals of one source: every chemical a raw material in the tree
      * lists, with the raw materials (and sub-component paths), the
      * concentration in the item (composition value; the raw material's
-     * formula % for manual-only chemicals, as the SDS uses) and the SDS column.
+     * formula % for manual-only chemicals, as the SDS uses), its composition
+     * rows one by one ('conc_rows'), the trace mark of the SDS's warning
+     * before the liquid filter ('trace_unfiltered') and the Manual entries a
+     * raw material's auto row hides ('hidden_manual'), all for the report's
+     * trace rule, and the SDS column.
      */
     private function buildChemistry(string $source, array $occ, ?array $base, ?string $error): array
     {
@@ -1623,7 +1836,13 @@ final class Prop65TraceService
         // SDS column reads the rows (sdsColumn()).
         $compByCas = [];   // trimmed CAS => sum of its rows
         $compRows  = [];   // trimmed CAS => list of row concentrations
+        // trimmed CAS => sum of its rows' lower bounds (concentration_min: a range row's % Min, 0 for a
+        // row with % Max only; Formula::constituentBounds()). concentration_pct is a range's top, so the
+        // report's "at least X%" takes X from here (reviewers, 2026-12-17: lead 1-5% gave "at least" the 5%).
+        $compMinByCas = [];
         $contrib   = [];
+        // Trade-secret CAS of the composition: Prop65Service::analyse() skips a manual entry with one ('sds_reads').
+        $tsCas     = Prop65Service::tradeSecretCasSet((array) ($base['calcResult']['composition'] ?? []));
         foreach ((array) ($base['calcResult']['composition'] ?? []) as $c) {
             $cas = trim((string) ($c['cas_number'] ?? ''));
             if ($cas === '' || $cas === 'TRADE_SECRET') {
@@ -1631,6 +1850,9 @@ final class Prop65TraceService
             }
             $compByCas[$cas] = ($compByCas[$cas] ?? 0.0) + (float) ($c['concentration_pct'] ?? 0);
             $compRows[$cas][] = (float) ($c['concentration_pct'] ?? 0);
+            // never above the row's own value: a row with % Min typed above % Max (nothing on the edit page stops it)
+            $compMinByCas[$cas] = ($compMinByCas[$cas] ?? 0.0)
+                + min((float) ($c['concentration_min'] ?? $c['concentration_pct'] ?? 0), (float) ($c['concentration_pct'] ?? 0));
             foreach ((array) ($c['contributing_materials'] ?? []) as $cm) {
                 $rid = (int) ($cm['raw_material_id'] ?? 0);
                 $contrib[$cas][$rid] = ($contrib[$cas][$rid] ?? 0.0) + (float) ($cm['pct_in_formula'] ?? 0);
@@ -1678,11 +1900,23 @@ final class Prop65TraceService
             foreach ($listing['sds_only'] as $a) {   // CAS text with hidden characters: keyed by the list CAS the SDS matches
                 $autoRows[] = [$a, $a['list_cas'], $a['hidden_chars']];
             }
+            // CAS (trimmed, as the auto rows have it) of a constituent row without a percentage. 'pct_in_rm'
+            // is the last row's (autoRows(), as the edit page shows it); a CAS listed twice can have one row
+            // blank whatever the order (verifiers, 2026-12-17: R3PBTW1 / R3PBTW2).
+            $blankCas = [];
+            foreach ((array) ($w['cons'][$rmId] ?? []) as $c) {
+                $cas = trim((string) ($c['cas_number'] ?? ''));
+                if ($cas !== '' && self::constituentPct((array) $c) === null) {
+                    $blankCas[$cas] = true;
+                }
+            }
             foreach ($autoRows as [$a, $keyCas, $hidden]) {
                 $key = self::chemicalKey($keyCas, '');
                 $chems[$key] ??= $this->newChemical($key, $keyCas, $a['chemical_name'], $a['toxicity_type']);
                 $chems[$key]['sources'][] = $common + [
                     'kind' => 'auto', 'cas_entered' => $a['cas_number'], 'pct_in_rm' => $a['effective_pct'],
+                    // a row of this CAS on the raw material has no percentage (the report's "unknown" / "at least X%")
+                    'no_pct_row' => isset($blankCas[(string) $a['cas_number']]),
                     'rm_trace' => $a['is_trace'], 'trade_secret' => $a['is_trade_secret'],
                     'override' => false, 'legacy' => false, 'list_match' => true, 'name' => $a['chemical_name'],
                     'contrib' => isset($contrib[$a['cas_number']][$rmId]) ? round($contrib[$a['cas_number']][$rmId], 6) : null,
@@ -1701,7 +1935,33 @@ final class Prop65TraceService
                     'override' => $m['is_override'], 'legacy' => $m['is_legacy'], 'list_match' => $m['list_match'] || isset($m['sds_list_cas']),
                     'name' => $m['display_name'], 'types' => $m['display_types'],
                     'contrib' => null,
+                    // The SDS reads this entry: its raw material is marked Prop 65 (SDSGenerator::getManualProp65())
+                    // and Prop65Service::analyse() keeps it: its CAS is not a trade-secret CAS of the composition
+                    // (analyse() records those as a conflict and skips them; verifiers, 2026-12-17), and it is an
+                    // Override entry with a name, a name-only entry or a CAS it finds on the list. The report's
+                    // trace rule counts only these (reportConcentration()).
+                    'sds_reads' => !empty($rm['is_prop65']) && !isset($tsCas[trim((string) $m['cas_number'])]) && ($m['is_override']
+                        ? trim((string) $m['display_name']) !== ''
+                        : ($m['is_legacy'] || $m['list_match'] || isset($m['sds_list_cas']))),
                 ] + (!empty($m['hidden_chars']) ? ['hidden_chars' => $m['hidden_chars']] : []);
+            }
+            // Manual entries the edit page hides behind an auto row of the same CAS (manualRows()) and so are
+            // not sources. The SDS reads them all the same (getManualProp65()), so the report's trace rule
+            // counts them ('hidden_manual', reportConcentration(); verifiers, 2026-12-17: R3CBSAME), with
+            // 'sds_reads' as above (an auto row's CAS is on the list as typed).
+            $autoCas = array_fill_keys(array_map('strval', array_column($listing['auto'], 'cas_number')), true);
+            foreach (self::storedManualEntries($rm, true) as $e) {
+                $e   = is_array($e) ? $e : [];
+                $cas = trim((string) ($e['cas_number'] ?? ''));
+                $key = self::chemicalKey($cas, '');
+                if ($cas === '' || !isset($autoCas[$cas], $chems[$key])) {
+                    continue;
+                }
+                $chems[$key]['hidden_manual'][] = [
+                    'rm' => $rmId, 'rm_trace' => !empty($e['is_trace']),
+                    'sds_reads' => !empty($rm['is_prop65']) && !isset($tsCas[$cas])
+                        && (empty($e['is_override']) || trim((string) ($e['chemical_name'] ?? '')) !== ''),
+                ];
             }
         }
         foreach ($chems as &$chem) {
@@ -1718,16 +1978,71 @@ final class Prop65TraceService
                 'hazardous_no_cas' => (int) ($w['rm'][$rmId]['hazardous_no_cas'] ?? 0),
             ];
         }
+        // CAS (trimmed) a raw material in the product (share above 0 %) lists without a percentage on any
+        // of its constituent rows. For a CAS only Manual entries bring in (an Override entry for a CAS not on
+        // the list), the raw material with the blank row is no source, so the auto sources' 'no_pct_row'
+        // never sees it ('no_pct_comp' below; verifiers, 2026-12-17: VLO1 / VLO3).
+        $blankInProduct = [];
+        foreach ($paths as $rmId => $_) {
+            if (isset($rmPct[$rmId]) && $rmPct[$rmId] <= 0.0) {
+                continue;
+            }
+            foreach ((array) ($w['cons'][$rmId] ?? []) as $c) {
+                $cas = trim((string) ($c['cas_number'] ?? ''));
+                if ($cas !== '' && self::constituentPct((array) $c) === null) {
+                    $blankInProduct[$cas] = true;
+                }
+            }
+        }
+        // A constituent row with % Min typed above % Max (nothing on the edit page stops it): the composition's
+        // floor (concentration_min) adds that % Min, above the row's own value, and the per-CAS cap above
+        // cannot see it when other rows of the CAS share the composition row. For such a CAS only, work the
+        // floor out row by row as Formula::getExpandedComposition() does (occurrence share x the lower of
+        // the row's two bounds) and keep the lower figure: "at least X%" never states more than the rows
+        // give (reviewers, 2026-12-17: PDB1 lead 5/1 + % Max 4 + blank gave "at least 0.5%", 0.1% is right).
+        // Raw materials marked hazardous without a CAS are left out, as the composition leaves them out
+        // (V3H1). A circular formula is walked by the occurrence rule, which can differ from the
+        // composition's own cycle rule; FormulaCalcService already warns about those.
+        foreach ($paths as $rmId => $_) {
+            if (!empty($w['rm'][$rmId]['hazardous_no_cas'])) {
+                continue;
+            }
+            foreach ((array) ($w['cons'][$rmId] ?? []) as $c) {
+                $cas = trim((string) ($c['cas_number'] ?? ''));
+                if ($cas === '' || !isset($compMinByCas[$cas]) || ($c['pct_exact'] ?? null) !== null
+                    || ($c['pct_min'] ?? null) === null || ($c['pct_max'] ?? null) === null || (float) $c['pct_min'] <= (float) $c['pct_max']) {
+                    continue;
+                }
+                $floor = 0.0;
+                foreach ($occ as $o) {
+                    if (!empty($w['rm'][$o['rm']]['hazardous_no_cas'])) {
+                        continue;
+                    }
+                    foreach ((array) ($w['cons'][$o['rm']] ?? []) as $r) {
+                        if (trim((string) ($r['cas_number'] ?? '')) === $cas) {
+                            [$lo, $hi] = \SDS\Models\Formula::constituentBounds((array) $r);
+                            $floor += (float) $o['pct'] / 100.0 * min($lo, $hi);
+                        }
+                    }
+                }
+                $compMinByCas[$cas] = min($compMinByCas[$cas], $floor);
+            }
+        }
         foreach ($chems as $key => &$chem) {
             $conc  = null;
             $basis = null;
             $seen  = [];
+            $rows  = [];   // its composition rows, one by one (the SDS tests each against the trace threshold)
+            $noPctComp = false;
+            $concMin   = null;   // the lower bound of the same rows ('conc_min')
             foreach ($chem['sources'] as $s) {
                 $c = trim((string) $s['cas_entered']);
                 if ($s['kind'] === 'auto' && array_key_exists($c, $compByCas) && !isset($seen[$c])) {
                     $seen[$c] = true;
                     $conc     = ($conc ?? 0.0) + $compByCas[$c];
+                    $concMin  = ($concMin ?? 0.0) + ($compMinByCas[$c] ?? $compByCas[$c]);
                     $basis    = 'composition';
+                    array_push($rows, ...$compRows[$c]);
                 }
             }
             if ($conc === null) {
@@ -1737,10 +2052,33 @@ final class Prop65TraceService
                         $basis = 'raw material';
                     }
                 }
+                // Only Manual entries list it, but its CAS is in the SDS composition all the same (a CAS
+                // not on the Prop 65 list with an Override entry): the report shows that value.
+                foreach ($chem['sources'] as $s) {
+                    $c = trim((string) $s['cas_entered']);
+                    if ($s['kind'] === 'manual' && $c !== '' && array_key_exists($c, $compRows) && !isset($seen[$c])) {
+                        $seen[$c] = true;
+                        array_push($rows, ...$compRows[$c]);
+                        $concMin   = ($concMin ?? 0.0) + ($compMinByCas[$c] ?? array_sum($compRows[$c]));
+                        $noPctComp = $noPctComp || isset($blankInProduct[$c]);
+                    }
+                }
             }
             $chem['conc']       = $conc !== null ? round($conc, 6) : null;
             $chem['conc_basis'] = $basis;
+            $chem['conc_rows']  = $rows;   // the report's Conc. column (reportConcentration())
+            // Those composition rows come with a constituent row of the CAS without a percentage ("unknown" /
+            // "at least X%", X their lower bound; reportConcentration()).
+            $chem['no_pct_comp'] = $noPctComp;
+            $chem['conc_min']    = $concMin !== null ? round($concMin, 6) : null;
             $chem['sds']        = self::sdsColumn($chem, $after, $before, $compRows, $error, $rmFlags);
+            // The trace mark the SDS's warning gives it before the liquid filter, when only that names it
+            // (carbon black / titanium dioxide bound in a liquid): true when every name it is printed under
+            // there carries "(trace)", null when not named there either. The report's trace rule reads it
+            // (reportConcentration()), so it is the SDS's own mark, whichever raw material an entry is on
+            // (verifiers, 2026-12-17: a Manual entry hidden behind its raw material's auto row, R3CBSAME).
+            $unfiltered = empty($chem['sds']['named']) ? self::printedNames($chem, $before, $before) : [];
+            $chem['trace_unfiltered'] = $unfiltered !== [] ? !in_array(false, $unfiltered, true) : null;
         }
         unset($chem);
 
@@ -2195,6 +2533,10 @@ final class Prop65TraceService
             $r = $this->productResolution((string) $a['internal_code_base'], $raw, true);
             $r['alias'] = $aliasId;
             $r['how']   = 'alias ' . $a['customer_code'] . ' of ' . $a['internal_code_base'];
+            // The report shows an alias under the code its SDS prints, the alias
+            // code without its pack size: each alias code is its own row
+            // (UV49-8500 and UV49-9800), its pack sizes one row.
+            $r['display'] = PackExtensions::strip((string) $a['customer_code']);
             return $r;
         }
         $product = $fgId !== null ? $w['fg'][$fgId]['code'] : $stripped;
@@ -2337,8 +2679,9 @@ final class Prop65TraceService
      * Shipments since $years ago, resolved with shipmentTargets() (the item
      * code and the alias / customer code of each line; as the Prop 65 Report
      * resolves them): the item keys shipped (every private label item of a
-     * custom code they share), and the pack-stripped alias codes shipped (a
-     * private label item named after an alias).
+     * custom code they share), and the alias groups shipped (aliasShipKey():
+     * internal base and alias code without its pack size; a private label
+     * item named after an alias).
      *
      * @return array{items: array<string, true>, aliases: array<string, true>}
      */
@@ -2367,7 +2710,8 @@ final class Prop65TraceService
                         $keys['items'][$res['item']] = true;
                     }
                     if ($res['alias'] !== null) {
-                        $keys['aliases'][self::upper(strip_pack_extension((string) $w['alias'][$res['alias']]['customer_code']))] = true;
+                        $a = $w['alias'][$res['alias']];
+                        $keys['aliases'][self::aliasShipKey((string) $a['customer_code'], (string) $a['internal_code_base'])] = true;
                     }
                 }
             }
@@ -2379,14 +2723,17 @@ final class Prop65TraceService
      * True when the item shipped in the window: a shipment resolves to it
      * (its code, a pack variant of it, one of its aliases). A private label
      * item: its custom code (full code, pack extension allowed), the alias it
-     * is named after, or (named after its finished good) the finished good.
+     * is named after (any pack size of that alias code, 'alias_key'), or
+     * (named after its finished good) the finished good.
      */
     public function itemShipped(array $item, int $years = self::SHIPPED_YEARS): bool
     {
         $keys = $this->shippedKeys($years);
         if ($item['type'] === 'pl') {
+            $aliasKey = (string) ($item['alias_key'] ?? '');
             return match ($item['identity'] ?? 'custom') {
-                'shared_alias' => isset($keys['aliases'][self::upper($item['code'])]),
+                // the alias group (any pack size of its alias code): aliasShipKey()
+                'shared_alias' => $aliasKey !== '' && isset($keys['aliases'][$aliasKey]),
                 'base'         => isset($keys['items']['fg:' . $item['made_from']['id']]),
                 default        => isset($keys['items'][$item['key']]),
             };
@@ -2495,13 +2842,29 @@ final class Prop65TraceService
                 $add('pl:' . $plId, 'private label code ' . $it['code'] . ' (' . $it['manufacturer'] . ', made from ' . $it['made_from']['code'] . ')');
             }
         }
-        // An alias typed without its pack extension (AliasResolver::resolveByCustomerCode)
+        // An alias typed without its pack extension (AliasResolver::resolveByCustomerCode):
+        // the alias code without its pack size (UV49-9800 finds UV49-9800-2G), else
+        // the code before the first hyphen.
         if ($res['alias'] === null) {
+            $typed = self::upper(PackExtensions::strip($q));
+            $hit   = null;
             foreach ($w['alias'] as $id => $a) {
-                if (self::codeKey((string) $a['customer_code']) === $base) {
-                    $add($this->aliasTarget($a) ?? ('alias:' . $id), 'alias ' . $a['customer_code'] . ' of ' . $a['internal_code_base']);
+                if (self::upper(PackExtensions::strip((string) $a['customer_code'])) === $typed) {
+                    $hit = $id;
                     break;
                 }
+            }
+            if ($hit === null) {
+                foreach ($w['alias'] as $id => $a) {
+                    if (self::codeKey((string) $a['customer_code']) === $base) {
+                        $hit = $id;
+                        break;
+                    }
+                }
+            }
+            if ($hit !== null) {
+                $a = $w['alias'][$hit];
+                $add($this->aliasTarget($a) ?? ('alias:' . $hit), 'alias ' . $a['customer_code'] . ' of ' . $a['internal_code_base']);
             }
         }
         // Every active private label item with this custom code (typed with a pack

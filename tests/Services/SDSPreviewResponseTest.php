@@ -6,9 +6,10 @@
  * Verifies the preview-mode switch (pdf=1 wins over html=1; "" and "0" are
  * absent), the pdf/html URL rewriting that keeps every other query parameter
  * (lang, alias_id, the ad-hoc private-label form fields) and the inline
- * filename shape SDS_{code}_{draft|vN}[_{lang}].pdf (nothing for English, _ESP
- * etc. otherwise). send() streams headers and
- * exits, so it is not unit-tested here.
+ * file name (owner, 2026-12-15): {code}_DRAFT[_{lang}]_SDS.pdf for a draft,
+ * the download name {code}[_v{n}][_{lang}]_SDS.pdf for a published version,
+ * {Manufacturer}_ first for private label (nothing for English, _ESP etc.
+ * otherwise). send() streams headers and exits, so it is not unit-tested here.
  *
  * Run:
  *   php tests/Services/SDSPreviewResponseTest.php
@@ -90,20 +91,32 @@ $assert(
 
 // --- filename() ---------------------------------------------------------------
 $assert(
-    R::filename(['meta' => ['product_code' => 'ABC-123', 'language' => 'en']]) === 'SDS_ABC-123_draft.pdf',
-    'filename: printed code verbatim (PL custom code keeps its hyphen; alias callers pass the base code), draft, no language for English'
+    R::filename(['meta' => ['product_code' => 'ABC-123', 'language' => 'en']]) === 'ABC-123_DRAFT_SDS.pdf',
+    'filename: printed code verbatim (PL custom code keeps its hyphen; alias callers pass the printed code), draft, no language for English'
 );
 $assert(
-    R::filename(['meta' => ['product_code' => 'BK1080', 'language' => 'es', 'sds_version' => 3]]) === 'SDS_BK1080_v3_ESP.pdf',
-    'filename: stamped version -> _v3, Spanish -> _ESP after it'
+    R::filename(['meta' => ['product_code' => 'BK1080', 'language' => 'es', 'sds_version' => 3]]) === 'BK1080_ESP_SDS.pdf',
+    'filename: a published version previews under its download name: no version, Spanish -> _ESP before _SDS'
 );
 $assert(
-    R::filename(['meta' => ['product_code' => 'A/B C', 'language' => 'EN']]) === 'SDS_A_B_C_draft.pdf',
+    R::filename(['meta' => ['product_code' => 'BK1080', 'language' => 'es', 'sds_version' => 3]], null, true) === 'BK1080_v3_ESP_SDS.pdf',
+    'filename: an older published version keeps _v3'
+);
+$assert(
+    R::filename(['meta' => ['product_code' => 'A/B C', 'language' => 'EN']]) === 'A_B_C_DRAFT_SDS.pdf',
     'filename: unsafe characters replaced, English in any case carries no language'
 );
-$assert(R::filename(['meta' => ['product_code' => 'BK1080', 'language' => 'de']]) === 'SDS_BK1080_draft_DEU.pdf', 'filename: German draft -> _DEU');
-$assert(R::filename(['meta' => []]) === 'SDS_draft.pdf', 'filename: empty meta -> SDS_draft.pdf');
-$assert(R::filename([]) === 'SDS_draft.pdf', 'filename: missing meta -> SDS_draft.pdf');
+$assert(R::filename(['meta' => ['product_code' => 'BK1080', 'language' => 'de']]) === 'BK1080_DRAFT_DEU_SDS.pdf', 'filename: German draft -> _DRAFT_DEU');
+$assert(
+    R::filename(['meta' => ['product_code' => 'ABC-123', 'language' => 'fr', 'filename_tag' => 'PL_Acme'], 'sections' => [1 => ['manufacturer_name' => 'Acme Inks']]]) === 'Acme_Inks_ABC-123_DRAFT_FRA_SDS.pdf',
+    'filename: private label (filename_tag PL...) starts with the manufacturer printed on it'
+);
+$assert(
+    R::filename(['meta' => ['product_code' => 'ABC-123', 'language' => 'en', 'sds_version' => 2]], 'Société X') === 'Societe_X_ABC-123_SDS.pdf',
+    'filename: an explicit manufacturer (old snapshots have no tag), accents simplified'
+);
+$assert(R::filename(['meta' => []]) === 'DRAFT_SDS.pdf', 'filename: empty meta -> DRAFT_SDS.pdf (blank code left out)');
+$assert(R::filename([]) === 'DRAFT_SDS.pdf', 'filename: missing meta -> DRAFT_SDS.pdf');
 
 echo PHP_EOL . ($failures === 0 ? 'ALL PASSED' : "{$failures} FAILED") . PHP_EOL;
 exit($failures > 0 ? 1 : 0);

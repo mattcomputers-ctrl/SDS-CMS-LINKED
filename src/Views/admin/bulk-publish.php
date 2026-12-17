@@ -9,6 +9,9 @@
 <ul class="text-muted" style="margin-top: 0; margin-bottom: 0.75rem;">
     <li><strong>Every</strong> raw material in its formula (or for a resale item, the source raw material itself) has been edited by a user at least once (any audit-log entry qualifies — even just adding a note). RMs that have only been imported from CMS and never reviewed block their item. A resale item also needs its composition entered, or a first resale SDS published by hand from the SDS Creation Readiness Check; otherwise its sheet would say it is not hazardous.</li>
     <li>The item <strong>doesn't already have an up-to-date SDS</strong>. If the latest published SDS was published after the most recent change to the formula, raws, constituents, or CAS determinations, there's nothing to republish and it's skipped.</li>
+    <?php if ((int) ($ageMonths ?? 0) > 0): ?>
+    <li>Or its current SDS is <strong><?= e($agePeriod) ?> old or more</strong> (the 2-year republish, below): it gets a new version anyway, if it shipped in the last <?= (int) \SDS\Controllers\BulkPublishController::AGE_SHIPPED_YEARS ?> years.</li>
+    <?php endif; ?>
 </ul>
 <p class="text-muted" style="margin-top: 0; margin-bottom: 0.75rem;">If a publish run is stopped or interrupted, products that already got their new English (or Spanish, German) sheets get the remaining languages at the same version on the next run.</p>
 <p class="text-muted" style="margin-top: 0; margin-bottom: 0.75rem;">Resale raw materials marked <strong>No SDS required</strong> (non-chemicals such as pails, lids and colour guides) are skipped: they are never published here and are not listed as blocked.</p>
@@ -20,7 +23,7 @@
 <?php if (!empty($companyPhoneError)): ?>
 <div class="alert alert-danger" style="max-width: 700px;">
     <strong>Standard, alias and resale SDSs will not be published:</strong> <?= e($companyPhoneError) ?>
-    Private label SDSs (they print the manufacturer's own number) are still published.
+    Private label SDSs (they print the manufacturer's own number) are still published, except for products due only for the 2-year republish: those wait for the phone.
     <a href="/admin/settings">Open Admin Settings &rarr;</a>
 </div>
 <?php endif; ?>
@@ -50,9 +53,14 @@
         <?php endif; ?>
         <tr><td><strong>Languages (publish order):</strong></td><td><?= (int) $langCount ?> (<?= e(strtoupper(implode(', ', $publishOrder ?? $languages))) ?>)</td></tr>
         <?php if (($incompleteCount ?? 0) > 0): ?>
-        <tr><td><strong>Products missing languages of their current version (completed at that version):</strong></td><td><?= (int) $incompleteCount ?></td></tr>
+        <tr><td><strong>Products missing languages or alias SDSs of their current version (completed at that version):</strong></td><td><?= (int) $incompleteCount ?></td></tr>
         <?php endif; ?>
-        <tr><td><strong>Total PDFs to Generate:</strong></td><td><?= ($totalEligible + $totalAliases + $totalPlItems) * (int) $langCount ?><?= ($incompleteCount ?? 0) > 0 ? ' + missing languages' : '' ?></td></tr>
+        <?php $ageDueTotal = (int) ($age['due_fg'] ?? 0) + (int) ($age['due_resale'] ?? 0); ?>
+        <?php if ($ageDueTotal > 0): ?>
+        <tr><td><strong>Due for the 2-year republish (included above):</strong></td><td><?= $ageDueTotal ?> (<?= (int) $age['due_fg'] ?> finished goods, <?= (int) $age['due_resale'] ?> resale items)</td></tr>
+        <?php endif; ?>
+        <?php // A blank company phone: only the private label documents are generated (buildWorkItems). ?>
+        <tr><td><strong>Total PDFs to Generate:</strong></td><td><?= (!empty($companyPhoneError) ? $totalPlItems : $totalEligible + $totalAliases + $totalPlItems) * (int) $langCount ?><?= ($incompleteCount ?? 0) > 0 ? ' + missing languages' : '' ?></td></tr>
     </table>
 
     <?php if (!empty($resaleBlocked)): ?>
@@ -62,13 +70,13 @@
             <?php $canFlagNoSds = can_edit('rm_sds_not_required'); ?>
             <?php foreach ($resaleBlocked as $b): ?>
             <tr>
-                <td><a href="/sds-review?rm_id=<?= (int) $b['rm_id'] ?>"><?= e((string) $b['base_code']) ?></a></td>
+                <td><a href="/sds-review?rm_id=<?= (int) $b['rm_id'] ?>"><?= e((string) ($b['printed_code'] ?? $b['base_code'])) ?></a></td>
                 <td class="text-muted"><?= e((string) ($b['reason'] ?? '')) ?></td>
                 <?php if ($canFlagNoSds): ?>
                 <td style="white-space: nowrap;">
                     <!-- Migration 064: quick "No SDS required" for a non-chemical -->
                     <form method="POST" action="/raw-materials/<?= (int) $b['rm_id'] ?>/sds-requirement" style="display: inline;"
-                          onsubmit="return confirm(<?= e(json_encode('Mark ' . $b['base_code'] . ' as No SDS required (not a chemical)? It will be left off resale SDS publishing, GHS labels, the SDS send queue and the SDS worklists.')) ?>);">
+                          onsubmit="return confirm(<?= e(json_encode('Mark ' . ($b['printed_code'] ?? $b['base_code']) . ' as No SDS required (not a chemical)? It will be left off resale SDS publishing, GHS labels, the SDS send queue and the SDS worklists.')) ?>);">
                         <?= csrf_field() ?>
                         <input type="hidden" name="sds_not_required" value="1">
                         <input type="hidden" name="return_to" value="/bulk-publish">
@@ -142,6 +150,77 @@
             </div>
         </div>
 
+    <?php endif; ?>
+</div>
+
+<?php
+// 2-year republish (owner, 2026-12-15): BulkPublishController::ageReport().
+$ageRowLink = static function (array $r): string {
+    return match ($r['type']) {
+        'resale' => '/sds-review?rm_id=' . (int) $r['id'],
+        'pl'     => '/private-label/items/' . (int) $r['id'] . '/history',   // its Republish button
+        default  => '/sds/' . (int) $r['id'],
+    };
+};
+$ageTypeLabel = ['fg' => 'Finished good', 'resale' => 'Resale', 'pl' => 'Private label'];
+$ageLists = [
+    'due'     => ['Due now', 'SDSs due for the 2-year republish', (int) ($age['phone_waiting'] ?? 0) > 0
+        ? 'Waiting for the company emergency phone (Admin Settings): these are not published until it is entered. Then the next bulk publish run publishes them, like any update. Until then customers get the current SDS.'
+        : 'Published by the next bulk publish run, like any update.'],
+    'blocked' => ['Over ' . ($agePeriod ?? '2 years') . ' old but blocked', 'SDSs over ' . ($agePeriod ?? '2 years') . ' old that bulk publish cannot publish', 'Fix what blocks them; the next run then republishes them.'],
+    'retry'   => ['Failed, tried again after ' . \SDS\Controllers\BulkPublishController::AGE_RETRY_HOURS . ' hours', 'SDSs whose 2-year republish failed', 'Each is tried again ' . \SDS\Controllers\BulkPublishController::AGE_RETRY_HOURS . ' hours after it failed. Until then customers get the current SDS.'],
+    'frozen'  => ['Frozen private label documents over ' . ($agePeriod ?? '2 years') . ' old', 'Frozen private label documents over ' . ($agePeriod ?? '2 years') . ' old', '"Automatically republish with the base product" is off for these (Frozen), so bulk publish never republishes them. Use the Republish button on the item, or tick that box. Private label documents are not emailed to customers.'],
+];
+?>
+<div class="card" id="age-republish" style="max-width: 700px;">
+    <h2>2-year republish</h2>
+    <?php if ((int) ($ageMonths ?? 0) <= 0): ?>
+    <p class="text-muted">Off. Admin Settings &rarr; <strong>Republish SDSs older than (months)</strong> is 0.</p>
+    <?php else: ?>
+    <p class="text-muted">An SDS whose current version was first published <?= e($agePeriod) ?> ago or more (on or before <?= e(\SDS\Services\PublishClock::display($age['cutoff'] ?? null, 'm/d/Y H:i')) ?>) gets a new version, when bulk publish can publish the item and it shipped in the last <?= (int) \SDS\Controllers\BulkPublishController::AGE_SHIPPED_YEARS ?> years (its own code, a pack size, an alias or a private label code). Its aliases and private label documents get one too. Customers who get SDSs when they change receive it with their next shipment. The period is set in Admin Settings (<strong>Republish SDSs older than (months)</strong>).</p>
+    <?php if (empty($autoBulkPublish) || empty($cmsSyncEnabled)): ?>
+    <div class="alert alert-warning">
+        <?php if (empty($cmsSyncEnabled)): ?>
+        "Enable CMS sync" is off (Admin Settings), so these SDSs are only republished when someone clicks <strong>Publish All SDS</strong>. Shipments are not imported or emailed automatically until it is turned back on.
+        <?php else: ?>
+        "Auto-run Bulk SDS Publish after every CMS sync" is off (Admin Settings), so these SDSs are only republished when someone clicks <strong>Publish All SDS</strong>. Until then a shipment of such an item is sent its current SDS.
+        <?php endif; ?>
+    </div>
+    <?php endif; ?>
+    <table class="table table-sm" style="max-width: 500px;">
+        <tr><td><strong>Due now:</strong></td><td><?= (int) ($age['due_fg'] ?? 0) + (int) ($age['due_resale'] ?? 0) ?></td></tr>
+        <?php if ((int) ($age['phone_waiting'] ?? 0) > 0): ?>
+        <tr><td><strong>Waiting for the company emergency phone (not published until it is entered):</strong></td><td><?= (int) $age['phone_waiting'] ?></td></tr>
+        <?php endif; ?>
+        <tr><td><strong><?= e($ageLists['blocked'][0]) ?>:</strong></td><td><?= count($age['blocked'] ?? []) ?></td></tr>
+        <tr><td><strong><?= e($ageLists['retry'][0]) ?>:</strong></td><td><?= count($age['retry'] ?? []) ?></td></tr>
+        <tr><td><strong><?= e($ageLists['frozen'][0]) ?>:</strong></td><td><?= count($age['frozen'] ?? []) ?></td></tr>
+        <tr><td><strong>Over <?= e($agePeriod) ?> old, not shipped in the last <?= (int) \SDS\Controllers\BulkPublishController::AGE_SHIPPED_YEARS ?> years (left as they are):</strong></td><td><?= (int) ($age['unshipped'] ?? 0) ?></td></tr>
+    </table>
+    <?php foreach ($ageLists as $key => [$short, $title, $note]): ?>
+        <?php $rows = $age[$key] ?? []; if ($rows === []) { continue; } ?>
+    <details style="margin-top: 0.5rem;">
+        <summary><?= e($title) ?> (<?= count($rows) ?>)</summary>
+        <p class="text-muted" style="margin: 0.5rem 0 0;"><?= e($note) ?></p>
+        <table class="table table-sm" style="margin-top: 0.5rem;">
+            <tr><th>Item</th><th>Type</th><th>Version</th><th>First published</th><?= $key === 'due' ? '' : '<th>Why</th>' ?></tr>
+            <?php foreach (array_slice($rows, 0, 200) as $r): ?>
+            <tr>
+                <td><a href="<?= e($ageRowLink($r)) ?>"><?= e((string) $r['code']) ?></a></td>
+                <td><?= e($ageTypeLabel[$r['type']] ?? $r['type']) ?></td>
+                <td>v<?= (int) $r['version'] ?></td>
+                <td><?= e(\SDS\Services\PublishClock::display($r['first_published_at'] ?? null, 'm/d/Y')) ?></td>
+                <?php if ($key !== 'due'): ?>
+                <td class="text-muted"><?= e((string) ($r['reason'] ?? '')) ?><?= !empty($r['failed_at']) ? ' (failed ' . e(\SDS\Services\PublishClock::display((string) $r['failed_at'], 'm/d/Y H:i')) . ')' : '' ?><?= $key === 'blocked' ? ' ' . e(empty($r['sends_held']) ? 'Its current SDS is still sent.' : 'Until then its SDS emails are held in SDSs Not Sent.') : '' ?></td>
+                <?php endif; ?>
+            </tr>
+            <?php endforeach; ?>
+        </table>
+        <?php if (count($rows) > 200): ?>
+        <p class="text-muted">First 200 shown.</p>
+        <?php endif; ?>
+    </details>
+    <?php endforeach; ?>
     <?php endif; ?>
 </div>
 

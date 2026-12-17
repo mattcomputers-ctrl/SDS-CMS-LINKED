@@ -51,13 +51,16 @@ final class SendQueueCheck
 
     /**
      * Check every pending row (one customer's when $customerId is given) and
-     * store the result.
+     * store the result. A row whose item is marked No SDS required (owner,
+     * 2026-12-17: a raw material's flag or the "No SDS required items" list,
+     * NoSdsItems) is left out: dismissed as the SDSs Not Sent page does it,
+     * not checked and not counted as checked ('not_required').
      *
-     * @return array{checked:int, ready:int, held:int, customer:int, not_ready:int}
+     * @return array{checked:int, ready:int, held:int, customer:int, not_ready:int, not_required:int}
      */
     public static function checkAll(Database $db, ?int $customerId = null, ?NotSentExplainer $explainer = null): array
     {
-        $out = ['checked' => 0, self::READY => 0, self::HELD => 0, self::CUSTOMER => 0, self::NOT_READY => 0];
+        $out = ['checked' => 0, self::READY => 0, self::HELD => 0, self::CUSTOMER => 0, self::NOT_READY => 0, 'not_required' => 0];
         if (!self::available($db)) {
             return $out;
         }
@@ -74,7 +77,20 @@ final class SendQueueCheck
         $blocked = null;
         $cache = [];
         $now = PublishClock::nowUtc();
+        $noSds = NoSdsItems::bases($db);
+        $marked = [];
         foreach ($rows as $row) {
+            if ($noSds !== []) {
+                $item = self::item($row);
+                if (!array_key_exists($item, $marked)) {
+                    $marked[$item] = NoSdsItems::isMarkedItem($db, $item, $noSds);
+                }
+                if ($marked[$item]) {
+                    SDSAutoSendService::dismissQueueItemNoSds($db, (int) $row['id'], (string) ($row['reason'] ?? ''));
+                    $out['not_required']++;
+                    continue;
+                }
+            }
             // The customer part is per row (it names the customer); the rest
             // depends only on the item, its queue reason and the languages.
             $skip = NotSentExplainer::customerSkipReason($row);
@@ -126,7 +142,7 @@ final class SendQueueCheck
         $have = self::publishedOnDisk($db, $fg, $item, array_values(array_unique(array_merge(['en'], $langs))));
         $sendable = array_intersect_key($have, array_flip($langs));
         $missing = array_values(array_diff($langs, array_keys($have)));
-        $code = strip_pack_extension($item);
+        $code = PackExtensions::strip($item);   // the code the sheet prints (pack extension list)
         $upper = static fn (array $l): string => implode(', ', array_map('strtoupper', $l));
         $isAlias = $db->fetch("SELECT id FROM aliases WHERE customer_code = ? LIMIT 1", [$item]) !== null;
 

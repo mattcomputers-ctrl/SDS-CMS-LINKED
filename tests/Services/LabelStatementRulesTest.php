@@ -54,6 +54,25 @@
  *      (characters that print nothing are dropped).
  *   S7 Prop 65 block: its font is set before writeHTMLCell().
  *   S8 The help text of the labels page describes the combined area.
+ *   S9 (owner, 2026-12-17) No statements at all, and no signal word or
+ *      pictogram: rule e. "Hazard Statements: None required. Precautionary
+ *      Statements: None required." (headings bold), then "Not classified as
+ *      hazardous under OSHA HazCom 2024 (29 CFR 1910.1200)." for a product
+ *      that is not classified, or the two "None required." alone for a
+ *      classified product whose hazard classes have no label elements
+ *      (Type G, under its GHS and OSHA names too: "Self-reactive
+ *      chemicals"); content chosen at 6 pt (that, without the OSHA sentence,
+ *      "No hazard or precautionary statements required.", nothing), sized
+ *      as S3. With a signal word or a pictogram: nothing, as before. Lead
+ *      decision, 2026-12-17: nothing either for a classified product whose
+ *      classification carries label elements (a hazard override that lists
+ *      "Skin Corrosion | Category 1B" with the codes left blank; a class
+ *      with H320 and no statement). Legacy labels: the statement area
+ *      starts below "No GHS pictograms required." (one 6 pt line and the
+ *      pictograms' gap) where that prints (not for Skin Corrosion 1B, nor
+ *      for a classification with no hazard class and no H-code: a hazard
+ *      override with only a signal word); LabelNoHazardsTest checks that
+ *      note.
  *
  *   a. HazardStatementRank orders and the GHS sub-code texts.
  *   b. Every render against the oracle: the four stock templates as the
@@ -145,6 +164,10 @@ const H_MORE = 'See SDS for more hazard statements, precautionary statements, an
 const H_NONE = 'See SDS for hazard statements, precautionary statements, and more information.';
 const P_MORE = 'See SDS for more precautionary statements.';
 const P_NONE = 'See SDS for precautionary statements and more information.';
+// Owner, 2026-12-17 (S9): no statements.
+const NONE_REQ = 'None required.';
+const NONE_SHORT = 'No hazard or precautionary statements required.';
+const NOT_CLASSIFIED = 'Not classified as hazardous under OSHA HazCom 2024 (29 CFR 1910.1200).';
 const MIN_PT = 6.0;
 const STEP = 0.25;
 const NOTE_MIN_PT = 1.0;
@@ -200,6 +223,43 @@ $moreP = array_map(static fn(array $p): array => ['code' => $p[0], 'text' => $p[
     ['P303+P361+P353', 'IF ON SKIN (or hair): Take off immediately all contaminated clothing. Rinse skin with water or shower'],
     ['P308+P313', 'IF exposed or concerned: Get medical advice/attention'], ['P403+P235', 'Store in a well-ventilated place. Keep cool'], ['P405', 'Store locked up'],
 ]);
+
+/**
+ * S9: a product with no signal word, pictograms or statements, Section 2 and the hazard result alike: not classified
+ * (is_classified false, as SDSGenerator::section2() stores it), or classified in a class with no label elements
+ * (Self-Reactive Substances Type G).
+ */
+$noHazards = static function (array $d, bool $classified = false): array {
+    $classes = $classified ? [['class' => 'Self-Reactive Substances', 'category' => 'Type G', 'h_codes' => []]] : [];
+    $d['sections'][2] = ['title' => 'Hazard(s) Identification', 'is_classified' => $classified, 'signal_word' => null, 'pictograms' => [],
+        'hazard_classes' => $classes, 'h_statements' => [], 'p_statements' => [], 'other_hazards' => 'None known.'];
+    $d['hazard_result'] = ['signal_word' => null, 'pictograms' => [], 'hazard_classes' => $classes, 'h_statements' => [], 'p_statements' => [], 'trace' => []];
+    return $d;
+};
+/** S9: Flammable Liquids Category 4 alone: Warning, H227 and its precautionary statements, no pictogram. */
+$h227 = static function (array $d) use ($noHazards): array {
+    $d = $noHazards($d, true);
+    $d['sections'][2]['signal_word'] = 'Warning';
+    $d['sections'][2]['hazard_classes'] = [['class' => 'Flammable Liquids', 'category' => 'Category 4', 'h_codes' => ['H227']]];
+    $d['sections'][2]['h_statements'] = [['code' => 'H227', 'text' => 'Combustible liquid']];
+    $d['sections'][2]['p_statements'] = [
+        ['code' => 'P210', 'text' => 'Keep away from heat, hot surfaces, sparks, open flames and other ignition sources. No smoking'],
+        ['code' => 'P280', 'text' => 'Wear protective gloves/protective clothing/eye protection/face protection'],
+        ['code' => 'P370+P378', 'text' => 'In case of fire: Use dry sand, dry chemical or alcohol-resistant foam to extinguish'],
+        ['code' => 'P403+P235', 'text' => 'Store in a well-ventilated place. Keep cool'],
+        ['code' => 'P501', 'text' => 'Dispose of contents/container in accordance with local regulations'],
+    ];
+    $d['hazard_result'] = array_intersect_key($d['sections'][2], array_flip(['signal_word', 'pictograms', 'hazard_classes', 'h_statements', 'p_statements'])) + ['trace' => []];
+    return $d;
+};
+
+/** S9: classified in $classes only: no signal word, pictogram or statement, Section 2 and the hazard result alike. */
+$classifiedOnly = static function (array $d, array $classes) use ($noHazards): array {
+    $d = $noHazards($d, true);
+    $d['sections'][2]['hazard_classes'] = $classes;
+    $d['hazard_result']['hazard_classes'] = $classes;
+    return $d;
+};
 
 $base   = SdsFixture::localise(SdsFixture::base(), 'en');
 $danger = SdsFixture::danger($base);   // the harness Danger fixture: 6 H (H315 H319 H411 H225 H318 H350), 7 P
@@ -265,6 +325,23 @@ $fixtures = [
     'unicode' => $withStatements($base, [['code' => 'H315', 'text' => "Causes\u{2003}skin\u{00AD} irri\u{200B}tation\u{FEFF}\x07"], ['code' => 'H319', 'text' => "Causes serious eye irritation \u{1F600} at \u{2265}\u{202F}2 %"]],
         [['code' => 'P378', 'text' => str_repeat("Use CO\u{2082} \u{2192} extinguish ", 12)], ['code' => 'P412', 'text' => "Do not expose to temperatures \u{2265}\u{00A0}50\u{00B0}C \u{FFFD}"],
          ['code' => 'P235', 'text' => "Keep cool \u{2264}"], ['code' => 'P235', 'text' => "Keep cool \u{2265}"]]),
+    // S9 (owner, 2026-12-17): not classified (as SDSGenerator gives it), a class with no label elements, H227 alone (no pictogram).
+    'nohaz'   => $noHazards($base),
+    'typeG'   => $noHazards($base, true),
+    'h227'    => $h227($base),
+    // S9 (lead decision, 2026-12-17): a classification that carries label elements but none reached the label: a Replace
+    // hazard override as the form saves "Skin Corrosion | Category 1B" with the codes left blank; a class with H-codes
+    // (H320) whose statements are missing.
+    'ovSkin1B'   => $classifiedOnly($base, [['class' => 'Skin Corrosion', 'category' => 'Category 1B']]),
+    'eye2bCodes' => $classifiedOnly($base, [['class' => 'Serious Eye Damage/Eye Irritation', 'category' => 'Category 2B', 'h_codes' => ['H320']]]),
+    // S9: Type G under the OSHA name (no label elements); a Replace override with only a signal word (no class, no H-code:
+    // nothing to tell whether a pictogram is required).
+    'typeGOsha'  => $classifiedOnly($base, [['class' => 'Self-reactive chemicals', 'category' => 'Type G']]),
+    'swOnly'     => (static function (array $d): array {
+        $d['sections'][2]['signal_word'] = 'Danger';
+        $d['hazard_result']['signal_word'] = 'Danger';
+        return $d;
+    })($classifiedOnly($base, [])),
 ];
 
 // ---------------------------------------------------------------------
@@ -565,12 +642,80 @@ $oSizes = static function (float $base, float $floor): array {
     }
     return $out;
 };
+/** S9: the product is classified (Section 2's is_classified, else any signal word, pictogram, hazard class or hazard statement; each value from Section 2, else the hazard result). */
+$oClassified = static function (array $d): bool {
+    $get = static fn(string $k) => $d['sections'][2][$k] ?? $d['hazard_result'][$k] ?? null;
+    return array_key_exists('is_classified', $d['sections'][2] ?? [])
+        ? (bool) $d['sections'][2]['is_classified']
+        : !empty($get('signal_word')) || !empty($get('pictograms')) || !empty($get('hazard_classes')) || !empty($get('h_statements'));
+};
 /**
- * What the area prints (S4): ['kind', 'segments' ([bold, text]), 'size',
- * 'lines'] for hazard / precautionary statement lists as the label service
- * receives them, frames and the label's size.
+ * S9 (lead decision, 2026-12-17), hand-written from GHS Rev. 9 / OSHA HazCom 2024 Appendix C for the fixtures' classes:
+ * a class with no label elements is Type G of Self-Reactive Substances (GHS: "Self-reactive substances and mixtures",
+ * OSHA: "Self-reactive chemicals") or Organic Peroxides with no H-codes of its own (every GHSHazardData category carries
+ * an H-code: checked in a.); whether a class or an H-code carries a pictogram (null: not known, counts as carrying one).
  */
-$oExpect = static function (array $hIn, array $pIn, array $frames, float $base) use ($oResolve, $oOnce, $oSentences, $oLines, $oSizes): array {
+$oNoElements = static fn(array $hc): bool => empty($hc['h_codes'])
+    && preg_match('/^(self-reactive substances|self-reactive substances and mixtures|self-reactive chemicals|organic peroxides)$/i', trim((string) ($hc['class'] ?? ''))) === 1
+    && preg_match('/^type g$/i', trim((string) ($hc['category'] ?? ''))) === 1;
+const O_CLASS_PICTOGRAM = ['self-reactive substances|type g' => false, 'self-reactive chemicals|type g' => false, 'flammable liquids|category 4' => false,
+    'skin corrosion|category 1b' => true, 'serious eye damage/eye irritation|category 2b' => false];
+const O_CODE_PICTOGRAM = ['H227' => false, 'H320' => false, 'H314' => true];
+/**
+ * S9: whether "No GHS pictograms required." prints (LabelNoHazardsTest checks the note itself): no pictogram code, and
+ * the product is not classified, or it has a hazard class or a hazard statement code and none of its classes and codes
+ * carries a pictogram (a classification with neither, such as a signal word alone, is unknown: no note).
+ */
+$oPictogramNote = static function (array $d) use ($oClassified): bool {
+    $get = static fn(string $k) => $d['sections'][2][$k] ?? $d['hazard_result'][$k] ?? null;
+    if (array_filter((array) ($get('pictograms') ?? []), static fn($c): bool => is_string($c) && trim($c) !== '') !== []) {
+        return false;
+    }
+    if (!$oClassified($d)) {
+        return true;
+    }
+    $any = false;
+    foreach ((array) ($get('hazard_classes') ?? []) as $hc) {
+        $codes = (array) ($hc['h_codes'] ?? []);
+        $known = O_CLASS_PICTOGRAM[mb_strtolower(trim((string) $hc['class']) . '|' . trim((string) ($hc['category'] ?? '')))] ?? null;
+        if (($known ?? ($codes === [])) || array_filter($codes, static fn(string $c): bool => O_CODE_PICTOGRAM[$c] ?? true) !== []) {
+            return false;
+        }
+        $any = true;
+    }
+    foreach ((array) ($get('h_statements') ?? []) as $st) {
+        if (trim((string) ($st['code'] ?? '')) !== '' && (O_CODE_PICTOGRAM[trim((string) $st['code'])] ?? true)) {
+            return false;
+        }
+        $any = $any || trim((string) ($st['code'] ?? '')) !== '';
+    }
+    return $any;
+};
+/**
+ * S9: what follows "Hazard Statements: None required. Precautionary Statements: None required." on a label of $d with no
+ * statements: null when the label has a signal word or a pictogram code (nothing prints); NOT_CLASSIFIED when the product
+ * is not classified; '' when it is classified and it has hazard classes, none of which carries label elements (Type G);
+ * null for any other classified product (lead decision, 2026-12-17: an override class such as "Skin Corrosion | Category
+ * 1B" with the codes left blank, a class with H-codes whose statements are missing: nothing prints, as before).
+ */
+$oNoneTail = static function (array $d) use ($oClassified, $oNoElements): ?string {
+    $get = static fn(string $k) => $d['sections'][2][$k] ?? $d['hazard_result'][$k] ?? null;
+    $codes = array_filter((array) ($get('pictograms') ?? []), static fn($c): bool => is_string($c) && trim($c) !== '');
+    if (trim((string) $get('signal_word')) !== '' || $codes !== []) {
+        return null;
+    }
+    if (!$oClassified($d)) {
+        return NOT_CLASSIFIED;
+    }
+    $classes = (array) ($get('hazard_classes') ?? []);
+    return $classes !== [] && array_filter($classes, static fn(array $hc): bool => !$oNoElements($hc)) === [] ? '' : null;
+};
+/**
+ * What the area prints (S4, S9): ['kind', 'segments' ([bold, text]), 'size',
+ * 'lines'] for hazard / precautionary statement lists as the label service
+ * receives them, frames, the label's size and $noneTail ($oNoneTail()).
+ */
+$oExpect = static function (array $hIn, array $pIn, array $frames, float $base, ?string $noneTail = null) use ($oResolve, $oOnce, $oSentences, $oLines, $oSizes): array {
     [$h, $hMiss] = $oResolve($hIn, 'H');
     [$p, $pMiss] = $oResolve($pIn, 'P');
     $fits = static fn(array $seg): bool => $oLines($seg, $frames, MIN_PT) !== null;
@@ -627,7 +772,19 @@ $oExpect = static function (array $hIn, array $pIn, array $frames, float $base) 
         return $fits($seg) ? $done('c: heading + note', $seg) : $done('c: note alone', [[false, H_NONE]], true);
     }
     if ($p === [] && $pMiss === 0) {
-        return ['kind' => 'none', 'segments' => [], 'size' => 0.0, 'lines' => []];
+        if ($noneTail === null) {
+            return ['kind' => 'none', 'segments' => [], 'size' => 0.0, 'lines' => []];
+        }
+        // S9: the first that fits at 6 pt, sized as S3; never below 6 pt.
+        $both = [[true, H_HEAD], [false, NONE_REQ], [true, P_HEAD], [false, NONE_REQ]];
+        $options = $noneTail === '' ? [] : ['e: none required, not classified' => [[true, H_HEAD], [false, NONE_REQ], [true, P_HEAD], [false, NONE_REQ . ' ' . $noneTail]]];
+        $options += ['e: none required' => $both, 'e: none required, short' => [[false, NONE_SHORT]]];
+        foreach ($options as $kind => $seg) {
+            if ($fits($seg)) {
+                return $done($kind, $seg);
+            }
+        }
+        return ['kind' => 'e: nothing fits', 'segments' => [], 'size' => 0.0, 'lines' => []];
     }
     foreach ($pOptions([]) as [$kind, $seg]) {
         if ($fits($seg)) {
@@ -756,8 +913,11 @@ $legacySpecs = [   // LabelPDFService::LABELS + renderLabel() geometry
     'small' => ['w' => 63.5, 'h' => 39.6875, 'cols' => 3, 'ml' => 9.525, 'mt' => 12.7, 'hs' => 3.175, 'vs' => 3.175, 'pad' => 1.0, 'lot' => 3, 'signal' => 3.5, 'picto' => 5.0, 'gap' => 0.5, 'supplier' => 5],
     'big'   => ['w' => 95.25, 'h' => 61.9125, 'cols' => 2, 'ml' => 11.1125, 'mt' => 11.1125, 'hs' => 3.175, 'vs' => 3.175, 'pad' => 1.5, 'lot' => 4, 'signal' => 5.0, 'picto' => 7.0, 'gap' => 1.0, 'supplier' => 6],
 ];
-/** The legacy statement area of label $k: below the lot line, signal word and pictograms, 1 mm above the supplier line. */
-$legacyFrames = static function (string $size, array $data, bool $private, int $k = 0) use ($legacySpecs): array {
+/**
+ * The legacy statement area of label $k: below the lot line, signal word and pictograms (S9: when "No GHS pictograms
+ * required." prints, $oPictogramNote(), below it: one 6 pt line and the pictograms' gap), 1 mm above the supplier line.
+ */
+$legacyFrames = static function (string $size, array $data, bool $private, int $k = 0) use ($legacySpecs, $oPictogramNote): array {
     $s = $legacySpecs[$size];
     $lx = $s['ml'] + ($k % $s['cols']) * ($s['w'] + $s['hs']);
     $ly = $s['mt'] + intdiv($k, $s['cols']) * ($s['h'] + $s['vs']);
@@ -767,10 +927,13 @@ $legacyFrames = static function (string $size, array $data, bool $private, int $
     if (($sec2['signal_word'] ?? $data['hazard_result']['signal_word'] ?? null)) {
         $y += $s['signal'];
     }
-    $n = count(array_filter($sec2['pictograms'] ?? [], static fn(string $c): bool => PictogramHelper::getPngPath($c) !== ''));
+    $codes = $sec2['pictograms'] ?? $data['hazard_result']['pictograms'] ?? [];
+    $n = count(array_filter($codes, static fn(string $c): bool => PictogramHelper::getPngPath($c) !== ''));
     if ($n > 0) {
         $perRow = max(1, (int) floor(($innerW + $s['gap']) / ($s['picto'] + $s['gap'])));
         $y += (int) ceil($n / $perRow) * ($s['picto'] + $s['gap']);
+    } elseif ($oPictogramNote($data)) {
+        $y += MIN_PT / K * RATIO + $s['gap'];
     }
     $bottom = $ly + $s['h'] - $s['pad'] - ($private ? 0 : $s['supplier']) - 1;
     return [[['x' => $lx + $s['pad'], 'y' => $y, 'w' => $innerW, 'h' => $bottom - $y]], 6.0];
@@ -840,7 +1003,7 @@ $fg = ['product_code' => 'TEST-001', 'description' => 'Smoke Test Ink', 'id' => 
 $hOf = static fn(array $d): array => LabelPDFService::labelHazardStatements($d['sections'][2], $d['hazard_result'] ?? []);
 $pOf = static fn(array $d): array => $d['sections'][2]['p_statements'] ?? $d['hazard_result']['p_statements'] ?? [];
 /** Render one label (or $qty) and read it: ['doc', 'frames', 'expect', 'runs', 'want']. */
-$render = static function (string $layout, array $data, int $qty = 1, bool $private = false) use ($templates, $fg, $templateFrames, $legacyFrames, $oExpect, $hOf, $pOf, $placedRuns, $areaRuns): array {
+$render = static function (string $layout, array $data, int $qty = 1, bool $private = false) use ($templates, $fg, $templateFrames, $legacyFrames, $oExpect, $oNoneTail, $hOf, $pOf, $placedRuns, $areaRuns): array {
     $svc = new LabelPDFService();
     if (str_starts_with($layout, 'legacy-')) {
         $size = substr($layout, 7);
@@ -850,7 +1013,7 @@ $render = static function (string $layout, array $data, int $qty = 1, bool $priv
         $doc = PdfText::fromString($svc->generateFromTemplate($data, $fg, '240002', $templates[$layout], $qty, '1 kg', $private, 'none'));
         [$frames, $base] = $templateFrames($templates[$layout]);
     }
-    $expect = $oExpect($hOf($data), $pOf($data), $frames, $base);
+    $expect = $oExpect($hOf($data), $pOf($data), $frames, $base, $oNoneTail($data));
     return ['doc' => $doc, 'frames' => $frames, 'expect' => $expect, 'runs' => $areaRuns($doc, $frames), 'want' => $placedRuns($expect, $frames), 'svc' => $svc];
 };
 
@@ -907,6 +1070,23 @@ foreach (\SDS\Services\GHSHazardData::HAZARD_CLASSIFICATIONS as $e) {
     }
 }
 check($noText === [], 'every H and P code (combined ones too) of GHSHazardData has words', array_values(array_unique($noText)));
+$noH = array_keys(array_filter(\SDS\Services\GHSHazardData::HAZARD_CLASSIFICATIONS, static fn(array $e): bool => ($e['h_codes'] ?? []) === []));
+$oTable = [];
+foreach (\SDS\Services\GHSHazardData::HAZARD_CLASSIFICATIONS as $e) {
+    $key = mb_strtolower($e['class'] . '|' . $e['category']);
+    foreach (O_CLASS_PICTOGRAM as $k => $want) {
+        if ($key === $k && ($e['pictograms'] !== []) !== $want) {
+            $oTable[] = $k;
+        }
+    }
+    foreach ($e['h_codes'] as $c) {
+        if (isset(O_CODE_PICTOGRAM[$c]) && ($e['pictograms'] !== []) !== O_CODE_PICTOGRAM[$c]) {
+            $oTable[] = $c;
+        }
+    }
+}
+check($noH === [] && $oTable === [], 'S9 oracle: every GHSHazardData category carries an H-code (only Type G, which it does not list, has no label elements); '
+    . 'the hand-written pictogram table agrees with it', ['no H-code' => $noH, 'table' => $oTable]);
 
 // ---------------------------------------------------------------------
 echo "\nb. Every render against the oracle (S2-S6: text, order, size, lines, positions)\n";
@@ -919,6 +1099,14 @@ foreach ($layouts as $layout) {
     foreach ($fixtures as $fname => $data) {
         $private = str_ends_with($layout, '-pl');
         $r = $render($private ? substr($layout, 0, -3) : $layout, $data, 1, $private);
+        // Kept for the checks below without the service (its memo caches),
+        // and the S9 label-element fixtures as their text only: the test
+        // stays inside PHP's default 128 MB.
+        unset($r['svc']);
+        if (in_array($fname, ['ovSkin1B', 'eye2bCodes', 'typeGOsha', 'swOnly'], true)) {
+            $r['text'] = $r['doc']->text(1);
+            unset($r['doc']);
+        }
         $all[$layout][$fname] = $r;
         $kinds[preg_replace('/\d+/', 'n', $r['expect']['kind'])] = true;
         $diff = $compareRuns($r['runs'], $r['want']);
@@ -931,8 +1119,9 @@ foreach ($layouts as $layout) {
 }
 ksort($kinds);
 $wantKinds = ['a: all H only', 'a: all H, P all', 'a: all H, P n', 'a: all H, P heading + none', 'a: all H, P none, no heading', 'b: n H', 'c: heading + note', 'c: note alone',
-              'd: P all', 'd: P n', 'd: note alone', 'none'];
-check(array_diff($wantKinds, array_keys($kinds)) === [], 'the renders cover every content rule of S4 (a. all P / some / heading + note / note / none, b., c. heading + note / note alone, d., no statements)',
+              'd: P all', 'd: P n', 'd: note alone', 'none', 'e: none required, not classified', 'e: none required'];
+check(array_diff($wantKinds, array_keys($kinds)) === [], 'the renders cover every content rule of S4 (a. all P / some / heading + note / note / none, b., c. heading + note / note alone, d., no statements) '
+    . 'and S9 (not classified, classified with no label elements)',
     ['missing' => array_values(array_diff($wantKinds, array_keys($kinds))), 'seen' => array_keys($kinds)]);
 
 // ---------------------------------------------------------------------
@@ -992,7 +1181,75 @@ check(str_starts_with($text($r), 'Precautionary Statements: Wash hands') && !str
     'S4d no hazard statements: no "Hazard Statements:"; the precautionary statements start the paragraph', $text($r));
 $r = $all['MICRO']['PonlyLong'];
 check($text($r) === P_NONE, 'S4d fields too small: "See SDS for precautionary statements and more information." alone', $text($r));
-check($all['OL800WX']['none']['runs'] === [] && $all['legacy-big']['none']['runs'] === [], 'no statements at all: nothing printed, no headings');
+check($all['OL800WX']['none']['runs'] === [] && $all['legacy-big']['none']['runs'] === [],
+    'no statements at all on a label with a signal word and pictograms: nothing printed, no headings (S9: "None required" would contradict them)');
+// S9 (owner, 2026-12-17): the owner's wording, hand-written.
+$ncText = 'Hazard Statements: None required. Precautionary Statements: None required. Not classified as hazardous under OSHA HazCom 2024 (29 CFR 1910.1200).';
+$s9Bad = [];
+foreach (['OL575WR', 'OL800WX', 'OL2097WR', 'OL835', 'legacy-big', 'legacy-small', 'legacy-small-pl', 'SIDE', 'COLUMNS', 'ONLYP', 'REVERSEDGAP', 'STMTOLD'] as $layout) {
+    $r = $all[$layout]['nohaz'];
+    $t = $plain($r['runs']);
+    // The bold words (a heading may wrap onto the next line).
+    $bold = $plain(array_values(array_filter($r['runs'], $isBold)));
+    if ($t !== $ncText || $bold !== H_HEAD . ' ' . P_HEAD || ($r['runs'][0]['size'] ?? 0) < MIN_PT || $compareRuns($r['runs'], $r['want']) !== []) {
+        $s9Bad[$layout] = [$t, $bold, $r['runs'][0]['size'] ?? null];
+    }
+}
+check($s9Bad === [], 'S9 not classified (stock templates, legacy big / small / private label, user templates incl. two linked fields): "' . $ncText . '", only the two headings bold, 6 pt or more', $s9Bad);
+$r = $all['OL575WR']['nohaz'];
+check(($r['runs'][0]['size'] ?? 0) === 7.0 && $all['legacy-small']['nohaz']['runs'][0]['size'] === 6.0, 'S9 at the label size: 7 pt on OL575WR, 6 pt on the legacy sheets');
+$r = $all['COLUMNS']['nohaz'];
+check(count(array_unique(array_column($r['want'], 'frame'))) === 2 && $compareRuns($r['runs'], $r['want']) === [],
+    'S9 two linked fields (COLUMNS): the wording fills the hazard field and continues in the precautionary field, as the oracle places it', array_column($r['want'], 'frame'));
+$s9Classified = [];
+foreach (['OL575WR', 'OL800WX', 'OL2097WR', 'OL835', 'legacy-big', 'legacy-small'] as $layout) {
+    foreach (['typeG', 'typeGOsha'] as $fname) {
+        $t = $plain($all[$layout][$fname]['runs']);
+        if ($t !== 'Hazard Statements: None required. Precautionary Statements: None required.') {
+            $s9Classified["{$layout}/{$fname}"] = $t;
+        }
+    }
+}
+check($s9Classified === [], 'S9 classified in a class with no label elements (Self-Reactive Type G; also under the OSHA name "Self-reactive chemicals"): "None required" for both, '
+    . 'no OSHA sentence', $s9Classified);
+$r = $all['OL800WX']['h227'];
+check(str_starts_with($plain($r['runs']), 'Hazard Statements: Combustible liquid. Precautionary Statements: Keep away from heat') && !str_contains($plain($r['runs']), 'None required'),
+    'S9 H227 alone (statements, no pictogram): the statements, as before (no "None required")', $plain($r['runs']));
+// Lead decision, 2026-12-17: never "None required" where the classification carries label elements.
+$s9Elements = [];
+foreach ($layouts as $layout) {
+    foreach (['ovSkin1B', 'eye2bCodes', 'swOnly'] as $fname) {
+        $r = $all[$layout][$fname];
+        if ($r['runs'] !== [] || $r['expect']['kind'] !== 'none' || str_contains($r['text'], 'None required') || str_contains($r['text'], 'Not classified')) {
+            $s9Elements["{$layout}/{$fname}"] = [$r['expect']['kind'], $plain($r['runs'])];
+        }
+    }
+}
+check($s9Elements === [], 'S9 a classification with label elements and no statements (override "Skin Corrosion | Category 1B" with the codes left blank; a class with H320 and no statement; '
+    . 'an override with only a signal word): nothing in the statement area, no "None required", no OSHA sentence (every layout)', array_slice($s9Elements, 0, 3, true));
+$s9Note = [];
+foreach ($layouts as $layout) {
+    $typeGNote = str_contains($all[$layout]['typeG']['doc']->text(1), 'No GHS pictograms required.');
+    if (str_contains($all[$layout]['swOnly']['text'], 'No GHS pictograms required.')) {
+        $s9Note[] = "{$layout}/swOnly";
+    }
+    if (str_contains($all[$layout]['typeGOsha']['text'], 'No GHS pictograms required.') !== $typeGNote
+        || ($typeGNote === false && in_array($layout, ['OL575WR', 'OL800WX', 'OL2097WR', 'OL835', 'legacy-big', 'legacy-small'], true))) {
+        $s9Note[] = "{$layout}/typeGOsha";
+    }
+}
+check($s9Note === [], 'S9 "No GHS pictograms required.": not for a classification with no hazard class and no H-code (an override with only a signal word: DANGER alone); '
+    . 'Type G under the OSHA name as under its own (on the stock templates and legacy sheets: the note) (every layout)', $s9Note);
+$legacyNote = [];
+foreach (['legacy-big', 'legacy-small', 'legacy-small-pl'] as $layout) {
+    foreach (['ovSkin1B' => false, 'eye2bCodes' => true, 'nohaz' => true, 'h227' => true, 'swOnly' => false, 'typeGOsha' => true] as $fname => $note) {
+        if (str_contains($all[$layout][$fname]['text'] ?? $all[$layout][$fname]['doc']->text(1), 'No GHS pictograms required.') !== $note) {
+            $legacyNote[] = "{$layout}/{$fname}";
+        }
+    }
+}
+check($legacyNote === [], 'S9 legacy statement area: below "No GHS pictograms required." only where it prints (not classified, H227, Eye Irritation 2B, Type G), else where the pictograms go, '
+    . 'as before (Skin Corrosion 1B, a signal word alone)', $legacyNote);
 $r = $all['OL800WX']['dustCrowded'];
 check(str_starts_with($text($r), 'Hazard Statements: May form combustible dust concentrations in air. Causes serious eye damage. ') && str_ends_with($text($r), '. ' . H_MORE),
     'S4 code-less statement (OSHA Combustible Dust) first and kept when the others are cut', $text($r));
@@ -1161,7 +1418,7 @@ check($frameCount === [], 'S1: one frame for the stock templates (two old fields
 $glyphBox = static fn(array $r): array => [$r['x'], $r['y'] - 0.718 * $r['size'] * 25.4 / 72, $r['x2'], $r['y'] + 0.207 * $r['size'] * 25.4 / 72];
 $overprints = [];
 foreach (array_keys($templates) as $layout) {
-    foreach (['danger', 'crowded'] as $fname) {
+    foreach (['danger', 'crowded', 'nohaz', 'h227'] as $fname) {
         $runs = array_values(array_filter($all[$layout][$fname]['doc']->runs(1), static fn(array $r): bool => !$r['invisible'] && trim($r['text']) !== ''));
         for ($i = 0; $i < count($runs); $i++) {
             for ($j = $i + 1; $j < count($runs); $j++) {
@@ -1175,7 +1432,7 @@ foreach (array_keys($templates) as $layout) {
         }
     }
 }
-check($overprints === [], 'no text prints over other text, on every template (stock and user; danger and crowded)', array_slice($overprints, 0, 3, true));
+check($overprints === [], 'no text prints over other text, on every template (stock and user; danger, crowded, and S9 not classified and H227 alone with "No GHS pictograms required.")', array_slice($overprints, 0, 3, true));
 // The reach LabelTemplate::printReach() gives the lines that print past their field (the merge keeps clear of it), against
 // where they print: lot number, net weight and signal word fields 1-12 mm high, template fonts 6-18 pt, Danger and Warning.
 // Ink (ascender to descender) never above the field's top; at most max(height, LINE_FLOOR_MM) below it, the signal word
@@ -1360,7 +1617,8 @@ $dupSentences = [];
 foreach ($all as $layout => $byFixture) {
     foreach ($byFixture as $fname => $r) {
         $body = str_replace([H_HEAD, P_HEAD], '', $plain($r['runs']));
-        $sentences = array_filter(array_map(static fn(string $s): string => mb_strtolower(trim($s)), preg_split('/(?<=[.!?])\s+/', $body)), static fn(string $s): bool => $s !== '' && !str_starts_with($s, 'see sds'));
+        // S9's "None required." follows each heading.
+        $sentences = array_filter(array_map(static fn(string $s): string => mb_strtolower(trim($s)), preg_split('/(?<=[.!?])\s+/', $body)), static fn(string $s): bool => $s !== '' && !str_starts_with($s, 'see sds') && $s !== 'none required.');
         $twice = array_keys(array_filter(array_count_values($sentences), static fn(int $c): bool => $c > 1));
         // The sub-code fixture prints two sub-codes whose GHS texts share a
         // sentence; the unicode fixture repeats words in one statement and

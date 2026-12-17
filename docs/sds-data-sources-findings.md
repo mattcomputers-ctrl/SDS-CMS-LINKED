@@ -672,7 +672,7 @@ publish-worker uses gmdate('Y-m-d'), taken once, for FG, alias and resale items,
 - **Decision:** #41, #33
 - **Where:** `src/Services/SDSGenerator.php:592-604; src/Controllers/SDSController.php:1018-1023; src/Helpers/functions.php:278-282`
 
-FG alias publishers pass the raw aliases.customer_code, so the footer and Title read 'BK1080-5G' while the file is BK1080_v3.pdf. Resale aliases strip the suffix. strip_pack_extension also cuts private-label custom codes such as 'ABC-123' at the first hyphen in file names. createAliasVariant does not rerun AbbreviationService, so alias-only terms go undefined.
+(History, 2026-10; since 2026-12-15 codes are printed and named without their pack size by sds_pack_code() and names people see are BK1080_SDS.pdf.) FG alias publishers pass the raw aliases.customer_code, so the footer and Title read 'BK1080-5G' while the file is BK1080_v3.pdf. Resale aliases strip the suffix. strip_pack_extension also cuts private-label custom codes such as 'ABC-123' at the first hyphen in file names. createAliasVariant does not rerun AbbreviationService, so alias-only terms go undefined.
 
 **Suggested fix:** Decide whether the pack code belongs on the sheet and apply one rule everywhere, without stripping PL custom codes. Call AbbreviationService::build in createAliasVariant.
 

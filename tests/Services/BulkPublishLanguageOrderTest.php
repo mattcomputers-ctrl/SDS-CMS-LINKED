@@ -11,7 +11,8 @@
  *      worker, every batch sorted by language (stable), private-label items
  *      with English, nothing lost or duplicated, batches balanced;
  *   c. missingLanguages(): a current version missing languages (a stopped or
- *      killed run) is completed at the same version; retired sheets stay retired;
+ *      killed run) is completed at the same version; a deleted sheet counts
+ *      as missing and is published again (owner, 2026-12-15);
  *   d. the runner, eligibility, work-item builder and worker are wired to it.
  *
  * Run:
@@ -233,9 +234,13 @@ check(BP::missingLanguages([], $languages) === null, 'never published: not a com
 check(BP::missingLanguages(['en' => $v(4), 'es' => $v(4), 'fr' => $v(3), 'de' => $v(3)], $languages) === ['version' => 4, 'missing' => ['fr', 'de']],
     'run stopped after Spanish: French and German completed at version 4', BP::missingLanguages(['en' => $v(4), 'es' => $v(4), 'fr' => $v(3), 'de' => $v(3)], $languages));
 check(BP::missingLanguages(['en' => $v(4)], $languages) === ['version' => 4, 'missing' => ['es', 'fr', 'de']], 'languages never published at all are missing too');
-check(BP::missingLanguages(['en' => $v(4), 'es' => $v(4), 'fr' => $v(4), 'de' => $v(3, 4)], $languages) === null, 'German v4 retired on purpose (deleted row): stays retired');
+check(BP::missingLanguages(['en' => $v(4), 'es' => $v(4), 'fr' => $v(4), 'de' => $v(3, 4)], $languages) === ['version' => 4, 'missing' => ['de']],
+    'German v4 deleted on Admin > SDS Versions: missing, published again at v4 (owner, 2026-12-15: no retired languages)');
 check(BP::missingLanguages(['en' => $v(4), 'es' => $v(4), 'fr' => $v(4), 'de' => $v(4), 'it' => $v(9)], $languages) === null, 'a language no longer configured is ignored');
-check(BP::missingLanguages(['en' => $v(null, 5), 'es' => $v(4), 'fr' => $v(4), 'de' => $v(4)], $languages) === null, 'current version = highest live version (a fully retired v5 does not count)');
+check(BP::missingLanguages(['en' => $v(null, 5), 'es' => $v(4), 'fr' => $v(4), 'de' => $v(4)], $languages) === ['version' => 4, 'missing' => ['en']],
+    'current version = highest live version (a deleted v5 does not count); English with every sheet deleted is missing at v4');
+check(BP::missingLanguages(['en' => $v(4, 5), 'es' => $v(4, 5), 'fr' => $v(4, 5), 'de' => $v(4, 5)], $languages) === null,
+    'a whole version deleted (every language): the version below is current and complete');
 
 echo "\nc2. Freshness from the current version's FIRST sheet (mid-run changes)\n";
 $t = fn (?int $live, ?string $last, ?int $any = null) => ['live' => $live, 'any' => $any ?? $live, 'last' => $last];
@@ -269,7 +274,7 @@ check(!BP::aliasesIncomplete($aliasNew, $since, $languages), 'alias with no shee
 $aliasParallel = [4 => ['en' => $a(2, '2026-10-19 07:59:59'), 'es' => $a(2, '2026-10-19 08:00:01'), 'fr' => $a(2, '2026-10-19 08:00:00'), 'de' => $a(2, '2026-10-19 08:00:02')]];
 check(!BP::aliasesIncomplete($aliasParallel, $since, $languages), 'alias sheets written in parallel at the same version: complete (no endless completion)');
 $aliasRetired = [5 => ['en' => $a(7, '2026-10-19 08:01:00'), 'es' => $a(7, '2026-10-19 10:01:00'), 'fr' => $a(7, '2026-10-19 12:01:00'), 'de' => $a(7, '2026-10-19 11:01:00')]];
-check(!BP::aliasesIncomplete($aliasRetired, $since, $languages), 'a retired alias sheet counts as done (highest version includes retired rows)');
+check(!BP::aliasesIncomplete($aliasRetired, $since, $languages), 'alias at its run version in every language: done (the loaders leave deleted sheets out, so a deleted one shows as a lower version)');
 
 echo "\nc3. Customer auto-send waits for the customer's languages\n";
 use SDS\Services\SDSAutoSendService as AS_;

@@ -13,8 +13,9 @@
  *      rows the 051 backfill could not map to a registry item (expected 0).
  *   3. Items whose latest frozen product_code (private_label_sds.product_code
  *      at the item's highest version) differs from the code the NEXT publish
- *      would print (custom_code -> strip_pack_extension(alias.customer_code)
- *      -> finished_goods.product_code). Informational only. The manufacturer
+ *      would print (custom_code -> sds_pack_code(alias.customer_code)
+ *      -> sds_pack_code(finished_goods.product_code); the pack extension
+ *      list on Admin > Settings). Informational only. The manufacturer
  *      page shows the frozen code as a muted "printed as X" note but does
  *      NOT flag these items stale: staleness rule (b) is timestamp-based
  *      (private_label_items.updated_at > the latest row's created_at) and
@@ -198,10 +199,10 @@ try {
                 $liveCode   = $customCode;
                 $liveSource = 'custom';
             } elseif ($r['alias_id'] !== null && $aliasCode !== '') {
-                $liveCode   = strip_pack_extension($aliasCode);
+                $liveCode   = sds_pack_code($aliasCode);
                 $liveSource = 'shared_alias';
             } else {
-                $liveCode   = (string) $r['fg_product_code'];
+                $liveCode   = sds_pack_code((string) $r['fg_product_code']);
                 $liveSource = 'base';
             }
 

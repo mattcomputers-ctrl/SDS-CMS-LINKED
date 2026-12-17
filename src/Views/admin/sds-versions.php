@@ -1,5 +1,7 @@
 <?php include dirname(__DIR__) . '/layouts/main.php'; ?>
 
+<p class="text-muted mb-1">Delete hides a sheet; Restore brings it back. Bulk SDS Publish treats a deleted sheet of a product's current version as missing: its next run publishes that language again (when it can publish the product). Once it has, Restore is refused for the deleted sheet, so there are never two live sheets of one version. The sheet published again keeps its version number. When the deleted sheet is the English one, a customer who already had that version is sent it again with their next shipment. A Spanish, French or German sheet that bulk publish publishes again is not sent again. An alias sheet still missing a language when it ships is published again by the send itself, as a new version in every language, and is sent.</p>
+
 <div class="toolbar">
     <form method="GET" action="/admin/sds-versions" class="search-form">
         <input type="text" name="search" value="<?= e($search ?? '') ?>" placeholder="Search by product code, alias, or description...">
@@ -40,7 +42,7 @@
                 <?php else: ?>
                     <a href="/sds/version/<?= (int) $v['id'] ?>/trace" class="btn btn-sm btn-outline">Trace</a>
                     <form method="POST" action="/admin/sds-versions/<?= (int) $v['id'] ?>/delete" class="inline-form"
-                          onsubmit="return confirm('Soft-delete this SDS version?')">
+                          onsubmit="return confirm('Soft-delete this SDS version? If it is a current sheet, the next bulk publish publishes this language again.')">
                         <?= csrf_field() ?>
                         <button type="submit" class="btn btn-sm btn-danger">Delete</button>
                     </form>

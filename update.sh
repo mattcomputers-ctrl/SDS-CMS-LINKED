@@ -645,6 +645,26 @@ if [ -f "$INSTALL_DIR/scripts/convert-label-statement-fields.php" ]; then
 fi
 
 # ============================================================
+# Step 8c: Alias codes without pack sizes (2026-12-17)
+# ============================================================
+# Each alias's code without its pack size (aliases.customer_code_base,
+# migration 074), worked out with the pack extension list on Admin >
+# Settings. Pack sizes of one alias share one SDS; two alias codes are two
+# products. Migration 074 fills the column in SQL; this makes the PHP rule
+# the one that counts. Safe to re-run (only aliases that differ are written).
+if [ -f "$INSTALL_DIR/scripts/refresh-alias-code-bases.php" ]; then
+    print_step "Step 8c: Alias codes without pack sizes..."
+    COMPOSER_ALLOW_SUPERUSER=1 php "$INSTALL_DIR/scripts/refresh-alias-code-bases.php" 2>&1 | while IFS= read -r line; do
+        echo "  $line"
+    done
+    if [ "${PIPESTATUS[0]}" -eq 0 ]; then
+        print_success "Alias codes checked."
+    else
+        print_warn "Alias codes not refreshed (the update continues). Fix the error above, then run: sudo -u www-data php $INSTALL_DIR/scripts/refresh-alias-code-bases.php"
+    fi
+fi
+
+# ============================================================
 # Step 9: Fix file permissions
 # ============================================================
 print_header "Step 9: Setting File Permissions"

@@ -345,6 +345,13 @@ class App
         $router->post('/sds-send-queue/recheck',       'SDSSendQueueController@recheck');
         $router->post('/sds-send-queue/send-ready',    'SDSSendQueueController@sendReady');
         $router->post('/sds-send-queue/{id}/dismiss',  'SDSSendQueueController@dismiss');
+        // "No SDS required" for any shipped item (owner, 2026-12-17; migration 075)
+        $router->post('/sds-send-queue/{id}/no-sds-required',      'SDSSendQueueController@markNoSdsRequired');
+        $router->get('/sds-send-queue/no-sds-items',               'NoSdsItemsController@index');
+        $router->post('/sds-send-queue/no-sds-items',              'NoSdsItemsController@add');
+        $router->post('/sds-send-queue/no-sds-items/{id}/remove',  'NoSdsItemsController@remove');
+        // A raw material's own flag, cleared from the same list (owner, 2026-12-17)
+        $router->post('/sds-send-queue/no-sds-items/raw-material/{id}/remove', 'NoSdsItemsController@removeRawMaterial');
 
         // ── Stale RM SDS ──────────────────────────────────────
         $router->get('/stale-rm-sds',                                   'StaleRmSdsController@index');

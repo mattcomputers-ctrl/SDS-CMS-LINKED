@@ -261,7 +261,8 @@ echo "\nShared helpers\n";
 $bases = fn_body($model, 'public static function sdsNotRequiredBases(');
 check(str_contains($bases, 'SELECT MIN(id) AS rep_id') && str_contains($bases, "GROUP BY SUBSTRING_INDEX(internal_code, '-', 1)") && str_contains($bases, 'rep.rep_id = rm.id'), 'sdsNotRequiredBases(): representative = lowest id per base (AliasResolver rule)');
 check(str_contains($bases, 'WHERE rm.sds_not_required = 1'), 'sdsNotRequiredBases(): the representative\'s own flag');
-check(str_contains($bases, 'AND NOT EXISTS (') && str_contains($bases, 'f.is_current = 1') && str_contains($bases, "fg.product_code = SUBSTRING_INDEX(rm.internal_code, '-', 1)"), 'sdsNotRequiredBases(): never a finished good with a current formula');
+check(str_contains($bases, 'AND NOT EXISTS (') && str_contains($bases, 'f.is_current = 1') && str_contains($bases, "SUBSTRING_INDEX(fg.product_code, '-', 1) = SUBSTRING_INDEX(rm.internal_code, '-', 1)"),
+    'sdsNotRequiredBases(): never a finished good with a current formula (its code, or its code before the first hyphen: E6391-50 has the base E6391)');
 check(str_contains($bases, 'catch (\Throwable $e)') && str_contains($bases, 'return [];') && str_contains($bases, 'self::baseKey('), 'sdsNotRequiredBases(): [] before 064, keys from baseKey()');
 check(str_contains(fn_body($model, 'public static function sqlNeedsSds('), "? \"{\$alias}.sds_not_required = 0\" : '1=1'"), "sqlNeedsSds(): '1=1' before 064");
 check(str_contains(fn_body($model, 'public static function sqlNoSdsRequired('), "? \"{\$alias}.sds_not_required = 1\" : '1=0'"), "sqlNoSdsRequired(): '1=0' before 064");
@@ -349,9 +350,10 @@ echo "\nGHS labels\n";
 $lc = $src('src/Controllers/LabelController.php');
 $li = fn_body($lc, 'public function index()');
 check(str_contains($li, '$noSdsBases = \SDS\Models\RawMaterial::sdsNotRequiredBases($db);'), 'picker loads sdsNotRequiredBases() once');
-check(str_contains($li, "isset(\$noSdsBases[\\SDS\\Models\\RawMaterial::baseKey((string) \$a['internal_code_base'])])"), 'picker leaves out aliases whose base is flagged');
-check(str_contains($li, 'isset($noSdsBases[\SDS\Models\RawMaterial::baseKey($code)])'), 'picker leaves out flagged raw materials');
-check(substr_count($lc, "'rm_id'        => \$rmId,") === 2 && str_contains($lc, "resaleAutoPublishError((int) \$resolved['rm_id']"), 'generate() still refuses through the shared resale gate');
+check(!str_contains($li, 'FROM aliases'), 'picker lists no aliases at all (GHS labels never show an alias, owner 2026-12-17)');
+check(str_contains($li, "isset(\$noSdsBases[\\SDS\\Models\\RawMaterial::baseKey(\$entry['resale_code'])])") && str_contains($li, '$rmEntries = self::rawMaterialEntries($rawMaterials);'),
+    'picker leaves out flagged raw materials (by their base code, the entry\'s resale code)');
+check(substr_count($lc, "'rm_id'        => \$rmId,") === 1 && str_contains($lc, "resaleAutoPublishError((int) \$resolved['rm_id']"), 'generate() still refuses through the shared resale gate');
 
 echo "\nAuto-send\n";
 $as = $src('src/Services/SDSAutoSendService.php');
@@ -368,11 +370,11 @@ check(str_contains($sfo, "if (\$this->isNoSdsItem(\$itemName, \$fgProductCode)) 
 $gl = fn_body($as, 'private function getLatestPublishedSds(array $fg, string $itemIdentifier)');
 check(before($gl, 'catch (SdsNotRequiredException $e)', 'catch (\Throwable $e)') && str_contains($gl, '$this->aliasNotRequired  = true;'), 'getLatestPublishedSds(): catches SdsNotRequiredException first');
 $noItem = fn_body($as, 'private function isNoSdsItem(string $itemCode, ?string $resolvedBase)');
-check(str_contains($noItem, '\SDS\Models\RawMaterial::sdsNotRequiredBases($this->db)') && str_contains($noItem, '\SDS\Models\RawMaterial::baseKey($base)'), 'isNoSdsItem(): base set + baseKey()');
+check(str_contains($noItem, 'NoSdsItems::bases($this->db)') && str_contains($noItem, '\SDS\Models\RawMaterial::baseKey($base)'), 'isNoSdsItem(): base set (raw-material flag + No SDS required items, migration 075) + baseKey()');
 $retry = fn_body($as, 'private function retryPendingQueue(array &$results)');
 check(before($retry, 'self::dismissNotRequiredPending($this->db);', 'SELECT q.*'), 'retryPendingQueue() dismisses flagged items before retrying');
-$dis = fn_body($as, 'public static function dismissNotRequiredPending(Database $db)');
-check(str_contains($dis, '\SDS\Models\RawMaterial::sdsNotRequiredBases($db)') && str_contains($dis, "WHERE status = 'pending'")
+$dis = fn_body($as, 'public static function dismissNotRequiredPending(Database $db, ?array $onlyKeys = null)');
+check(str_contains($dis, 'NoSdsItems::bases($db)') && str_contains($dis, "WHERE status = 'pending'")
     && str_contains($dis, 'self::resolveProductCode($db, $itemId)') && str_contains($dis, 'self::dismissQueueItemNoSds('), 'dismissNotRequiredPending(): pending rows, same resolver, shared dismiss');
 $one = fn_body($as, 'public static function dismissQueueItemNoSds(');
 check(str_contains($one, "'status'      => 'dismissed'") && str_contains($one, "\"id = ? AND status = 'pending'\"")
@@ -421,20 +423,23 @@ check(str_contains($src('cron/cms-sync.php'), "\$results['rm_flagged_in_formula'
 echo "\nReports\n";
 $rp = $src('src/Controllers/ReportController.php');
 $ross = fn_body($rp, 'private function buildRossData()');
-check(str_contains($ross, '$noSdsBases = RawMaterial::sdsNotRequiredBases($db);') && before($ross, 'if (isset($noSdsBases[RawMaterial::baseKey($code)])) {', '$totalLbs += $lbs;'), 'Ross: flagged direct consumption left out before total lbs');
+$rossSkip = fn_body($rp, 'private static function withoutNoSdsConsumption(');
+check(str_contains($rossSkip, '$noSdsBases = NoSdsItems::bases($db);') && str_contains($rossSkip, "!isset(\$noSdsBases[RawMaterial::baseKey((string) (\$row['ItemCode'] ?? ''))])")
+    && before($ross, '$consumed = self::withoutNoSdsConsumption($db, $consumed);', '$totalLbs += $lbs;'), 'Ross: flagged direct consumption left out before total lbs');
 check(str_contains($ross, "if (\$rm !== null && \$rm['no_sds']) {"), 'Ross: a flagged formula ingredient with no data is not "missing data"');
 $p65 = fn_body($rp, 'private function buildProp65Data()');
-check(str_contains($p65, '$noSdsBases    = RawMaterial::sdsNotRequiredBases($db);') && before($p65, 'if (isset($noSdsBases[RawMaterial::baseKey($productCode)])) {', '$unevaluated[$itemCode] = $description;'), 'Prop 65: flagged items not listed as unevaluated');
+check(str_contains($p65, '$noSdsBases    = NoSdsItems::bases($db);') && before($p65, 'if (isset($noSdsBases[RawMaterial::baseKey($productCode)])) {', '$unevaluated[$itemCode] = $description;'), 'Prop 65: flagged items not listed as unevaluated');
 $hap = fn_body($rp, 'private function buildReportData()');
-check(str_contains($hap, '$noSdsBases    = RawMaterial::sdsNotRequiredBases($db);') && before($hap, 'if (isset($noSdsBases[RawMaterial::baseKey($productCode)])) {', '$totalShippedLbs += $qtyShipped;'), 'HAP/VOC: flagged items left out of lines and totals');
+check(str_contains($hap, '$noSdsBases    = NoSdsItems::bases($db);') && before($hap, 'if (isset($noSdsBases[RawMaterial::baseKey($productCode)])) {', '$totalShippedLbs += $qtyShipped;'), 'HAP/VOC: flagged items left out of lines and totals');
 $zip = fn_body($rp, 'public function exportShippedSds()');
-check(str_contains($zip, 'if (isset($noSdsBases[RawMaterial::baseKey($resolved ?? $this->stripPackExtension($itemName))])) {'), 'shipped-SDS ZIP: flagged items skipped (no _MISSING_ITEMS row)');
+check(str_contains($zip, '= $this->planShippedItems($filtered, $db);')
+    && str_contains(fn_body($rp, 'private function planShippedItems('), 'if (isset($noSdsBases[RawMaterial::baseKey($resolved ?? $this->stripPackExtension($itemName))])) {'), 'shipped-SDS ZIP: flagged items skipped (no _MISSING_ITEMS row)');
 check(before($zip, 'catch (\SDS\Services\SdsNotRequiredException $e)', 'catch (\Throwable $e)'), 'shipped-SDS ZIP: alias refusal skipped silently, caught before \Throwable');
-check(str_contains($src('src/Views/reports/index.php'), 'Items marked No SDS required (not chemicals) are left out'), 'Reports page says so');
+check(str_contains($src('src/Views/reports/index.php'), 'Items marked No SDS required (not chemicals; packaging and services on the'), 'Reports page says so');
 
 echo "\nLookups and badges\n";
 check(str_contains(fn_body($src('src/Models/FinishedGood.php'), 'public static function lookupAllAliases('), 'RawMaterial::sdsNotRequiredBases($db)'), 'Lookup badges aliases of flagged bases');
-check(str_contains(fn_body($src('src/Controllers/AliasController.php'), 'public function index()'), '\SDS\Models\RawMaterial::sdsNotRequiredBases($db)'), 'Product Aliases badges aliases of flagged bases');
+check(str_contains(fn_body($src('src/Controllers/AliasController.php'), 'public function index()'), '\SDS\Services\NoSdsItems::bases($db)'), 'Product Aliases badges aliases of flagged bases (and of No SDS required items)');
 $srv = $src('src/Views/sds-review/index.php');
 check(str_contains($srv, "\$noSds = !empty(\$review['sds_not_required']);") && str_contains($srv, "empty(\$review['unreviewed']) && !\$noSds && empty(\$review['company_emergency_phone_error'])"), 'readiness page hides the Publish form for a flagged item');
 check(str_contains($src('src/Controllers/SDSReviewController.php'), '\SDS\Models\RawMaterial::isSdsNotRequired($r)'), 'readiness search badges flagged items');

@@ -120,9 +120,14 @@ foreach ($workItems as $i => $item) {
     $code     = $item['product_code'];
     $lang     = $item['language'];
     $version  = (int) $item['version'];
+    // 2-year republish (owner, 2026-12-15): own change summary, 'age_due' in
+    // the audit data; the audit action names stay (the housekeeping purge).
+    $ageDue   = !empty($item['age_due']);
 
     // Alias support: items with alias_id get a modified section 1
-    // alias_code is already the base code (pack extension stripped by BulkPublishController)
+    // alias_code is already the code the alias sheet prints (BulkPublishController::
+    // deduplicateAliasesByBaseCode -> AliasPublisher::dedupeRows: pack size cut by the pack extension list);
+    // alias_id and version are the group's sheet owner and next number (AliasPublisher::nextWrite())
     $aliasId          = isset($item['alias_id']) ? (int) $item['alias_id'] : null;
     $aliasCode        = $item['alias_code'] ?? null;
     $aliasDescription = $item['alias_description'] ?? null;
@@ -201,8 +206,9 @@ foreach ($workItems as $i => $item) {
                 $plLangData,
                 (int) $item['source_fg_version'],
                 $userId,
-                'Bulk publish (private label)',
-                'bulk_publish'
+                $ageDue ? \SDS\Controllers\BulkPublishController::AGE_PL_CHANGE_SUMMARY : 'Bulk publish (private label)',
+                'bulk_publish',
+                $ageDue ? ['age_due' => true] : []
             );
             if (!$r['ok']) {
                 throw new \RuntimeException((string) ($r['error'] ?? 'Private label publish failed'));
@@ -237,11 +243,13 @@ foreach ($workItems as $i => $item) {
         // source's later languages publish hours after its first. A manual
         // publish in between already wrote a newer version for this sheet:
         // skip quietly (progress advances, not failed), never write an older one.
-        $supRow = $aliasId !== null
-            ? $db->fetch("SELECT MAX(version) AS v FROM sds_versions WHERE alias_id = ? AND language = ? AND status = 'published'", [$aliasId, $lang])
-            : ($isResale
-                ? $db->fetch("SELECT MAX(version) AS v FROM sds_versions WHERE raw_material_id = ? AND alias_id IS NULL AND language = ? AND status = 'published'", [$rmId, $lang])
-                : $db->fetch("SELECT MAX(version) AS v FROM sds_versions WHERE finished_good_id = ? AND alias_id IS NULL AND language = ? AND status = 'published'", [$fgId, $lang]));
+        // A deleted sheet (Admin > SDS Versions) does not count (owner,
+        // 2026-12-15): bulk publish publishes that language again. An alias
+        // sheet is judged over its whole group (every member's sheets,
+        // 2026-12-17), as its version was numbered (AliasPublisher::nextWrite()).
+        // One function for base, resale and alias items
+        // (BulkPublishController::publishedVersionFor(), also run by the tests).
+        $supRow = ['v' => \SDS\Controllers\BulkPublishController::publishedVersionFor($item, $db)];
         if ((int) ($supRow['v'] ?? 0) >= $version) {
             writeWorkerProgress($progressFile, $total, $i + 1, $published, $failed, $errors, false);
             continue;
@@ -356,7 +364,10 @@ foreach ($workItems as $i => $item) {
             'published_at'     => $now,
             'snapshot_json'    => \SDS\Services\SDSGenerator::snapshotJson($sdsData),   // finding #70
             'pdf_path'         => $relativePath,
-            'change_summary'   => $isResale ? \SDS\Services\SDSReadinessService::BULK_RESALE_CHANGE_SUMMARY : 'Bulk publish',
+            // Resale keeps its constant also for the 2-year republish: any other
+            // summary counts as published by hand (SDSReadinessService).
+            'change_summary'   => $isResale ? \SDS\Services\SDSReadinessService::BULK_RESALE_CHANGE_SUMMARY
+                : ($ageDue ? \SDS\Controllers\BulkPublishController::AGE_CHANGE_SUMMARY : 'Bulk publish'),
             'created_by'       => $userId,
         ];
 
@@ -390,6 +401,9 @@ foreach ($workItems as $i => $item) {
         if ($aliasId !== null) {
             $auditData['alias_id']   = $aliasId;
             $auditData['alias_code'] = $aliasCode;
+        }
+        if ($ageDue) {
+            $auditData['age_due'] = true;
         }
 
         $auditKey = $isResale ? (string) $rmId : (string) $fgId;

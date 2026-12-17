@@ -38,7 +38,9 @@ use SDS\Models\FinishedGood;
  * pending queue rows for such items are dismissed (dismissNotRequiredPending).
  * The flag is checked only where this service's own resolver found no
  * finished good, on the base that resolver produced, so a finished good with
- * a current formula is never affected.
+ * a current formula is never affected. Owner, 2026-12-17 (migration 075): the
+ * same for any shipped item on the "No SDS required items" list (packaging,
+ * services): NoSdsItems::bases() is the raw-material flag and the list.
  */
 class SDSAutoSendService
 {
@@ -71,7 +73,7 @@ class SDSAutoSendService
     /** Named lock held by one auto-send at a time (two hourly syncs must not email the same shipments). */
     public const SEND_LOCK = 'sds_auto_send';
 
-    /** RawMaterial::sdsNotRequiredBases(), loaded once per run (migration 064). */
+    /** NoSdsItems::bases() (raw-material flag + list), loaded once per run (migrations 064, 075). */
     private ?array $noSdsBases = null;
 
     /** @var array<string,bool> item code + resolved base => base marked No SDS required (per run). */
@@ -130,6 +132,9 @@ class SDSAutoSendService
 
         try {
             $this->resetNoSdsCache();
+            // The pack extension list as saved now: a cron process that ran a
+            // bulk publish first may hold one read before a Settings save.
+            PackExtensions::resetCache();
 
             // Phase A: Process shipments not yet examined by auto-send
             $this->processUnsentShipments($results);
@@ -205,6 +210,7 @@ class SDSAutoSendService
         $orders = [];
         $orderQueued = []; // track orders with queued items
         $heldIds = [];     // lines waiting for their product's other languages (stay unprocessed)
+        $planned = [];     // OSHA modes: customer::sendOnceKey => the order that sends it (coveredByEarlierOrder())
 
         foreach ($shipments as $row) {
             $shipTo = $row['ship_to'] ?? '';
@@ -290,6 +296,16 @@ class SDSAutoSendService
             // Group by order: customer + order_number + shipment date
             $orderKey = $customer['id'] . '::' . ($row['order_number'] ?? '') . '::' . ($row['date_shipped'] ?? '');
 
+            // Pack sizes of one product (Y1011-50, Y1011-84) send its sheet
+            // once; lines of different products are all sent (sendOnceKey()).
+            // In the OSHA modes also once across the orders of this run: the
+            // earliest order sends it (coveredByEarlierOrder()).
+            $sendKey = self::sendOnceKey($itemName, $sdsVersion);
+            if (self::coveredByEarlierOrder($planned, $customer, $sendKey, $orderKey) !== null) {
+                $results['skipped']++;
+                continue;
+            }
+
             if (!isset($orders[$orderKey])) {
                 $orders[$orderKey] = [
                     'customer'      => $customer,
@@ -299,21 +315,8 @@ class SDSAutoSendService
                 ];
             }
 
-            // Deduplicate by alias without pack extension — different
-            // pack sizes (Y1011-50, Y1011-84) map to the same SDS.
-            $strippedName = str_contains($itemName, '-') ? substr($itemName, 0, strpos($itemName, '-')) : $itemName;
-            $alreadyInOrder = false;
-            foreach ($orders[$orderKey]['items'] as $existing) {
-                $existingStripped = str_contains($existing['item_identifier'], '-')
-                    ? substr($existing['item_identifier'], 0, strpos($existing['item_identifier'], '-'))
-                    : $existing['item_identifier'];
-                if ($existingStripped === $strippedName) {
-                    $alreadyInOrder = true;
-                    break;
-                }
-            }
-
-            if (!$alreadyInOrder) {
+            if (!isset($orders[$orderKey]['send_keys'][$sendKey])) {
+                $orders[$orderKey]['send_keys'][$sendKey] = true;
                 $orders[$orderKey]['items'][] = [
                     'item_identifier' => $itemName,
                     'fg'              => $fg,
@@ -350,6 +353,17 @@ class SDSAutoSendService
     /**
      * Determine if an SDS should be sent based on the customer's send mode.
      *
+     * A send is found by the shipped code OR by the sheet (owner, 2026-12-17:
+     * "If a product was sent to a customer in multiple different packs, they
+     * should only get one SDS"): the sheet a line resolves to
+     * ($currentSdsVersionId, the English row of the product or alias group)
+     * is shared by the pack sizes of one product, so R1055-84 counts as sent
+     * once R1055-50 brought the same sheet, also when R1055-84 never shipped
+     * before or was not logged (one email logs one line per sheet). Different
+     * products and different alias codes resolve to different sheets and stay
+     * separate (UV49-8500 / UV49-9800, B1876-50 of E5847 / B1876-80 of E4216).
+     * sendLogLookup() builds the query.
+     *
      * @param int $currentSdsVersionId  The sds_versions.id that would be sent
      *                                  (from getLatestPublishedSds). Compared
      *                                  against the last-sent version to detect
@@ -361,31 +375,21 @@ class SDSAutoSendService
         $mode = $customer['sds_send_mode'];
 
         if ($mode === 'every_order') {
-            // Send once per shipment — check if we already sent for
-            // this exact item + shipment date combination.
+            // Send once per shipment — check if we already sent this item,
+            // or the same sheet for another pack size, on this shipment date.
             if ($shipmentDate !== null) {
-                $alreadySent = $this->db->fetch(
-                    "SELECT id FROM sds_send_log
-                     WHERE customer_id = ? AND item_identifier = ? AND shipment_date = ?
-                     LIMIT 1",
-                    [(int) $customer['id'], $itemIdentifier, $shipmentDate]
-                );
-                if ($alreadySent) {
+                [$sql, $params] = self::sendLogLookup((int) $customer['id'], $itemIdentifier, $currentSdsVersionId, $shipmentDate);
+                if ($this->db->fetch($sql, $params)) {
                     return false;
                 }
             }
             return true;
         }
 
-        // Find the last send for this customer + item
-        $lastSend = $this->db->fetch(
-            // Alias `slog` (not `ssl`) — MariaDB parses `ssl` as a keyword
-            "SELECT slog.sent_at, slog.sds_version_id
-             FROM sds_send_log slog
-             WHERE slog.customer_id = ? AND slog.item_identifier = ?
-             ORDER BY slog.sent_at DESC LIMIT 1",
-            [(int) $customer['id'], $itemIdentifier]
-        );
+        // Find the last send for this customer of this item, or of the sheet
+        // it resolves to (another pack size of the same product).
+        [$sql, $params] = self::sendLogLookup((int) $customer['id'], $itemIdentifier, $currentSdsVersionId);
+        $lastSend = $this->db->fetch($sql, $params);
 
         if ($lastSend === null) {
             return true; // Never sent — first shipment
@@ -408,6 +412,64 @@ class SDSAutoSendService
         }
 
         return false;
+    }
+
+    /**
+     * The sds_send_log query of shouldSend(): the customer's newest send of
+     * $itemIdentifier or of the sheet $sheetId (any code it was logged
+     * under: another pack size of the same product or alias code), on
+     * $shipmentDate when given (every_order mode). Without a sheet id, by the
+     * code alone. Newest first by sent_at, then id (same second).
+     *
+     * @return array{0:string, 1:list<int|string>} SQL and parameters
+     */
+    public static function sendLogLookup(int $customerId, string $itemIdentifier, ?int $sheetId, ?string $shipmentDate = null): array
+    {
+        // Alias `slog` (not `ssl`) — MariaDB parses `ssl` as a keyword
+        $match  = 'slog.item_identifier = ?';
+        $params = [$customerId, $itemIdentifier];
+        if ($sheetId !== null && $sheetId > 0) {
+            $match   .= ' OR slog.sds_version_id = ?';
+            $params[] = $sheetId;
+        }
+        $date = '';
+        if ($shipmentDate !== null) {
+            $date     = ' AND slog.shipment_date = ?';
+            $params[] = $shipmentDate;
+        }
+        return [
+            "SELECT slog.sent_at, slog.sds_version_id
+             FROM sds_send_log slog
+             WHERE slog.customer_id = ? AND ({$match}){$date}
+             ORDER BY slog.sent_at DESC, slog.id DESC LIMIT 1",
+            $params,
+        ];
+    }
+
+    /**
+     * Customers in the OSHA modes get a product's sheet once (owner,
+     * 2026-12-17): every send decision of a run is made before its first
+     * email goes out, so lines of one product in several orders of the run
+     * (processUnsentShipments(), catchUpCustomer(), retryPendingQueue()) would
+     * each pass shouldSend(). The first order that has the line's
+     * sendOnceKey() for this customer sends the sheet; for a later order this
+     * returns that first order's key (the line is covered by it). Null when
+     * the line is the first, or in every_order mode (one per order). Records
+     * the line in $planned.
+     *
+     * @param array<string,string> $planned customer::sendOnceKey => order key (updated)
+     */
+    public static function coveredByEarlierOrder(array &$planned, array $customer, string $sendKey, string $orderKey): ?string
+    {
+        if (($customer['sds_send_mode'] ?? '') === 'every_order') {
+            return null;
+        }
+        $k = (string) ($customer['id'] ?? '') . '::' . $sendKey;
+        if (isset($planned[$k]) && $planned[$k] !== $orderKey) {
+            return $planned[$k];
+        }
+        $planned[$k] = $orderKey;
+        return null;
     }
 
     /**
@@ -557,6 +619,7 @@ class SDSAutoSendService
             // Audit #53 / Q9: alias rows per language from the alias's own
             // sheet (published first when missing); null = not an alias.
             $aliasRows = null;
+            $aliasSheetCode = $alias ? AliasPublisher::printedCode($alias, $this->db) : '';
             if ($alias) {
                 try {
                     $aliasRows = AliasPublisher::ensurePublished((int) $alias['id'], null, 'Auto-published for shipment SDS send', $this->db, $languages);
@@ -593,12 +656,9 @@ class SDSAutoSendService
                 }
                 $seenPdfPaths[$pdfPath] = true;
 
-                // R1055_v3.pdf / R1055_v3_ESP.pdf (owner, 2026-12-14); a
-                // different sheet that would get the same name gets "_2".
-                $attachName = self::uniqueAttachmentName(
-                    self::attachmentName((string) $itemIdentifier, (int) ($langVersion['version'] ?? 0), (string) $lang),
-                    $usedAttachNames
-                );
+                // R1055_SDS.pdf / R1055_ESP_SDS.pdf (owner, 2026-12-15); a
+                // different sheet that would get the same name: R1055_2_SDS.pdf.
+                $attachName = self::attachmentName((string) $itemIdentifier, (string) $lang, $usedAttachNames, $aliasRows === null ? $fg : null, $aliasRows === null ? '' : $aliasSheetCode);
 
                 $attachments[] = ['path' => $pdfPath, 'name' => $attachName];
             }
@@ -606,7 +666,7 @@ class SDSAutoSendService
             // Owner, 2026-12-14: an item with no PDF is reported, never
             // logged as sent (it used to vanish without a trace).
             if (!$itemAttached) {
-                $code = strip_pack_extension((string) $itemIdentifier);
+                $code = PackExtensions::strip((string) $itemIdentifier);
                 $unsent[(string) $itemIdentifier] = $aliasError !== null
                     ? 'Alias SDS could not be published — ' . $aliasError
                     : ($noFileLangs !== []
@@ -703,41 +763,85 @@ class SDSAutoSendService
     }
 
     /**
-     * File name of an SDS PDF attached to a customer email (owner,
-     * 2026-12-14): the item code without its pack extension, then the
-     * sheet's own version and language tag, as in the stored file name
-     * (PDFService::versionedBaseName): R1055_v3.pdf for English,
-     * R1055_v3_ESP.pdf for Spanish. Used by shipment emails and the SDS
-     * send queue.
+     * The key shipment lines are sent once by: in one email, and in the OSHA
+     * modes once per customer across the orders of one run (new shipments,
+     * the customer catch-up, the queue retry: coveredByEarlierOrder(); Send
+     * all on SDSs Not Sent; per shipment date for every_order there). Across
+     * runs shouldSend() finds an earlier send of the same sheet under any
+     * code. It is the shipped code without its pack size
+     * (PackExtensions::strip(), the pack extension list; owner, 2026-12-17)
+     * together with the sheet the line resolves to ($sdsVersion: the row
+     * getLatestPublishedSds() returns, the product's or alias group's
+     * English sheet). Pack sizes of one product (Y1011-50 and Y1011-84, or
+     * UV49-8500-2G and UV49-8500-3G) share both and send the sheet once.
+     * Different aliases are different products: UV49-8500-2G and
+     * UV49-9800-2G are two keys and two sheets (UV49-8500_SDS.pdf,
+     * UV49-9800_SDS.pdf). Two products whose codes are the same without the
+     * pack size (aliases B1876-50 of E5847 and B1876-80 of E4216) resolve to
+     * two sheets, so each is sent, the second named B1876_2_SDS.pdf
+     * (attachmentName()).
      */
-    public static function attachmentName(string $itemCode, int $version, string $lang): string
+    public static function sendOnceKey(string $itemIdentifier, ?array $sdsVersion): string
     {
-        $itemCode = trim($itemCode);
-        $code = (string) preg_replace('/[^a-zA-Z0-9_-]/', '_', strip_pack_extension($itemCode));
-        if ($code === '') {
-            $code = (string) preg_replace('/[^a-zA-Z0-9_-]/', '_', $itemCode);
-        }
-        return PDFService::versionedBaseName($code, $version, $lang) . '.pdf';
+        return PackExtensions::strip($itemIdentifier) . '#' . (int) ($sdsVersion['id'] ?? 0);
     }
 
     /**
-     * $name, or the first free "_2", "_3", ... variant of it (before
-     * ".pdf") when another sheet in the same email already has that name.
-     * The name returned is recorded in $used.
+     * Name of an SDS PDF attached to a customer email (owner, 2026-12-15;
+     * replaces R1055_v3_ESP.pdf of 2026-12-14): the code from fileCode()
+     * (R1055-84 -> R1055), the language tag before "SDS", no version:
+     * R1055_SDS.pdf (English), R1055_ESP_SDS.pdf. A different sheet that
+     * would get the same name in the same email gets R1055_2_SDS.pdf, then
+     * _3 (sds_unique_file_name()); callers attach the same PDF only once (by
+     * path), never dedupe by name. Customers get every new version under the
+     * same name: the version is printed in the PDF and kept in
+     * sds_send_log.sds_version_id. Used by shipment emails and the SDS send
+     * queue.
      *
-     * @param array<string,true> $used names already in the email
+     * @param array<string,true> $used      names already in the email (updated)
+     * @param array|null         $target    the send target whose own sheet is
+     *                                      attached; null for an alias's sheet
+     * @param string             $sheetCode an alias's sheet: the code it prints
+     *                                      (AliasPublisher::printedCode(): the
+     *                                      alias code without its pack size,
+     *                                      UV49-9800 for UV49-9800-2G), used as
+     *                                      is, as on the SDS page.
      */
-    public static function uniqueAttachmentName(string $name, array &$used): string
+    public static function attachmentName(string $itemCode, string $lang, array &$used, ?array $target = null, string $sheetCode = ''): string
     {
-        $hasPdf = str_ends_with(strtolower($name), '.pdf');
-        $stem   = $hasPdf ? substr($name, 0, -4) : $name;
-        $ext    = $hasPdf ? substr($name, -4) : '';
-        $candidate = $name;
-        for ($n = 2; isset($used[$candidate]); $n++) {
-            $candidate = $stem . '_' . $n . $ext;
+        $code = trim($sheetCode) !== '' ? trim($sheetCode) : self::fileCode($itemCode, $target);
+        return sds_unique_file_name($used, $code, $lang);
+    }
+
+    /**
+     * The code an email attachment or Shipped SDS ZIP entry is named with
+     * (owner, 2026-12-15: "The code without the pack extension should be what
+     * is listed in the file name and in the sheet itself"):
+     *   - an alias's sheet ($target null): the shipped alias code without its
+     *     pack size (sds_pack_code(), the pack extension list: UV00-9500-2G ->
+     *     UV00-9500). Callers that know the alias pass
+     *     AliasPublisher::printedCode() to attachmentName(), the same code;
+     *   - a finished good's or resale item's own sheet ($target from
+     *     resolveSendTarget() / sendTargetForCode()): the code that sheet
+     *     prints, so the name matches the sheet and its download name. That
+     *     is the finished good's code, or the resale raw material's code,
+     *     without its pack size. The pack rule is applied once, to that code,
+     *     never to the shipped code: a pack recipe shipped as E6391-50-50
+     *     whose sheet prints E6391 is E6391_SDS.pdf, not E6391-50_SDS.pdf.
+     * Falls back to the shipped code without its pack size when the target
+     * carries no code.
+     */
+    public static function fileCode(string $itemCode, ?array $target = null): string
+    {
+        if ($target !== null) {
+            $own = !empty($target['resale_rm_id'])
+                ? trim((string) ($target['resale_code'] ?? ''))
+                : trim((string) ($target['product_code'] ?? ''));
+            if ($own !== '') {
+                return sds_pack_code($own);
+            }
         }
-        $used[$candidate] = true;
-        return $candidate;
+        return sds_pack_code($itemCode);
     }
 
     /**
@@ -857,21 +961,23 @@ class SDSAutoSendService
             }
 
             $orderKey = $item['customer_id'] . '::retry::' . $item['shipment_date'];
-            $strippedName = str_contains($itemIdentifier, '-') ? substr($itemIdentifier, 0, strpos($itemIdentifier, '-')) : $itemIdentifier;
+            // One email per customer and shipment date, so rows of several
+            // orders meet here: rows of one product (pack sizes) send its
+            // sheet once, rows of different products (another alias code, or
+            // the same code without its pack size on another product) all go
+            // out (sendOnceKey(); CMS has such a pair on one day).
+            $sendKey = self::sendOnceKey($itemIdentifier, $sdsVersion);
 
             // Every decision above is made before any email of this run goes
             // out, so rows for one item on several shipment dates (held until
             // bulk publish could publish it) would each pass shouldSend(). In
             // the OSHA modes the customer needs the sheet once: the earliest
             // row sends it and the later rows are resolved with that email.
-            if (($customer['sds_send_mode'] ?? '') !== 'every_order') {
-                $plannedKey = $item['customer_id'] . '::' . $strippedName;
-                if (isset($planned[$plannedKey]) && $planned[$plannedKey] !== $orderKey) {
-                    $orders[$planned[$plannedKey]]['queue_ids'][] = (int) $item['id'];
-                    $orders[$planned[$plannedKey]]['ids_by_item'][$strippedName][] = (int) $item['id'];
-                    continue;
-                }
-                $planned[$plannedKey] = $orderKey;
+            $firstOrder = self::coveredByEarlierOrder($planned, $customer, $sendKey, $orderKey);
+            if ($firstOrder !== null) {
+                $orders[$firstOrder]['queue_ids'][] = (int) $item['id'];
+                $orders[$firstOrder]['ids_by_item'][$sendKey][] = (int) $item['id'];
+                continue;
             }
 
             if (!isset($orders[$orderKey])) {
@@ -883,26 +989,17 @@ class SDSAutoSendService
                 ];
             }
 
-            $alreadyInOrder = false;
-            foreach ($orders[$orderKey]['items'] as $existing) {
-                $existingStripped = str_contains($existing['item_identifier'], '-')
-                    ? substr($existing['item_identifier'], 0, strpos($existing['item_identifier'], '-'))
-                    : $existing['item_identifier'];
-                if ($existingStripped === $strippedName) {
-                    $alreadyInOrder = true;
-                    break;
-                }
-            }
-
-            if (!$alreadyInOrder) {
+            if (!isset($orders[$orderKey]['send_keys'][$sendKey])) {
+                $orders[$orderKey]['send_keys'][$sendKey] = true;
                 $orders[$orderKey]['items'][] = [
                     'item_identifier' => $itemIdentifier,
                     'fg'              => $fg,
                     'sds_version'     => $sdsVersion,
+                    'send_key'        => $sendKey,
                 ];
             }
             $orders[$orderKey]['queue_ids'][] = (int) $item['id'];
-            $orders[$orderKey]['ids_by_item'][$strippedName][] = (int) $item['id'];
+            $orders[$orderKey]['ids_by_item'][$sendKey][] = (int) $item['id'];
         }
 
         foreach ($orders as $order) {
@@ -927,14 +1024,19 @@ class SDSAutoSendService
             if (count($unsent) < count($order['items'])) {
                 $results['emails_sent']++;
             }
-            $unsentByStripped = [];
-            foreach ($unsent as $identifier => $why) {
-                $unsentByStripped[strip_pack_extension((string) $identifier)] = $why;
+            // sendOrderEmail() reports an item it could not attach by its
+            // identifier; its rows (and the rows it covers) stay pending.
+            $unsentByKey = [];
+            foreach ($order['items'] as $orderItem) {
+                $why = $unsent[(string) $orderItem['item_identifier']] ?? null;
+                if ($why !== null) {
+                    $unsentByKey[(string) $orderItem['send_key']] = $why;
+                }
             }
 
             $now = date('Y-m-d H:i:s');
-            foreach ($order['ids_by_item'] ?? [] as $stripped => $ids) {
-                $why = $unsentByStripped[(string) $stripped] ?? null;
+            foreach ($order['ids_by_item'] ?? [] as $sendKey => $ids) {
+                $why = $unsentByKey[(string) $sendKey] ?? null;
                 foreach ($ids as $qId) {
                     if ($why !== null) {
                         // No PDF for this item: it stays pending with the reason.
@@ -975,7 +1077,10 @@ class SDSAutoSendService
 
         $results = ['emails_sent' => 0, 'queued' => 0, 'skipped' => 0, 'errors' => []];
         $orders = [];
+        $planned = [];   // OSHA modes: customer::sendOnceKey => the order that sends it
         $this->resetNoSdsCache();
+        // The pack extension list as saved now (Admin > Settings).
+        PackExtensions::resetCache();
         // Owner, 2026-12-14: while a bulk publish runs, nothing is sent; the
         // lines are queued and the next auto-send's retry sends them after it.
         $deferForBulk = BulkPublishQueue::isRunning();
@@ -1034,6 +1139,16 @@ class SDSAutoSendService
             }
 
             $orderKey = ($row['order_number'] ?? '') . '::' . ($row['date_shipped'] ?? '');
+
+            // Pack sizes of one product send its sheet once (sendOnceKey()),
+            // and in the OSHA modes once across the customer's orders: the
+            // earliest order sends it (coveredByEarlierOrder()).
+            $sendKey = self::sendOnceKey($itemName, $sdsVersion);
+            if (self::coveredByEarlierOrder($planned, $customer, $sendKey, $orderKey) !== null) {
+                $results['skipped']++;
+                continue;
+            }
+
             if (!isset($orders[$orderKey])) {
                 $orders[$orderKey] = [
                     'customer'     => $customer,
@@ -1043,19 +1158,8 @@ class SDSAutoSendService
                 ];
             }
 
-            $strippedName = str_contains($itemName, '-') ? substr($itemName, 0, strpos($itemName, '-')) : $itemName;
-            $alreadyInOrder = false;
-            foreach ($orders[$orderKey]['items'] as $existing) {
-                $existingStripped = str_contains($existing['item_identifier'], '-')
-                    ? substr($existing['item_identifier'], 0, strpos($existing['item_identifier'], '-'))
-                    : $existing['item_identifier'];
-                if ($existingStripped === $strippedName) {
-                    $alreadyInOrder = true;
-                    break;
-                }
-            }
-
-            if (!$alreadyInOrder) {
+            if (!isset($orders[$orderKey]['send_keys'][$sendKey])) {
+                $orders[$orderKey]['send_keys'][$sendKey] = true;
                 $orders[$orderKey]['items'][] = [
                     'item_identifier' => $itemName,
                     'fg'              => $fg,
@@ -1240,17 +1344,23 @@ class SDSAutoSendService
 
     /**
      * Dismiss pending sds_send_queue rows whose item resolves to a base
-     * marked No SDS required (RawMaterial::sdsNotRequiredBases()). The item
-     * is resolved with this service's own order (resolveProductCode), falling
-     * back to the pack-stripped item code when nothing resolves. A finished
-     * good with a current formula is never in the set. Called by the auto-send
-     * retry, the send queue page and the raw-material flag endpoint.
+     * marked No SDS required (NoSdsItems::bases(): the raw-material flag and
+     * the "No SDS required items" list). The item is resolved with this
+     * service's own order (resolveProductCode), falling back to the
+     * pack-stripped item code when nothing resolves. A finished good with a
+     * current formula is never in the set. Called by the auto-send retry, the
+     * send queue page, the raw-material flag endpoint and a new mark
+     * ($onlyKeys: that mark's key only, so its count is its own).
      *
+     * @param array<string,true>|null $onlyKeys keys (NoSdsItems::key()) to clear; null = every marked key
      * @return int rows dismissed
      */
-    public static function dismissNotRequiredPending(Database $db): int
+    public static function dismissNotRequiredPending(Database $db, ?array $onlyKeys = null): int
     {
-        $bases = \SDS\Models\RawMaterial::sdsNotRequiredBases($db);
+        $bases = NoSdsItems::bases($db);
+        if ($onlyKeys !== null) {
+            $bases = array_intersect_key($bases, $onlyKeys);
+        }
         if ($bases === []) {
             return 0;
         }
@@ -1299,16 +1409,18 @@ class SDSAutoSendService
     }
 
     /**
-     * Is this shipped item a non-chemical? Called only where resolveToProductCode()
-     * found no finished good: $resolvedBase is the code it produced (an alias's
-     * internal_code_base), or null when it found nothing, in which case the
-     * pack-stripped item code is checked. Cached per item code.
+     * Is this shipped item marked No SDS required (a non-chemical raw
+     * material, or an item on the "No SDS required items" list)? Called only
+     * where resolveToProductCode() found no finished good: $resolvedBase is
+     * the code it produced (an alias's internal_code_base), or null when it
+     * found nothing, in which case the pack-stripped item code is checked.
+     * Cached per item code.
      */
     private function isNoSdsItem(string $itemCode, ?string $resolvedBase): bool
     {
         $key = $itemCode . '|' . ($resolvedBase ?? '');
         if (!array_key_exists($key, $this->noSdsItemCache)) {
-            $this->noSdsBases ??= \SDS\Models\RawMaterial::sdsNotRequiredBases($this->db);
+            $this->noSdsBases ??= NoSdsItems::bases($this->db);
             $base = $resolvedBase ?? AliasResolver::stripPack(trim($itemCode));
             $this->noSdsItemCache[$key] = isset($this->noSdsBases[\SDS\Models\RawMaterial::baseKey($base)]);
         }
@@ -1368,7 +1480,8 @@ class SDSAutoSendService
      *   - otherwise a raw material with that base code (the lowest id, as
      *     AliasResolver): a resale item. Returned as a finished-good-shaped
      *     row ['id' => 0, 'product_code' => base, 'is_active' => 1,
-     *     'resale_rm_id' => raw material id]; its own sheet is the raw
+     *     'resale_rm_id' => raw material id, 'resale_code' => its internal
+     *     code]; its own sheet is the raw
      *     material's resale SDS (sds_versions.raw_material_id), an alias of
      *     it sends the alias sheet (AliasPublisher's resale path);
      *   - otherwise a finished good without a current formula (held: bulk
@@ -1429,6 +1542,7 @@ class SDSAutoSendService
                 'description'  => (string) ($rm['supplier_product_name'] ?? ''),
                 'is_active'    => 1,
                 'resale_rm_id' => (int) $rm['id'],
+                'resale_code'  => (string) $rm['internal_code'],   // what its sheet prints, before the pack cut (fileCode())
             ];
         }
         return $fg;
@@ -1537,6 +1651,51 @@ class SDSAutoSendService
     }
 
     /**
+     * resolveProductCode() for many codes in three queries per 1,000 codes
+     * (the SDSs Not Sent page, NoSdsItems::targets()): the same
+     * order and the same answer per code. Rows are matched to the codes as
+     * MySQL compares them (case and trailing spaces ignored;
+     * aliases.customer_code and finished_goods.product_code are unique).
+     *
+     * @param list<string> $codes
+     * @return array<string,?string> code => resolveProductCode()
+     */
+    public static function resolveProductCodes(Database $db, array $codes): array
+    {
+        $norm  = static fn (string $c): string => mb_strtoupper(rtrim($c, ' '), 'UTF-8');
+        $codes = array_values(array_unique(array_map('strval', $codes)));
+        $first = static fn (string $c): string => str_contains($c, '-') ? substr($c, 0, strpos($c, '-')) : $c;
+        $lookup = static function (string $sql, array $values) use ($db, $norm): array {
+            $map = [];
+            foreach (array_chunk(array_values(array_unique($values)), 1000) as $chunk) {
+                foreach ($db->fetchAll(sprintf($sql, implode(',', array_fill(0, count($chunk), '?'))), $chunk) as $r) {
+                    $map[$norm((string) $r['code'])] ??= (string) $r['base'];
+                }
+            }
+            return $map;
+        };
+        $aliasSql = "SELECT customer_code AS code, internal_code_base AS base FROM aliases WHERE customer_code IN (%s)";
+
+        // 1. The full code as an alias; 2. the code before the first hyphen as a product code;
+        // 3. that as an alias too.
+        $byAlias = $codes === [] ? [] : $lookup($aliasSql, $codes);
+        $rest = array_values(array_filter($codes, static fn (string $c): bool => !isset($byAlias[$norm($c)])));
+        $stripped = array_map($first, $rest);
+        $byFg = $stripped === [] ? [] : $lookup("SELECT product_code AS code, product_code AS base FROM finished_goods WHERE product_code IN (%s)", $stripped);
+        $again = array_values(array_filter($rest, static fn (string $c): bool => $first($c) !== $c && !isset($byFg[$norm($first($c))])));
+        $byStripped = $again === [] ? [] : $lookup($aliasSql, array_map($first, $again));
+
+        $out = [];
+        foreach ($codes as $c) {
+            $s = $first($c);
+            $out[$c] = $byAlias[$norm($c)]
+                ?? $byFg[$norm($s)]
+                ?? ($s !== $c ? ($byStripped[$norm($s)] ?? null) : null);
+        }
+        return $out;
+    }
+
+    /**
      * Send SDSs for specific orders selected by the user.
      *
      * @param string[] $orderKeys  Each key is "order_number::date_shipped"
@@ -1567,6 +1726,7 @@ class SDSAutoSendService
         $orders  = [];
         $skipReasons = [];
         $this->resetNoSdsCache();
+        PackExtensions::resetCache();
 
         foreach ($shipments as $row) {
             $key = ($row['order_number'] ?? '') . '::' . ($row['date_shipped'] ?? '');
@@ -1627,21 +1787,11 @@ class SDSAutoSendService
                 ];
             }
 
-            // Deduplicate by alias without pack extension — different
-            // pack sizes (Y1011-50, Y1011-84) map to the same SDS.
-            $strippedName = str_contains($itemName, '-') ? substr($itemName, 0, strpos($itemName, '-')) : $itemName;
-            $alreadyInOrder = false;
-            foreach ($orders[$key]['items'] as $existing) {
-                $existingStripped = str_contains($existing['item_identifier'], '-')
-                    ? substr($existing['item_identifier'], 0, strpos($existing['item_identifier'], '-'))
-                    : $existing['item_identifier'];
-                if ($existingStripped === $strippedName) {
-                    $alreadyInOrder = true;
-                    break;
-                }
-            }
-
-            if (!$alreadyInOrder) {
+            // Pack sizes of one product (Y1011-50, Y1011-84) send its sheet
+            // once; lines of different products are all sent (sendOnceKey()).
+            $sendKey = self::sendOnceKey($itemName, $sdsVersion);
+            if (!isset($orders[$key]['send_keys'][$sendKey])) {
+                $orders[$key]['send_keys'][$sendKey] = true;
                 $orders[$key]['items'][] = [
                     'item_identifier' => $itemName,
                     'fg'              => $fg,

@@ -50,10 +50,15 @@ final class PrivateLabelItem
                 LEFT JOIN aliases   a  ON a.id  = i.alias_id";
     }
 
-    /** ORDER BY the code the next publish will print (custom -> alias base -> FG). */
+    /**
+     * ORDER BY custom code -> shared alias code without its pack size
+     * (customer_code_base, the pack extension list: UV00-9500-2G ->
+     * UV00-9500, what the next publish prints) -> FG code.
+     */
     private static function orderFragment(): string
     {
-        return "ORDER BY COALESCE(i.custom_code, SUBSTRING_INDEX(a.customer_code, '-', 1), fg.product_code) ASC, i.id ASC";
+        $cb = \SDS\Services\PackExtensions::baseColumnSql(null, 'a');   // customer_code before migration 074
+        return "ORDER BY COALESCE(i.custom_code, NULLIF({$cb}, ''), fg.product_code) ASC, i.id ASC";
     }
 
     /* ------------------------------------------------------------------
@@ -385,7 +390,7 @@ final class PrivateLabelItem
                 return 'Selected alias not found.';
             }
             if (strcasecmp((string) $alias['internal_code_base'], $fgCode) !== 0) {
-                return 'Alias ' . strip_pack_extension((string) $alias['customer_code'])
+                return 'Alias ' . \SDS\Services\PackExtensions::strip((string) $alias['customer_code'])
                     . " does not belong to finished good {$fgCode}.";
             }
         }

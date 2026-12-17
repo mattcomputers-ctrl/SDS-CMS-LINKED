@@ -82,6 +82,10 @@ sudo bash /var/www/sds-system/update.sh
 - Migration 065 (2026-10-19) adds `bulk_publish_jobs.language_progress` for
   the queue page's "English done". Deploy with `update.sh`; nothing fails
   before it runs (the runner checks for the column, the page shows "—").
+- Migration 075 (2026-12-17) adds the "No SDS required items" list
+  (`no_sds_items`). Deploy with `update.sh`. Until it runs, the list is
+  empty, its page says to run `update.sh`, and only raw materials can be
+  marked. See "No SDS required items".
 
 ---
 
@@ -138,8 +142,11 @@ that already got some languages of their new version keep them, and the next
 run publishes the missing languages, with their alias and private-label
 sheets, at the SAME version (`Missing languages to complete: …` in the log,
 "Products missing languages" on the Bulk SDS Publish page, where Publish All
-starts such a run). A language retired on Admin → SDS Versions is not brought
-back. A product counts as up to date only from its current version's FIRST
+starts such a run). A sheet deleted on Admin → SDS Versions counts as missing
+too (owner, 2026-12-15: "We should not be able to retire a language for a
+product"): the next run publishes that language again at the current version.
+Deleting every language of a version makes the version below it current
+again. A product counts as up to date only from its current version's FIRST
 sheet, so a change made while the run was writing its other languages still
 gets a full new version next time. The customer auto-send holds a shipment
 line while its product's sheet in one of the customer's languages is older
@@ -149,6 +156,170 @@ in their language; the line is sent once the languages are complete. The work
 list is built once per job; a sheet (or private-label document) that a manual
 publish replaced during the run is skipped, never overwritten from the older
 version.
+
+---
+
+## 2-year republish
+
+Owner, 2026-12-15: "I want to be sure we never have stale sheets that are
+eligible to be published. So, once a sheet that is eligible to be published
+hits 2yrs old since the last republish, it should be republished."
+
+**The rule.** Bulk publish gives a finished good or resale item a new SDS
+version when all of these hold:
+- bulk publish can publish it (its raw materials are reviewed, its
+  components can be published, a resale item has its composition or a sheet
+  published by hand; not marked No SDS required, not inactive);
+- its current version was first published 24 months ago or more. The time is
+  the current version's FIRST sheet (UTC `published_at`), the same time the
+  "up to date" rule uses. Any new version resets it (bulk, manual, SDS Update
+  Required). Completing missing languages and deleting a sheet do not. Months
+  are calendar months. When the month back does not have today's day, all of
+  that month counts (on 31 August, 18 months back is the end of 28 February);
+- it shipped in the last 3 years (see Scope).
+
+It is published like any update: every configured language, its aliases, and
+its active private label documents with "Automatically republish with the base
+product" ticked. Everything due goes in the next run, all at once (owner).
+
+**Setting.** Admin Settings → CMS Sync Schedule → **Republish SDSs older than
+(months)**. Default 24. 0 = off. Until the page is saved once, the config key
+`sds.max_sheet_age_months` is used (default 24).
+
+**Scope.** Only products shipped in the last 3 years, read from the shipments
+the CMS sync has imported (`shipment_detail`). Each sync imports the last
+**Shipment History (days)** (default 1095 = 3 years) and never deletes older
+rows, so a lower value does not shorten the scope. The history is shorter
+only when the first import used a lower value (raising the setting fills the
+gap at the next sync). A shipment line counts for a product by its item code,
+a pack size of it (the code before the first "-"), an alias customer code
+(with or without a pack extension), or a private label custom code (with or
+without a pack extension) for the finished good it is made from. A product
+that did not ship is left as it is, including components that never ship
+themselves (a parent's new version does not need a new component sheet).
+
+**A product that ships again.** The hourly sync imports the shipment first,
+then runs bulk publish (which now counts the product as shipped and
+republishes it), then emails the shipment. So the customer gets the new sheet.
+This needs "Auto-run Bulk SDS Publish after every CMS sync" ticked. With it
+off, the current sheet goes out as before, and the Bulk SDS Publish page says
+so. If the republish fails (below), the current sheet goes out too.
+
+**When it is not republished.** Listed on the Bulk SDS Publish page (card
+**2-year republish**) and, for users with "Missing information notification"
+ticked, in the 2am email ("SDSs over 2 years old not republished"), with why:
+- Blocked: a raw material not reviewed, a component that cannot be
+  published, a resale item without its composition. A raw material not
+  reviewed or a resale item without its composition holds its SDS emails in
+  SDSs Not Sent until it can be published (as for any product bulk publish
+  cannot publish). A component that cannot be published holds them only when
+  the product's sheet is out of date anyway; when only its age is due,
+  customers are still sent the current SDS.
+- Failed: a publish check stopped its new version (missing hazard data,
+  Section 14 "Not determined", a trade-secret Prop 65 chemical, a PDF error).
+  It is tried again 24 hours after the failure (`sds_publish_failures`), not
+  every hour. Only a failed new version counts: a language missing from the
+  current version (a stopped run, a deleted sheet) is still completed every
+  hour as before, and its failures never hold the 2-year republish. A check
+  that fails in one language (such as an incomplete Section 14 override on the
+  German tab) stops every language of the new version. Until then customers
+  are still sent the current SDS.
+- Frozen private label documents (the tick box above is off). Never
+  republished here; use the Republish button on the item. Private label
+  documents are never emailed.
+- Company emergency phone blank: nothing is published for a due product, not
+  even its private label documents, until the phone is entered (otherwise its
+  private labels would be republished every hour). Customers are still sent
+  the current SDS.
+
+The 2am email table has a **Customers** column that says this for each row
+("Not sent: its SDS emails are held in SDSs Not Sent …", "Still sent the
+current SDS." or "Not emailed: private label documents …"). On the Bulk SDS
+Publish page a blocked row's Why ends with the same customer effect.
+
+**What is written.** Change summary "Bulk publish (2-year republish)" on
+finished-good and alias sheets, "Bulk publish (private label, 2-year
+republish)" on private label documents. Resale sheets keep "Bulk publish
+(resale)" (any other summary counts as published by hand). A 2-year
+republish that is stopped part-way is completed with the same change
+summaries (read from the version's first sheet). The audit actions
+are the usual `bulk_publish*` ones (purged by housekeeping) with `age_due` in
+the data. The run log adds `Due for 2-year republish: …`, `Over 2 years old
+but blocked: …`, `2-year republish retried later …`, `Frozen private label
+documents over 2 years old …` and `Over 2 years old, not shipped in the last
+3 years …` lines, and the work-items line says `N for the 2-year republish`.
+
+**What customers get.** A new version, as with any update. Customers on the
+modes that send when the SDS changes get it with their next shipment of the
+product; "every order" customers as before. Private label documents are never
+emailed. The sheet is made with the current code, so its wording or layout can
+differ from the old one even when no data changed, and a product can now fail
+a publish check it passed two years ago.
+
+**Volume and timing.** Measured on CMS (shipments, 2026-12-16): in the last
+3 years CMS shipped 19,668 lines to 475 ship-to codes: 3,452 item codes
+(3,105 products after removing pack extensions) and 3,594 alias codes (item
+names that differ from the item code; 3,770 item names in all). CMS
+has 6,089 product codes with a costing recipe, so about half the products are
+in scope. Not measured: when the current sheets were first published. Probably
+most date from October to December 2026 (Bump ALL and the engine updates), so
+the first big wave would be due around October to December 2028, in one long
+job (hours, like Bump ALL). Run the query below (checklist 3.8t step 0) for
+the real dates. Sheets already older than 24 months are due in the first run
+after the deploy. The hourly cron run is safe from the
+06:00-07:00 UTC Apache restart; a **Publish All SDS** started from the website
+is killed by it. To see when sheets fall due (finished goods; includes
+products that are blocked or did not ship, so it is an upper bound):
+
+```bash
+sdsq 'SELECT DATE_FORMAT(t.first_at + INTERVAL 24 MONTH, "%Y-%m") AS due_month, COUNT(*) AS products
+FROM (SELECT sv.finished_good_id, MIN(sv.published_at) AS first_at
+      FROM sds_versions sv
+      JOIN (SELECT finished_good_id, MAX(version) AS v FROM sds_versions
+            WHERE status = "published" AND is_deleted = 0 AND alias_id IS NULL AND finished_good_id IS NOT NULL
+            GROUP BY finished_good_id) cur ON cur.finished_good_id = sv.finished_good_id AND sv.version = cur.v
+      JOIN finished_goods fg ON fg.id = sv.finished_good_id AND fg.is_active = 1
+      WHERE sv.status = "published" AND sv.alias_id IS NULL
+        AND EXISTS (SELECT 1 FROM formulas f WHERE f.finished_good_id = fg.id AND f.is_current = 1)
+      GROUP BY sv.finished_good_id) t
+GROUP BY due_month ORDER BY due_month'
+```
+
+For resale items use `raw_material_id` in place of `finished_good_id`, with
+`finished_good_id IS NULL`, and leave out the two `fg`/`formulas` lines. The
+Bulk SDS Publish page shows the exact numbers (due now, blocked, failed,
+frozen, not shipped). Each product due gives one sheet per language, plus its
+aliases and private label documents in every language.
+
+**Deleted sheets come back.** Sheets deleted on Admin → SDS Versions that are
+the newest in their language are published again by the first run after the
+deploy (`Missing languages to complete: …` in the log). The sheet published
+again keeps its version number but is a new row. When the deleted sheet is
+the English one, a customer on a "send when the SDS changes" mode who already
+had that version is emailed it again with their next shipment (sends compare
+the English sheet). A Spanish, French or German sheet that bulk publish
+publishes again is not sent again. An alias sheet still missing a language
+when it ships is published again by the send itself
+(`AliasPublisher::ensurePublished()`), as a new version in every language,
+and is sent; with **Auto-run Bulk SDS Publish** ticked, bulk publish runs
+first in the hourly cron and fills the language in at the same version, so
+this happens only when it is off or the shipment arrives before the next
+run. Count them first:
+
+```bash
+sdsq 'SELECT COUNT(*) FROM sds_versions d
+WHERE d.status = "published" AND d.is_deleted = 1
+  AND NOT EXISTS (SELECT 1 FROM sds_versions l
+      WHERE l.status = "published" AND l.is_deleted = 0 AND l.language = d.language AND l.version >= d.version
+        AND l.alias_id <=> d.alias_id AND l.finished_good_id <=> d.finished_good_id AND l.raw_material_id <=> d.raw_material_id)'
+```
+
+Only those at their product's current version come back, and only for
+products bulk publish can publish, so the real number can be lower. Once a
+deleted sheet has been published again, Admin → SDS Versions refuses to
+Restore it ("Not restored: bulk publish has already published this sheet
+again …"): two live sheets of one version would make the send path pick the
+old one and send that version to customers again.
 
 ---
 
@@ -340,6 +511,8 @@ Ticked per user on Admin → Users → Edit (migration 069, owner 2026-12-14):
   "Not-sent email: N shipment(s) reported".
 - **Missing information notification**: daily at 2am America/Chicago,
   `cron/daily-notifications.php` (hourly line at :15; the script decides).
+  Since 2026-12-17 it also has "SDSs over 2 years old not republished"
+  (see "2-year republish").
 
 ```bash
 # Preview the 2am email (prints every user's HTML, sends nothing)
@@ -419,7 +592,11 @@ cas number."
   item counts only for its own code (`ACME-100` shipped does not mark
   `ACME-300`). A custom code that several active private label items share
   (two manufacturers, one code) marks each of them: the shipment does not
-  say which one it was.
+  say which one it was. A private label item named after an alias counts
+  when any pack size of that alias code shipped for its product
+  (UV00-9500-2G or UV00-9500-84 for UV00-9500), not another alias code
+  (UV00-9501-41), since 2026-12-17. It is listed under the code it prints
+  (UV00-9500).
 - **Download CSV**: the result as shown, one row per item and chemical.
 
 The rules (one place, `Prop65TraceService`):
@@ -490,9 +667,11 @@ Owner, 2026-12-16: "It should list anything that has prop65 listed on the
 raw material edit page that is auto detected from composition or manually
 entered." Every shipped item with such a raw material is listed, including
 carbon black and titanium dioxide in a liquid (marked "bound in liquid: no
-Prop 65 warning on the SDS"; owner: "List them, marked"). New columns: **Raw
-Material(s) Listing It** and **SDS Prop 65 Warning**; the chemical summary
-adds **Items Whose SDS Warns**. Each shipped code resolves as on the page:
+Prop 65 warning on the SDS"; owner: "List them, marked"). New column: **SDS
+Prop 65 Warning**; the chemical summary adds **Items Whose SDS Warns**. (The
+**Raw Material(s) Listing It** column of 2026-12-16 was removed on
+2026-12-17; the Prop 65 Lookup page shows the raw materials.) Each shipped
+code resolves as on the page:
 as the SDS send path picks the sheet (aliases, finished good codes), except
 that a shipped resale raw material is evaluated with its own resale SDS (its
 own data), and a private label custom code (which the send path does not
@@ -507,10 +686,119 @@ labelled with its manufacturer and the finished good it is made from
 ("DUPPL (Acme, made from E1043)"), each with the code's full quantity,
 because the shipment does not say which one it was. Pack variants still
 merge into one row, but a private label custom code keeps its own code, and
-codes that resolve to different products are never merged. A resale pack
+codes that resolve to different products are never merged. An alias line is
+shown under the code its SDS prints, the alias code without its pack size
+(2026-12-17): each alias code is its own row (UV49-8500 and UV49-9800, both
+2UG0188), its pack sizes one row. A resale pack
 variant shipped with the same data as another raw material is named as
-shipped ("RS500-5 (same data as RS500-1)"). An unknown concentration shows
-"n/a" in the CSV and PDF.
+shipped ("RS500-5 (same data as RS500-1)").
+
+**Conc. column (2026-12-17).** Owner: "On the customer prop65 report, list
+concentration of the cas number in the finished good in the Conc. column.
+List trace if it's listed as a trace amount. Remove the raw materials
+listing it column." The CSV (**Concentration**) and the PDF (**Conc.**) print
+the same text (`Prop65TraceService::reportConcentration()`):
+
+- **The concentration in the product**: the SDS composition value (a CAS
+  typed two ways: the sum), up to 4 decimals with no trailing zeros
+  (`0.25%`, `5%`).
+- **trace** for a trace amount, by the SDS's own rule. The SDS's warning
+  marks a name "(trace)" when every entry printed under that name is a trace
+  amount: each composition row below the **Auto-Trace Threshold (%)** (Admin
+  → Settings → California Proposition 65, default 0.1%), and each manual
+  entry with **Trace** ticked. One entry that is not a trace amount is
+  enough to drop the mark. A composition row adds up all raw materials: lead
+  at 0.05% from each of two raw materials is one row of 0.1%, so `0.1%`, not
+  `trace`. The SDS tests each row on its own, so a CAS typed two ways at
+  0.06% each is two rows and `trace`, although the sum is 0.12%. The
+  warning skips a composition row below 0.01%, so that row never drops the
+  mark. This matters only when the threshold is set below 0.01%.
+  - When the SDS names the chemical, the column follows its warning: `trace`
+    exactly when the **SDS Prop 65 Warning** column says "Yes (trace)".
+  - Carbon black and titanium dioxide bound in a liquid: the SDS works out
+    the warning with them, then leaves them out. The column follows the mark
+    they had there. Carbon black at 0.05% → `trace`. With a manual entry for
+    carbon black without Trace that the SDS uses, on the same raw material
+    or another one → `0.05%`. An Override entry that calls carbon black
+    something else (for example "CI Pigment Black 7") stays in the warning,
+    so its **Trace** tick decides the mark: carbon black at 5% plus such an
+    entry with Trace ticked → `trace` (the SDS prints "CI Pigment Black 7
+    (trace)", and the **SDS Prop 65 Warning** column says "Yes (trace)").
+    With the threshold at 0.005%, carbon black at 0.008% plus a manual
+    entry with Trace ticked → `trace` (the 0.008% row is below 0.01%, so
+    only the entry counts).
+  - When the SDS does not name it at all (below 0.01% in the product, trade
+    secret, not on the list, no cancer or reproductive type, ...), the same
+    rule on its entries: every composition row below the threshold (here a
+    row below 0.01% counts too: with the threshold at 0.005%, lead at 0.008%
+    and no manual entry → `0.008%`), and every manual entry the SDS uses
+    with Trace ticked. That includes a
+    manual entry on the raw material that lists the chemical under **CAS
+    Constituents** (its edit page shows only the auto-detected row for that
+    CAS; the SDS still reads the entry), so the column is the same whichever
+    raw material the entry is on. A manual entry the SDS does not use (its
+    raw material is not marked Prop 65, its CAS is not on the list as typed,
+    an Override entry without a name, its CAS is a trade-secret CAS of the
+    product's composition) does not count. The SDS skips that last one as a
+    trade-secret conflict, so trade-secret DEHP at 0.06% plus a manual entry
+    for DEHP without Trace → `trace`.
+  - More examples: lead at 0.05% → `trace`; at exactly 0.1% → `0.1%`;
+    carbon black at 5% bound in a liquid → `5%`; formaldehyde at 0.005% →
+    `trace`; lead at 0.05% plus a manual entry for lead without Trace →
+    `0.05%` (the SDS prints "Lead", not "Lead (trace)"); lead at 0.5% plus a
+    manual entry with Trace → `0.5%`.
+- **up to X%**: a chemical only manual entries bring in has no measured
+  concentration. X is the share of the product of the raw materials with
+  those entries, the figure the SDS uses for a manual entry. Each raw
+  material counts once; two at 4% and 6% give `up to 10%` (the most there
+  can be). `trace` when every entry the SDS uses has Trace ticked (when it
+  uses none of them: every entry).
+- A chemical in the composition shows its composition value, even when a
+  manual entry also lists it. This includes a CAS that is not on the Prop 65
+  list, listed by an Override entry on one raw material and in the
+  composition of another: its composition value, not `up to X%` (the Prop 65
+  Lookup page still shows the raw material %).
+- **unknown** or **at least X%**: a raw material lists the chemical under
+  **CAS Constituents** with **% Min**, **% Max** and **% Exact** all blank.
+  One such row is enough, also when the raw material lists the CAS again on
+  another row with a %. The SDS counts that row as 0%, so the amount in the
+  product is not known (the Prop 65 Lookup page shows that raw material as
+  "auto, — in raw material" when the blank row is its last row of that CAS).
+  `unknown` when nothing else gives an amount; `at least X%` when the other
+  rows or raw materials give X% (a pigment with 5% lead at 10% of the
+  product, plus a pigment that lists lead with no %: `at least 0.5%`; a
+  pigment at 5% of the product that lists lead twice, at 5% and blank, in
+  either order: `at least 0.25%`). X is the least they give: a row with a
+  range counts its % Min (lead 1-5% at 10% of the product: `at least
+  0.1%`), and a row with only % Max counts 0 (with no other amount:
+  `unknown`). This also holds for a CAS that is not on
+  the Prop 65 list and is listed by an Override entry: a raw material of the
+  product that lists it with no % makes it `unknown` or `at least X%` too.
+  Still `trace` when the SDS warning marks
+  the chemical "(trace)", as for every chemical it names. To show the real
+  figure, enter the % on the raw material, or delete the blank row.
+- **n/a**: unknown (not in the SDS composition, or the SDS could not be
+  computed).
+
+The CSV's header lines ("Concentration:") and a note under the PDF's table
+heading ("Conc.:") say this, with the threshold in use: "trace" means the
+SDS marks the chemical "(trace)" in its Prop 65 warning (carbon black /
+titanium dioxide bound in a liquid: as marked there before the SDS leaves
+them out); when the SDS does not name it at all, each of its composition
+rows (all raw materials added up) is below the threshold and each manual
+entry the SDS uses has Trace ticked. "unknown" or "at least X%" means a raw
+material lists it without a percentage, X the least its other rows and raw
+materials give. The PDF note takes three lines. A
+report with no
+rows has neither (no Concentration column). Excel shows a percentage cell such
+as `0.125%` with two decimals (`0.13%`) unless the column is formatted with
+more; the cell keeps the exact value (formula bar). The threshold is part
+of every cache signature, so changing it makes the next report run the items
+through the SDS rules again. The Prop 65 Lookup page and its CSV are
+unchanged (their **Conc. in Item** and **Raw Material(s) Listing It**
+columns stay). The deploy changes `Prop65TraceService.php`, which is part of
+every cache signature: every cached result is stale until the post-deploy
+warm-up has run (minutes).
 
 **Speed.** Running a product through the SDS rules takes a fraction of a
 second, so results are stored in `prop65_trace_cache` (migration 073) with a
@@ -726,6 +1014,76 @@ apt list --upgradable 2>/dev/null | grep -i php
     `tests/Services/LabelTemplateStatementsFieldTest.php` (the one-field
     rule, the editor, the script and `update.sh`) and
     `tests/Services/LabelCombustibleDustStatementTest.php`.
+- GHS labels for products with no hazards (owner, 2026-12-17: "the majority
+  of the label is blank ... It will give customers confidence that the
+  label is complete and not blank in error"; `LabelPDFService`, every
+  template, the legacy big/small labels and private label labels):
+  - No pictograms: "No GHS pictograms required." in the pictogram field,
+    centred across it and in the middle of its height. Legacy labels: on
+    one line where the pictograms go, and the statements start below it.
+    Regular text, never larger than the statements and never below 6 pt:
+    the largest size at which it fits on one line (not classified: 7 pt on
+    OL575WR, OL800WX and OL2097WR, 6.5 pt in OL835's narrow pictogram
+    column, 6 pt on the legacy labels), else wrapped at spaces; nothing in
+    a field too small for it at 6 pt. A pictogram code whose picture file
+    is missing is not "none": nothing prints there, as before.
+  - A classified product with no pictogram gets the note only when nothing
+    in its classification calls for a pictogram (lead decision,
+    2026-12-17): no Section 2 hazard class whose GHS default has one, and
+    no hazard statement code that has one. For example, H227 alone or Eye
+    Irritation 2B alone keeps the note. A class or code the system does
+    not know counts as having one. A hazard override that lists "Skin
+    Corrosion | Category 1B" and leaves Pictograms blank gets no note: the
+    pictogram area stays blank, as before. No note either when there is no
+    hazard class and no H-code (a hazard override with only a Signal Word).
+  - No hazard statements and no precautionary statements (and no signal
+    word or pictogram): the statement area prints "Hazard Statements: None
+    required. Precautionary Statements: None required." (the two headings
+    bold) and, when the product is not classified, "Not classified as
+    hazardous under OSHA HazCom 2024 (29 CFR 1910.1200)." Not classified is
+    the SDS's own test: the SDS then prints "This product is not
+    classified as hazardous under OSHA HazCom 2024 (29 CFR 1910.1200)." in
+    Section 15. A classified product gets the two "None required." only,
+    and only when every hazard class has no label elements: no H-codes and
+    none by default (Type G of Self-Reactive Substances or Organic
+    Peroxides). Self-reactive is also read by its GHS and OSHA names, for
+    example "Self-reactive chemicals". Same size rules as statements (the
+    label size down to 6 pt, never below). Where it does not fit at 6 pt:
+    without the OSHA sentence, then "No hazard or precautionary statements
+    required.", then nothing (logged).
+  - A label with a signal word or a pictogram but no statements (the hazard
+    engine never makes one) prints nothing in the statement area, as
+    before: "None required" would not be true there. Nor does any other
+    classified product with no statements (lead decision, 2026-12-17): a
+    hazard override that lists a hazard class other than Type G but leaves
+    H-Codes, P-Codes, Pictograms and Signal Word blank, or a class whose
+    H-code has no statement. The label never says nothing is required
+    when the classification carries label elements.
+  - SDS preview: a Hazard Classification Override in Replace mode that
+    lists a Hazard Class without its H-Codes shows "Hazard override
+    warning: ..." in the Warnings box, naming those classes. Not for a
+    Flammable Liquids class: the system fills in its H-code, P-codes,
+    pictogram and signal word. That needs its category (Category 1 to 4):
+    Flammable Liquids with no category, or Category 5, gets no H-code and
+    is named unless one of H224-H227 is among the hazard statements
+    (entered in H-Codes, or filled in for another Flammable Liquids class
+    with Category 1 to 4). Not for a Type G. A class the system does
+    not know, or Combustible Dust (it has no H-code), is named only when
+    Section 2 shows no H-code at all, so not next to a Flammable Liquids
+    class with its category (1 to 4). The warning also shows when the
+    override has a Signal Word or Pictograms but no Hazard Classes and no
+    H-Codes. It never prints and never blocks publishing. Fix it on the
+    finished good: enter the H-Codes, P-Codes, Pictograms and Signal Word.
+  - The signal word stays blank when there is none. Labels print in
+    English only (the label page always builds the English SDS), so the
+    wording is not translated.
+  - Labels with pictograms and statements print exactly as before.
+  - Tests: `tests/Services/LabelNoHazardsTest.php` (the pictogram note,
+    fall-backs, no overlaps on every stock template and legacy size; N6
+    classifications that carry label elements; N7 the GHS default lookup,
+    `GHSHazardData::labelElements()`, and the override warning) and
+    `tests/Services/LabelStatementRulesTest.php` (S9: the statement area
+    against its oracle on every layout).
 - Label net weight (2026-12-15): "NET WT: ..." ends 1 mm inside its field's
   right edge (it printed 1 mm past it, under the colour box on OL835), and
   never under a colour box in its row (0.5 mm gap, the default top-right box
@@ -822,7 +1180,7 @@ generated by `scripts/build-legacy-override-texts.php` from git history up to
 | RCRA Waste Codes | `/rcra` | Per-CAS D004–D043 toxicity-characteristic and F/K/P/U listed-waste codes for Section 13. D001–D003 are derived, not rows (#26). |
 | CAS Determinations | `/determinations` | Tabs: Needs Determination, Determinations Made, CAS Descriptions (with the N / S / halogen checkboxes and "Flags" save, #19), TSCA Review (per-CAS override + required note, #29). `?tab=descriptions` / `?tab=tsca` open a tab directly. |
 | SDS text editor | `/sds/{fg}/edit?lang=xx` | Per-language overrides; the automatic text shows as a hint; "Reset to automatic" (#36). |
-| Settings | `/admin/settings` | Missing Hazard Data Gate + threshold, Sections 12–15 Footnote (#25), UV Acrylate Rule Pack (#35), per-language legal disclaimer (#34), emergency phone (#2). |
+| Settings | `/admin/settings` | Missing Hazard Data Gate + threshold, Sections 12–15 Footnote (#25), UV Acrylate Rule Pack (#35), per-language legal disclaimer (#34), emergency phone (#2), Pack extensions (2026-12-17). |
 
 | Migration | Adds / changes |
 |---|---|
@@ -836,6 +1194,8 @@ generated by `scripts/build-legacy-override-texts.php` from git history up to
 | `065_bulk_publish_language_progress` | `bulk_publish_jobs.language_progress` TEXT NULL: JSON of each language pass (items, processed, done_at UTC), written by the bulk publish runner for the queue page's "English done". DDL only, guarded and re-runnable. Before it runs, the runner skips recording and the queue page shows "—". |
 | `067_stot_not_specified` | `cas_master.stot_se_not_specified` and `stot_re_not_specified` TINYINT(1) NOT NULL DEFAULT 0: "target organs not specified on the vendor SDS" per exposure type, ticked on the STOT Target Organs tab. Kept only while that exposure type has no organs. The generic statement prints. The substance no longer counts as needing organs (tab filter, badge, dashboard), and a code whose other sources have organs prints generic without the preview warning. DDL only, guarded and re-runnable; nothing is bumped. Before it runs the marks are neither shown, written nor read. |
 | `073_prop65_trace_cache` | `prop65_trace_cache`: the Prop 65 Lookup / Prop 65 report result per item (`fg:<id>`, `rm:<id>`) with a signature of every input; a different signature is recomputed before it is shown. Only a cache: emptying it is always safe. Additive, re-runnable; nothing is bumped. See "Prop 65 Lookup and the Prop 65 shipping report". |
+| `074_alias_code_base` | Settings row `sds.pack_extensions` (the pack extension list, seeded with the default list when missing) and `aliases.customer_code_base` VARCHAR(100) NOT NULL DEFAULT '' with index `idx_alias_group` (`internal_code_base`, `customer_code_base`): each alias code without its pack size, the alias group key. The migration fills it in SQL with the default list; `update.sh` then runs `scripts/refresh-alias-code-bases.php`. Guarded and re-runnable; nothing is bumped. See "Pack extensions and alias groups". |
+| `075_no_sds_items` | `no_sds_items`: shipped items that need no SDS and are not raw materials (packaging, services). One row per key (`item_key`, unique: the code before its first hyphen, upper case), with the code as entered, a description, a note, who and when (UTC). Additive, re-runnable; nothing is marked. Before it runs the list is empty and its page says so. See "No SDS required items". |
 
 ---
 
@@ -879,12 +1239,13 @@ all (the delete sticks, migration 063).
   publish picks it up once it is reviewed and has its composition).
   Shipments examined while it was flagged are not re-queued; use the
   customer's catch-up or the shipped-SDS export.
-- **Who may set it:** admins, plus any group given "Raw Materials: mark "No
-  SDS required" (non-chemicals)" (`rm_sds_not_required`) = Full Access on
-  Admin → Groups → Edit. Set it on the Raw Materials list (filter, tick,
+- **Who may set it:** admins, plus any group given "Mark items "No SDS
+  required" (non-chemicals, packaging, services)" (`rm_sds_not_required`) =
+  Full Access on Admin → Groups → Edit. Set it on the Raw Materials list (filter, tick,
   "Mark No SDS required"), on the SDS requirement card at the top of Raw
-  Materials → Edit, on the create form, or with the "Not a chemical" buttons
-  on Bulk SDS Publish, CMS Import → Incomplete and Stale RM SDS. Each change
+  Materials → Edit, on the create form, with the "Not a chemical" buttons
+  on Bulk SDS Publish, CMS Import → Incomplete and Stale RM SDS, or with the
+  "No SDS required" button on SDSs Not Sent (see "No SDS required items"). Each change
   is audited as `sds_not_required_set` / `sds_not_required_cleared` with the
   note and the current-formula products.
 
@@ -897,7 +1258,134 @@ sdsq 'SELECT rm.internal_code, GROUP_CONCAT(DISTINCT fg.product_code ORDER BY fg
 ```
 
 `php scripts/cms-check-item.php <ItemCode>` shows an item's flag, whether
-its base is ignored, and any 063 import exclusion.
+its base is ignored, whether it is on the No SDS required items list, and
+any 063 import exclusion.
+
+---
+
+## No SDS required items
+
+Owner, 2026-12-17: "Packaging items like 5LBPT and 3.5GP do not have/need
+SDSs. So, have a way to mark items as SDS not needed items. They should then
+be ignored in the SDS not sent page and on reports."
+
+Pails, lids, drums, fees and shipping charges ship on orders but are not raw
+materials in the SDS system. They used to land on SDSs Not Sent as "Product
+not found". Mark them "No SDS required".
+
+- **Where:** the **No SDS required** button on a row of SDSs Not Sent, or the
+  page SDSs Not Sent → **No SDS required items**
+  (`/sds-send-queue/no-sds-items`). The page lists the items, adds codes (one
+  per line, with an optional note) and removes them. Raw materials marked
+  with their own flag are in the same table (kind "Raw material", linked to
+  their edit page).
+- **What a mark does:** a raw material's code sets the raw material's own
+  flag (the edit page's save path and audit action, on the first raw
+  material of the base). Any other code goes on the list
+  (`no_sds_items`, migration 075). A product with a formula cannot be
+  marked: the code, its code before the first hyphen, the product an alias
+  points at, or a private label custom code of such a product. A code that
+  is a product's code before its first hyphen is refused too: E6391 is
+  refused because E6391-50 has a formula. One of our products without a
+  formula is refused as well. Its shipments wait for bulk publish, so a
+  mark would not stop them. A list entry for any of these is ignored.
+- **Raw materials:** the button is on raw material rows too, also for a
+  resale chemical whose SDS is not published yet. It sets the raw
+  material's flag, so no resale SDS or GHS label is made for it. Press it
+  only for items that need no SDS. The confirm box says so.
+- **What it covers:** the code before its first hyphen. 5LBPT covers
+  5LBPT-50. 55GM-SS is marked as 55GM, so it also covers 55GM. A code with
+  no hyphen, such as "3.5GP LID", is marked as it is. An alias code is
+  marked under the product it points at. The page shows each key, the codes
+  shipped under it and its aliases.
+- **Ignored by:** auto-send (never queued or sent), SDSs Not Sent (its rows
+  are cleared at once: "Dismissed: no SDS required. Was: ..."), the
+  Re-check, the SDS Not Sent email and the 2am email, the shipped-SDS ZIP
+  and its `_MISSING_ITEMS.csv`, the HAP/VOC report (CSV and PDF), the
+  Prop 65 report and Prop 65 Lookup, and the Ross report. The same places
+  as the raw-material flag. Product Aliases badges its aliases "No SDS
+  required". The Order History report leaves them out while its box is
+  ticked (the default). See "Order History report" below.
+- **Not automatic:** nothing is marked by CMS GL group. Mark each item by
+  hand.
+- **Removing a mark:** admins press **Remove** on the row (owner,
+  2026-12-17: "Make it so an admin can go and remove things from the no sds
+  required list if we need to do that."). Every row has it: list entries
+  and raw materials. A confirm box names the code and says what happens.
+  New shipments are queued for an SDS again. Shipments already checked are
+  not queued again.
+- **Removing a resale raw material:** what happens depends on whether its
+  resale SDS can be published (the same rule bulk publish uses). If it is
+  reviewed and has a composition (or a resale SDS published by hand), its
+  resale SDS is published and sent as normal. If not (no composition, or
+  never reviewed, as for a CMS Resale GL item no one has entered data
+  for), nothing is published. New shipments are held on SDSs Not Sent
+  ("Held: bulk publish cannot publish ...") until you enter its
+  composition and publish it from the SDS Creation Readiness Check. The
+  confirm box and the message say which case it is. "Resale" means what
+  bulk publish treats as resale: a CMS Resale GL item, one with a
+  published resale SDS, or the first raw material of a code that has
+  customer aliases.
+- **Removing a raw material:** Remove clears the raw material's own flag
+  the same way its edit page does: the same write and the same audit entry
+  (`sds_not_required_cleared`, `RawMaterialController::clearNoSdsRequired()`).
+  The edit page's messages apply ("Raw material not found.", "... already
+  needs an SDS."). If another entry still marks the same code (the first
+  raw material of the base, or a list entry), the message says so.
+- **Who may mark and remove:** the same permission as the raw-material
+  flag, `rm_sds_not_required` ("Mark items "No SDS required" (non-chemicals,
+  packaging, services)"; admins always have it). Users without it see the
+  list but no Add or Remove; a direct POST is refused. Each change is
+  audited: `no_sds_item_added` / `no_sds_item_removed` (entity
+  `no_sds_item`, id = the key); raw materials as before
+  (`sds_not_required_set` / `sds_not_required_cleared`).
+- **Code:** `NoSdsItems` (the list, `bases()` = the raw-material flag plus
+  the list, `target()`), `NoSdsItemsController` (the page and `mark()`, also
+  used by the SDSs Not Sent button).
+
+```bash
+# The list
+sdsq 'SELECT item_key, item_code, note, created_at FROM no_sds_items ORDER BY item_key'
+
+# Rows still waiting for a marked item (should be none)
+sdsq 'SELECT q.id, q.item_code, q.item_name FROM sds_send_queue q JOIN no_sds_items n ON n.item_key = SUBSTRING_INDEX(TRIM(COALESCE(NULLIF(q.item_name, ""), q.item_code)), "-", 1) WHERE q.status = "pending"'
+```
+
+Live test (rolled back, safe on the live database):
+`sudo -u www-data php /var/www/sds-system/tests/Services/NoSdsItemsLiveTest.php`.
+
+---
+
+## Order History report
+
+Reports → **Order History (CSV)**: items shipped to a customer in a date
+range, with PO number, unit price and UOM. It reads CMS live. Reversed
+invoice lines net to zero and are left out.
+
+Owner, 2026-12-17: a box next to the button, ticked by default, first
+"Exclude packaging, services, and fees."; then "Change it so it also
+removes everything marked no sds required."
+
+- **The box:** "Exclude packaging, services, fees, and other items marked
+  No SDS required." It is ticked each time the page opens.
+- **Ticked, a line is left out when** its CMS inventory item is in the GL
+  group Packaging or Services (pails, lids, drums, CC FEE, WIRE FEE,
+  SHIPPING CHARGE), or the item is marked No SDS required (a raw
+  material's flag or the No SDS required items list). The item is looked
+  up as auto-send looks up a shipped line: the customer's alias code, then
+  the code before its first hyphen. The inventory item code is checked
+  too.
+- **Resale items stay** unless they are marked: Pantone guides, GFI mixing
+  pail cases, MISC, EXPORT DOC FEE are in the GL group Resale. Mark them
+  No SDS required to leave them out.
+- **Unticked:** every shipped line, as before.
+- **The CSV** has a line "Packaging, services, fees, No SDS required
+  items:" with "Excluded (N lines left out)" or "Included".
+- **Everything left out:** no file. A red message says so and tells you to
+  untick the box.
+- **No field at all** (an older form or another client): the lines are
+  left out, as with the box ticked.
+- **Code:** `OrderHistoryFilter` (DB-free), `ReportController::orderHistory()`.
 
 ---
 
@@ -1017,12 +1505,219 @@ sudo ls -l /proc/12345/fd/                # open file descriptors / sockets
 
 ---
 
+## Pack extensions and alias groups (2026-12-17)
+
+Owner, 2026-12-17: "If a product was sent to a customer in multiple
+different packs, they should only get one SDS because the package doesn't
+change the SDS's content. If the same item was sent under multiple
+different aliases, each alias should be treated as a different product.
+Make sure that the pack extensions are not showing up on the SDSs." And:
+"UV49-9800-50 contains the pack extension -50, so the list would contain
+-50. The list would not contain -9800."
+
+- **The list.** Admin > Settings > **Pack extensions** (under "Republish
+  SDSs older than"). A product code or alias that ends in one of these has
+  it left off the SDS and its file names (labels: see "Labels" below). Type
+  them one per line, or separated by commas or spaces; the hyphen in front
+  is optional; case does not matter; letters and digits only, up to 10. A
+  bad entry refuses the whole save with a message naming it. The list is
+  stored upper case with a hyphen, one per line, in the order typed. An
+  empty list leaves every code whole. A change that would make more than
+  100 aliases print a different code, or that empties the list, is not
+  saved until you tick "Yes, save this list" (it shows the number) and save
+  again: each of those aliases gets a new SDS version, and an emptied list
+  puts pack sizes back on the SDSs. Migration 074 seeds the default (also in
+  `PackExtensions::DEFAULT` and `config.example.php`): -50 -3G -84 -2G -10
+  -54 -82 -41 -80 -1G -S52 -S82 -5G -5GNR -S21 -55M -S40 -12 -20 -1GT -23
+  -53 -85 -55F -S20 -83 -40 -ST -5GWR -22 -SEM6 -21 -5GR -30F -11 -13 -55P
+  -5GL -5GP -30GF -55GF -51 -81 -01QE. These are the endings CMS uses for
+  pack sizes on 2026-12-17. Never list a part of a product code: -330,
+  -2020, -500, -600, -PY, -6017, -9500, -9800 and the like are not pack
+  sizes.
+- **How a code is cut** (`PackExtensions::strip()`, also `sds_pack_code()`):
+  every listed ending is cut, again and again, case ignored; the code is
+  kept whole when nothing would be left. UV49-9800-50 → UV49-9800,
+  E6391-50-10 → E6391, E7000-22-22 → E7000, 56-330-50 → 56-330, H-CS-500 →
+  H-CS-500, UVBP-2020-22 → UVBP-2020, 00-600-1G → 00-600, B1876-80 → B1876,
+  KT25-024U-01HA-5GR → KT25-024U-01HA, KP50-007U-01QE → KP50-007U, `-50`
+  stays `-50`.
+- **Endings not on the list.** Under the box, the settings page lists the
+  final parts of alias codes, finished good codes, resale codes and the
+  item codes we shipped under our own product codes (R1055-84, so a new can
+  size that only our inventory items use shows up too) that are not on the
+  list, with how many codes end in each and up to 3 examples
+  (on 2026-12-17: -330 in 56-330 and 62-330, -2020 in UVBP-2020, -500 in
+  H-CS-500). They print as part of the code. If one of them is a pack size,
+  add it.
+- **Alias groups.** Aliases that share one SDS are one product (the alias's
+  internal item, `aliases.internal_code_base`) and one alias code without
+  its pack size (`aliases.customer_code_base`, migration 074). So the pack
+  sizes of an alias share one SDS, and each alias code is its own product:
+  UV49-8500 and UV49-9800, both item 2UG0188, have two SDSs. Before
+  2026-12-17 the group was the code before the first hyphen, so these 5
+  groups shared one sheet each that printed the shorter code: UV49
+  (UV49-8500 / UV49-9800, 2UG0188), UV58 (UV58-9501 / UV58-9800, 2UO0690),
+  UV76 (UV76-9501 / UV76-9801, 2UR1684), UV76 (UV76-9502 / UV76-9802,
+  2UR1685) and UV99 (UV99-9500 / UV99-9800, 2UK0189). Each alias code now
+  gets its own SDS with its own code and description: UV49-8500 prints "UV
+  PLASTECH MIXING GREEN", UV49-9800 prints "UV M/IQ / VINYLCURE LED MIXING
+  GREEN". The same alias code on two items is two groups too (B1876-50 of
+  E5847 and B1876-80 of E4216 both print B1876; an email with both attaches
+  `B1876_SDS.pdf` and `B1876_2_SDS.pdf`). 56-330, 62-330, UVBP-2020 and
+  H-CS-500 print in full (they printed 56, 62, UVBP and H or H-CS). The sheet of a
+  group prints the description of its first alias by code.
+- **Alias SDS version numbers** (2026-12-17). An alias group's SDS is
+  numbered over the whole group: the next SDS is one above the highest
+  version of any alias in the group. Every publisher does this: Bulk SDS
+  Publish (new versions and completions), the SDS page, SDS Update
+  Required and the publish before a send (`AliasPublisher::nextWrite()`).
+  So a new pack size that sorts first (Y1711UV-3G next to Y1711UV-50, both
+  E8997) continues the group's numbers. It does not start again at v1. A
+  group can skip numbers it never published itself: two groups that a list
+  change merges continue from the higher one (v5 and v2 give v6). The new
+  SDS is stored under the alias that holds the group's newest SDS (the
+  first alias by code when there is none). The SDS page and FG SDS Lookup
+  show the description the SDS prints (that of the first alias by code).
+  Before 2026-12-17 most publishers numbered each alias on its own, so some
+  groups hold a newest v1 next to an older v3, or next to an older v1 of
+  another pack size made from an older version of the product. A list change
+  that merges two groups can do the same (the newer SDS is v2, the older
+  v5). Customers would then get a lower number than before, and a language
+  that is missing or deleted for the newest SDS (a run that stopped
+  part-way, or Admin > SDS Versions) would send the other alias's older
+  SDS. Bulk SDS Publish finds these groups ("number" in
+  `scripts/alias-sheets-to-republish.php`; `aliasRepublishPlan()`: the
+  newest SDS has a lower number than another SDS of the group, or another
+  alias of the group has an SDS with the same number) and publishes them
+  again in every language, at a number above both, when the product can be
+  published. A send that comes first publishes the group again itself
+  (`AliasPublisher::ensurePublished()`, `newestIsNumberedLower()`). After
+  that the newest SDS has the highest number and only one alias holds it,
+  so nothing is due again. The five split codes (UV49-9800,
+  UV58-9800, UV76-9801, UV76-9802, UV99-9800) start at v1: they have no SDS
+  of their own yet. Their customers had the shared SDS (UV49 v3, for
+  example) and now get v1 of their own code. Bulk publish's worker skips an
+  alias SDS when the group already has that number or a higher one in that
+  language (`BulkPublishController::publishedVersionFor()`), and judges a
+  stopped run by the group's newest SDS, whichever alias it is stored under.
+- **An alias that CMS points at another product** (2026-12-17). The CMS
+  sync updates an alias by its code, so when its item in CMS points at
+  another product (ReplacedBy), the alias keeps its SDSs made from the old
+  product. Those SDSs are never sent and do not count as the alias's SDS:
+  only SDSs made from the product the alias points at now do
+  (`AliasPublisher::fromSource()`, `publishedRows()`;
+  `AliasResolver::sourceForBase()`: the finished good with a current
+  formula, else the resale raw material). The next send publishes the alias
+  from its product first; Bulk SDS Publish does it in its next run ("source"
+  in `scripts/alias-sheets-to-republish.php`). The new SDS continues the
+  group's numbers (an alias that had v3 of the old product gets v4), so
+  customers never get a lower number. The old product's numbers also count
+  when the alias joins a group that already has SDSs of the new product.
+  Say ZZ-3G had v5 of the old product and ZZ-50 has v2 of the new one. Then
+  the group is published again once, at v6, so ZZ-3G's customers do not
+  get v2 after v5 ("number"). FG SDS Lookup shows only the new product's
+  SDSs for it. An alias that points at nothing that can have an
+  SDS has no SDS to send: its shipments go to SDSs Not Sent with the reason
+  ("Alias SDS could not be published — Alias … does not resolve to a
+  finished good with a current formula or to a resale raw material."), and
+  the script does not list it.
+- **Keeping `customer_code_base` right.** The CMS sync writes it for every
+  alias it imports (the only place aliases are written). Saving another list
+  on Admin > Settings works it out again for every alias and says how many
+  now print a different code. `update.sh` (Step 8c) runs
+  `scripts/refresh-alias-code-bases.php` after the migrations; run it by
+  hand with `--dry-run` to see what would change:
+  `sudo -u www-data php /var/www/sds-system/scripts/refresh-alias-code-bases.php --dry-run`.
+  It prints the list, "Aliases checked: N, would change: 0" when all is
+  right, and up to 20 changes. Alias groups are read from this column, not
+  worked out again by each process, so a list saved while a cron run is
+  going does not split a group in that run. Migration 074 fills only blank
+  values: run again by hand, it never puts the default list back over a
+  saved one (run the refresh script after it anyway). Until 074 is applied
+  (`update.sh` copies the code first) the CMS sync imports aliases without
+  the column and says so in its errors, and alias groups are worked out
+  from the alias codes, so imports and sends keep working.
+- **Sheets that print another code are published again.** An alias group
+  whose newest sheet prints another code than the group prints now (UV49 on
+  the old shared sheet of UV49-8500, a pack size on an old sheet, or after a
+  list change), and a group that has no sheet yet while another alias code
+  of the same product with the same part before the first hyphen has one
+  (UV49-9800, which used to share UV49-8500's sheet), are published by the
+  next Bulk SDS Publish run, when their product can be published
+  (`BulkPublishController::aliasRepublishPlan()`: the product is completed
+  at its current version, the alias at its next version; the old sheet is
+  recognised by its stored file name, `{code}_v{n}.pdf`, without reading
+  snapshots). The Bulk SDS Publish page counts such products under
+  "Products missing languages or alias SDSs of their current version". A
+  shipment that comes first publishes the sheet itself before it is sent
+  (`AliasPublisher::ensurePublished()`). To see the list before a run:
+  `sudo -u www-data php /var/www/sds-system/scripts/alias-sheets-to-republish.php`
+  ("source": made from another product, see "An alias that CMS points at
+  another product"; "new": no SDS of its own yet; "code": prints another
+  code; "number": its newest SDS has a lower number than an older one, or
+  the same number as another alias of the group or as an SDS of a product
+  the group pointed at before, see "Alias SDS version numbers"; `--count`
+  for the numbers only). Finished good and resale
+  sheets show a changed code from their next version (no automatic
+  republish).
+- **Sends.** Pack sizes of one product send one SDS; each alias code is a
+  different product. In one email a sheet is attached once
+  (`SDSAutoSendService::sendOnceKey()`: the shipped code without its pack
+  size and the sheet): R1055-50 and R1055-84 → one `R1055_SDS.pdf`;
+  UV49-8500-2G and UV49-9800-2G → `UV49-8500_SDS.pdf` and
+  `UV49-9800_SDS.pdf`; B1876-50 (E5847) and B1876-80 (E4216) →
+  `B1876_SDS.pdf` and `B1876_2_SDS.pdf`. For customers in the OSHA modes
+  ("when it changes", "when it changes or every 6 months"):
+  - the send log is checked by the code shipped and by the sheet, so once
+    R1055-50 brought the R1055 SDS, a later R1055-84 shipment does not send
+    it again until the SDS changes (or 6 months pass, in that mode)
+    (`shouldSend()`, `sendLogLookup()`);
+  - when one run (the hourly auto-send, the hourly retry of the SDSs Not
+    Sent rows, or the customer catch-up after the "active since" date is
+    set or moved back) has several orders of one product, only the earliest
+    order's email carries its SDS (`coveredByEarlierOrder()`); SDSs Not Sent
+    → Send all does the same.
+  For customers who get SDSs with every order, each order email carries
+  the SDS, once, whatever pack sizes the order has; a later run does not
+  send the same SDS again for the same shipment date, and Send all on SDSs
+  Not Sent sends it once per shipment date. Customers → send for selected
+  orders sends one email per order picked, as asked. The Shipped SDS ZIP
+  holds one file per sheet. After a deploy, let the first bulk publish
+  (post-update checklist 3.9) finish before any customer catch-up or send
+  for selected orders: a catch-up could send a sheet that run is about to
+  replace.
+- **Labels.** GHS labels are the manufacturing labels, put on when the
+  item is made (owner, 2026-12-17: "manufacturing labels (GHS labels)
+  should not contain aliases"). GHS labels never show an alias. GHS Labels
+  lists our own codes only: finished goods and resale raw materials. A
+  finished good's label prints its own code (E6391-50), as before. A resale
+  raw material shows the code its resale SDS shows, without its pack size
+  (KT25-024U-01HA for KT25-024U-01HA-5GR; it showed KT25), in the list,
+  after the lot number and in the file name. A customer code (alias) sent
+  to the label page prints nothing. The page says, for example,
+  "UV49-9800 is a customer code (alias) for 2UG0188. Manufacturing labels
+  print our own code." and links "Print the 2UG0188 label."
+  (`LabelController::resolveLabelTarget()`; `/labels?code=UV49-9800` shows
+  the same). A typed code is looked up as our own finished good first,
+  then as our own raw material, then as an alias. A shipping label (alias
+  code with pack size, alias description) is a later, separate piece of
+  work.
+- **What to tell customers if asked.** "The SDS covers the product, not the
+  pack size, so one SDS goes with all pack sizes of a product. If you buy a
+  product under two of your product codes, you get an SDS for each code,
+  showing that code." Customers of the 5 split groups above get their own
+  code's SDS (a new version) with their next shipment, if their send mode
+  sends changed SDSs.
+
+---
+
 ## Private label SDS (registry)
 
 - `private_label_items` is the registry: one row = "manufacturer M sells
   finished good F under identity I", edited from `/private-label/manufacturer/{id}`.
 - Identity resolves at publish time: `custom_code` (verbatim) → shared alias
-  (`alias_id`, pack suffix stripped) → base FG code; description follows the
+  (`alias_id`, pack size cut by `sds_pack_code()`) → base FG code (also
+  without a pack size, 2026-12-15); description follows the
   same chain independently. The printed values are frozen into
   `private_label_sds.product_code` / `product_description`.
 - Every base FG publish (manual, SDS Update Required, bulk + cron) cascades a
@@ -1032,28 +1727,150 @@ sudo ls -l /proc/12345/fd/                # open file descriptors / sockets
 - Migration 051 backfills one item per historical (manufacturer, FG, alias)
   combo, tagged in `notes` ("Backfilled ... migration 051"). Review them on
   `/private-label` and retire one-offs BEFORE the next bulk publish.
-- SDS PDF names carry the version, then the language: nothing for English,
-  `_ESP` Spanish, `_FRA` French, `_DEU` German (`sds_language_suffix()`,
-  2026-10-22). On disk a published base/alias SDS is `UVNG009_v1.pdf` /
-  `UVNG009_v1_ESP.pdf`; a private label render is
-  `{code}_PL_{Manufacturer}_v{n}[_ESP].pdf`; only unversioned previews keep
-  the `{code}_SDS_{lang}_{Ymd_His}.pdf` timestamp form. Files stored before
-  2026-10-22 keep `_es` on disk, but every download, ZIP entry and email
-  attachment is named from the version row, so users see the new names:
-  downloads `SDS_{code}_v{n}[_ESP].pdf` (SDS page and Lookup) and
-  `PL_SDS_{code}_{Manufacturer}_v{n}[_ESP].pdf`, previews
-  `SDS_{code}_{v{n}|draft}[_ESP].pdf`, export ZIP entries
-  `{code}-SDS{n}[_ESP].pdf`, shipped-SDS ZIP entries `{item}_v{n}[_ESP].pdf`
-  (each pack variant keeps its own name), email attachments (shipment
-  emails and the SDS send queue, owner 2026-12-14) `{code}_v{n}[_ESP].pdf`
-  with the pack extension cut, so R1055-84 attaches `R1055_v3.pdf` and
-  `R1055_v3_ESP.pdf` (a different sheet that would get the same name in
-  one email gets `_2`), SDS Archive entries `{code}_v{n}[_ESP].pdf`
-  (older `_es` and timestamped `_SDS_{lang}_…` files renamed in the ZIP from
-  the version row). ZIP names keep `EN` for English
-  (`SDS_Export_EN_…`, `SDS_Export_ESP_…`) so an English-only ZIP is told
-  apart from an all-language one. An exact-name clash gets `_2`, `_3`, …
-  rather than overwriting. No random suffixes.
+- **Stored PDF names** (on the server; also the SDS Archive) carry the
+  version, then the language: nothing for English, `_ESP` Spanish, `_FRA`
+  French, `_DEU` German (`sds_language_suffix()`, 2026-10-22). A published
+  base/alias SDS is `UVNG009_v1.pdf` / `UVNG009_v1_ESP.pdf`; a private label
+  render is `{code}_PL_{Manufacturer}_v{n}[_ESP].pdf`; only unversioned
+  previews keep the `{code}_SDS_{lang}_{Ymd_His}.pdf` timestamp form. Files
+  stored before 2026-10-22 keep `_es` on disk. SDS Archive entries are
+  `{code}_v{n}[_ESP].pdf` (older `_es` and timestamped files renamed in the
+  ZIP from the version row). An exact-name clash on disk gets `_2`, `_3`, …
+  rather than overwriting. No random suffixes. The `{code}` is the code
+  printed on the sheet, so for the codes that print differently since
+  2026-12-15 (below) new files use the new code: the next publish of
+  E6391-50 stores `E6391_v{n}.pdf` (was `E6391-50_v{n}.pdf`), the alias group
+  UV00-9500 stores `UV00-9500_v{n}.pdf` (was `UV00_v{n}.pdf`), and the SDS
+  Archive lists them under those names. Older files keep their names. Two
+  different sheets that now print the same code (finished good E6391-50 and
+  resale E6391) can meet on disk: the second gets `_2` (`E6391_v1_2.pdf`).
+- **Names people see** (owner, 2026-12-15; replaces the 2026-12-14 email
+  names `R1055_v3_ESP.pdf`): no version, the language before `SDS`. One
+  helper, `sds_file_name()` in `src/Helpers/functions.php`, builds all of
+  them: `[{Manufacturer}_]{code}[_{n}][_v{n} | _DRAFT][_{language}]_SDS.pdf`.
+  - Current sheet: `R1234_SDS.pdf`, `R1234_ESP_SDS.pdf`, `R1234_FRA_SDS.pdf`,
+    `R1234_DEU_SDS.pdf`.
+  - An older (superseded) version downloaded from the SDS page or the
+    private-label history keeps its version: `R1234_v2_SDS.pdf`. "Older" means
+    the same sheet has a newer published version in that language
+    (`SdsFileName`); each language is judged on its own. For an alias sheet
+    "newer" means a later row of the alias group with a PDF (the row emails
+    attach). Since 2026-12-17 that is also the highest number (alias SDS
+    numbers continue over the group: "Pack extensions and alias groups").
+    Sheets written before then were numbered per alias, so a group can hold
+    a newest v1 next to an older v3. The v1 is the current one until Bulk SDS
+    Publish (or a send) publishes the group again at a number above both.
+  - A draft preview: `R1234_DRAFT_SDS.pdf`. A preview of a published
+    private-label version uses its download name.
+  - Private label: `Acme_R1234_SDS.pdf`. The manufacturer is the name printed
+    on that document (its snapshot; the live name when none was stored),
+    accents simplified (`é` → `e`, `ß` → `ss`), letters and digits kept, other
+    characters `_`, at most 40 characters. A custom code is printed and named
+    as typed (`Acme_ABC-123_SDS.pdf`).
+  - The code is the code printed on the sheet, without its pack size. Since
+    2026-12-17 the pack size is an ending on the pack extension list of
+    Admin > Settings (`sds_pack_code()` = `PackExtensions::strip()`; see
+    "Pack extensions and alias groups" below): R1055-84 → R1055,
+    UV49-9800-50 → UV49-9800, E6391-50-10 → E6391, AB-12-5G → AB (both
+    endings are pack sizes); 56-330, UVBP-2020, H-CS-500 and ABC-12345 stay
+    whole, `-84` stays. From 2026-12-15 to 2026-12-17 "a hyphen within 4
+    digits of the end" was the pack, which also cut product codes (UV49-9800
+    → UV49, 56-330 → 56). The sheet itself prints that code: finished goods
+    (E6391-50 prints E6391), alias sheets, resale sheets and private label
+    items named after an alias. Each alias code is its own product with its
+    own sheet: UV49-8500 and UV49-9800 (both item 2UG0188) print their own
+    codes and descriptions. Matching the company's own codes (the CMS sync,
+    shipment resolution, No SDS required) still cuts at the first hyphen
+    (`strip_pack_extension()`). The Prop 65 Lookup's "Shipped in the last 3
+    years" match for a private label item named after an alias counts any
+    pack size of that alias code (UV00-9500-2G or -84), not another alias
+    code.
+  - Measured on CMS (2026-12-17, 7,812 alias codes): one finished good has
+    a pack-size ending (E6391-50, printed E6391; CMS also has a Resale item
+    E6391 with the same description). 171 alias codes print more than the
+    code before the first hyphen (168 with two or more hyphens, plus 56-330,
+    62-330 and UVBP-2020 with no pack size); they print 39 different codes,
+    such as UV00-9500, UV49-8500, 56-330, 00-600, 009-PY, H-CS-500,
+    UVBP-2020 and UVC-6017. Resale: KT25-024U-01HA-5GR prints KT25-024U-01HA
+    and KP50-007U-01QE prints KP50-007U. Sheets already published keep what
+    they print until they are published again (below), but their download,
+    email and ZIP names use the new code at once. Private label documents
+    are the exception: their names use the code frozen on the document, so
+    name and print change together at the item's next publish.
+  - A sheet that prints another code than its alias group prints now (UV49
+    on the old shared UV49-8500 / UV49-9800 sheet, UV00 on a UV00-9500
+    sheet published before 2026-12-15, a pack size on an old sheet, or a
+    code the pack extension list no longer gives) is published again under
+    the group's code by the next Bulk SDS Publish run (when its product can
+    be published), or by the first email, send-queue send or Shipped SDS ZIP
+    that needs it (`AliasPublisher::ensurePublished()` /
+    `printsStaleCode()`, which reads the sheet's printed code, else its file
+    name). That is a new version; its change summary names the path
+    ("Auto-published for shipment SDS send", "Published for the SDS send
+    queue" or "Published for the shipped-SDS export"; bulk publish writes
+    its usual summary, "Bulk publish" or "Bulk publish (resale)"). Like any update, the group's customers on the modes that send
+    when the SDS changes get it with their next shipment. The sheet prints
+    the description of the group's first alias by code, as bulk publish
+    does, whichever alias's shipment triggered it. If a publish gate refuses
+    (for example no company emergency phone), the existing sheet is sent as
+    before and the reason goes to the PHP error log. The FG SDS Lookup and
+    SDS page downloads show the older sheet until it is published again.
+  - Email attachments (shipment emails and the SDS send queue), Shipped SDS
+    ZIP, SDS Book export and Bulk SDS Export entries use the code without its
+    pack size: R1055-84 ships `R1055_SDS.pdf`. An alias item uses the code its
+    alias sheet prints (`AliasPublisher::printedCode()`): UV00-9500-2G ships
+    `UV00-9500_SDS.pdf`, UV49-8500-2G `UV49-8500_SDS.pdf` and UV49-9800-2G
+    `UV49-9800_SDS.pdf` (two products, two sheets), the names the SDS page
+    and FG SDS Lookup give the same sheets.
+    Any other item uses the code its sheet prints, the finished good's or
+    resale item's code without its pack size
+    (`SDSAutoSendService::fileCode()`), so the name matches the attached
+    sheet: a pack recipe shipped as E6391-50-50 whose sheet prints E6391 is
+    `E6391_SDS.pdf`, not `E6391-50_SDS.pdf`. The same PDF goes in once. In a
+    ZIP or an email, a different sheet that would get the same name gets
+    `R1055_2_SDS.pdf` (a ZIP used to leave it out). Names are compared
+    without regard to case.
+  - Emails send each product once: lines of one product (pack sizes of one
+    code or alias code) attach its sheet once, and every other product is
+    attached too (`SDSAutoSendService::sendOnceKey()`: the shipped code
+    without its pack size and the sheet the line resolves to, 2026-12-17;
+    R1055-50 and R1055-84 send one SDS, UV49-8500-2G and UV49-9800-2G two).
+    Before, an email kept one line per code before the first hyphen. The second of two products sharing that part was left out, and
+    its SDSs Not Sent row was still marked sent. Measured on CMS (2026-12-17), resolving codes as the
+    send path does (an alias through its current inventory item, any other
+    line by its code before the first hyphen): since 2020, 2 invoices had
+    such a pair, both to Supreme Graphics in 2021 (N00120014: alias
+    B1876-50 of E5847 and B1876-80 of E4216; N00120393: the same, plus
+    BK1289-50 of E5848 and BK1289-80 of E4217). The second of each pair now
+    goes out as `B1876_2_SDS.pdf`. No customer had such a pair on two orders
+    shipped at the same time. In the OSHA modes the retry and **Send all** /
+    **Send all ready** on SDSs Not Sent also join a customer's rows across
+    dates: 23 pairs of a customer and a code before the first hyphen
+    covered two or more products since 2020 (for example UV14008-50 of
+    3UC4779 and UV14008-54 of 3UC4791).
+  - The FG SDS Lookup list (alias, resale and finished-good rows), the SDS
+    Creation Readiness Check page of a resale item (its heading, the
+    **Publish Resale SDS** note and confirm, and "Branded as") and the
+    resale rows of the 2-year republish lists show the same code as the
+    sheet and its file name (UV00-9500, KT25-024U-01HA, E6391 for
+    E6391-50). The Lookup lists one alias row per alias group (one product
+    and one alias code without its pack size: B1876-50 of E5847 and
+    B1876-80 of E4216 are two rows), and searches finished goods by their
+    full code. Each Lookup alias row links its alias group's newest sheet in
+    each language, the one emails attach. Before, it linked the first member's highest
+    version, an older sheet once a new pack variant had joined the group.
+  - The SDS Book export and Bulk SDS Export hold each product's own sheet
+    only (`alias_id IS NULL`); an alias sheet with a newer version than its
+    product's was exported under the product's code before.
+  - A blank code is left out: `SDS.pdf`, `ESP_SDS.pdf`.
+  - Only ASCII letters, digits, `_` and `-` appear in these names.
+  - Unchanged: supplier (raw material) SDS downloads (`SDS_{code}.pdf`,
+    vendor documents), the SDS Archive, ZIP file names (`SDS_Export_EN_…`,
+    `SDS_Export_ESP_…`; `EN` kept so an English-only ZIP is told apart),
+    GHS labels and reports.
+  - Customers get every new version under the same attachment name. The
+    version is printed in the PDF (Section 16) and kept in
+    `sds_send_log.sds_version_id`.
 - Before adding the planned unique index `uq_plsds_item_lang_ver`
   (item_id, language, version) on `private_label_sds`, run
   `sudo -u www-data php /var/www/sds-system/scripts/check-pl-duplicates.php`

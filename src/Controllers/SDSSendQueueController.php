@@ -10,6 +10,7 @@ use SDS\Models\Customer;
 use SDS\Services\AliasPublisher;
 use SDS\Services\BulkPublishQueue;
 use SDS\Services\MailService;
+use SDS\Services\NoSdsItems;
 use SDS\Services\SDSAutoSendService;
 use SDS\Services\SdsNotRequiredException;
 use SDS\Services\SendQueueCheck;
@@ -24,6 +25,8 @@ class SDSSendQueueController
 
     /** The alias's own rows (lang => sds_versions row) from the last findPublishedSds(); null = not an alias. */
     private ?array $aliasRows = null;
+    /** The code the alias's sheet prints (AliasPublisher::printedCode()); '' when not an alias. */
+    private string $aliasSheetCode = '';
 
     /** Why the last findPublishedSds() could not publish an alias's other languages (English still goes out). */
     private ?string $languageError = null;
@@ -32,7 +35,7 @@ class SDSSendQueueController
     private ?array $bulkBlocked = null;
 
 
-    /** RawMaterial::sdsNotRequiredBases() for this request (migration 064). */
+    /** NoSdsItems::bases() (raw-material flag + list) for this request (migrations 064, 075). */
     private ?array $noSdsBases = null;
 
     public function index(): void
@@ -40,12 +43,13 @@ class SDSSendQueueController
         $db = Database::getInstance();
 
         // Migration 064: pending rows for items marked No SDS required (non-
-        // chemicals) are dismissed before the list is shown. This also runs
-        // without mail configured, when the cron auto-send never retries.
+        // chemicals, and since 075 packaging and services on the list) are
+        // dismissed before the list is shown. This also runs without mail
+        // configured, when the cron auto-send never retries.
         try {
             $dismissed = SDSAutoSendService::dismissNotRequiredPending($db);
             if ($dismissed > 0) {
-                $_SESSION['_flash']['info'] = "{$dismissed} pending item(s) dismissed: they are marked No SDS required (not a chemical).";
+                $_SESSION['_flash']['info'] = "{$dismissed} pending item(s) dismissed: they are marked No SDS required.";
             }
         } catch (\Throwable $e) {
             // Never break the queue page over the clean-up.
@@ -86,15 +90,67 @@ class SDSSendQueueController
                 : ($it['check_status'] ?? null) !== null && $it['check_status'] !== SendQueueCheck::READY));
         }
 
+        // Owner, 2026-12-17: the "No SDS required" button on each row. What
+        // it would do for each item (NoSdsItems::targets(): refused for one
+        // of our products, a raw material's own flag, or the list), worked
+        // out again when it is pressed. Every item at once, in a few queries
+        // (reviewer, 2026-12-17: not up to six per item).
+        $noSdsTargets = [];
+        if (can_edit('rm_sds_not_required') && $items !== []) {
+            try {
+                $noSdsTargets = NoSdsItems::targets($db, array_map([SendQueueCheck::class, 'item'], $items));
+            } catch (\Throwable $e) {
+                $noSdsTargets = [];   // never break the page over the buttons
+            }
+        }
+
         view('sds-send-queue/index', [
-            'pageTitle'   => 'SDSs Not Sent',
-            'items'       => $items,
-            'sentCount'   => (int) ($sentCount['cnt'] ?? 0),
-            'counts'      => $counts,
-            'show'        => $show,
-            'canCheck'    => SendQueueCheck::available($db),
-            'bulkRunning' => BulkPublishQueue::isRunning(),
+            'pageTitle'      => 'SDSs Not Sent',
+            'items'          => $items,
+            'sentCount'      => (int) ($sentCount['cnt'] ?? 0),
+            'counts'         => $counts,
+            'show'           => $show,
+            'canCheck'       => SendQueueCheck::available($db),
+            'bulkRunning'    => BulkPublishQueue::isRunning(),
+            'noSdsTargets'   => $noSdsTargets,
+            'noSdsListReady' => NoSdsItems::available($db),
         ]);
+    }
+
+    /**
+     * POST /sds-send-queue/{id}/no-sds-required (owner, 2026-12-17): mark
+     * the row's item "No SDS required". A raw material gets its own flag
+     * (RawMaterialController's save path and audit action); any other item
+     * goes on the "No SDS required items" list. A product with a formula is
+     * refused. The item's pending rows are cleared at once
+     * (NoSdsItemsController::mark()). Same permission as the raw-material
+     * flag.
+     */
+    public function markNoSdsRequired(string $id): void
+    {
+        if (!can_edit('rm_sds_not_required')) {
+            $_SESSION['_flash']['error'] = 'You do not have permission to mark items "No SDS required".';
+            redirect('/sds-send-queue');
+        }
+        CSRF::validateRequest();
+        $db = Database::getInstance();
+
+        $item = $db->fetch("SELECT * FROM sds_send_queue WHERE id = ?", [(int) $id]);
+        if (!$item || $item['status'] !== 'pending') {
+            $_SESSION['_flash']['error'] = 'Queue item not found or already processed.';
+            redirect('/sds-send-queue');
+        }
+
+        try {
+            $r = NoSdsItemsController::mark($db, SendQueueCheck::item($item), '', (string) ($item['item_description'] ?? ''));
+        } catch (\Throwable $e) {
+            $r = ['ok' => false, 'message' => SendQueueCheck::item($item) . ' was not marked: ' . $e->getMessage(), 'warning' => null];
+        }
+        $_SESSION['_flash'][$r['ok'] ? 'success' : 'error'] = $r['message'];
+        if ($r['warning'] !== null) {
+            $_SESSION['_flash']['warning'] = $r['warning'];
+        }
+        redirect('/sds-send-queue#customer-' . (int) $item['customer_id']);
     }
 
     /**
@@ -260,7 +316,8 @@ class SDSSendQueueController
             $_SESSION['_flash']['success'] = "Re-checked {$r['checked']} unsent SDS(s): {$r['ready']} ready to send"
                 . ($r['held'] > 0 ? ", {$r['held']} held (bulk publish cannot publish the product)" : '')
                 . ($r['not_ready'] > 0 ? ", {$r['not_ready']} not ready" : '')
-                . ($r['customer'] > 0 ? ", {$r['customer']} for a customer the automatic send skips" : '') . '.';
+                . ($r['customer'] > 0 ? ", {$r['customer']} for a customer the automatic send skips" : '')
+                . (($r['not_required'] ?? 0) > 0 ? ", {$r['not_required']} cleared (marked No SDS required)" : '') . '.';
         } catch (\Throwable $e) {
             $_SESSION['_flash']['error'] = 'Re-check failed: ' . $e->getMessage();
         }
@@ -339,8 +396,8 @@ class SDSSendQueueController
         $sent = 0;
         $failed = 0;
         $held = 0;
-        $covered = 0;    // OSHA modes: rows resolved by an email already sent for the same product
-        $emailed = [];   // pack-stripped item => true, once its sheet has gone out in this request
+        $covered = 0;    // rows resolved by an email already sent for the same product (per shipment date for every_order)
+        $emailed = [];   // SDSAutoSendService::sendOnceKey() => true, once that sheet has gone out in this request
         $onePerItem = ($customer['sds_send_mode'] ?? '') !== 'every_order';
         $notRequired = 0;
         $notSent = [];   // "R1055 (ES)": languages with no published PDF
@@ -376,21 +433,6 @@ class SDSSendQueueController
                 continue;
             }
 
-            // Rows for one product on several shipment dates (held until bulk
-            // publish could publish it) would each email the same sheet. In the
-            // OSHA modes the customer needs it once: the earliest row sends it
-            // and the later rows are resolved with that email, as the cron
-            // retry does.
-            if ($onePerItem && isset($emailed[$stripped])) {
-                $db->update('sds_send_queue', [
-                    'status'      => 'sent',
-                    'resolved_by' => current_user_id(),
-                    'resolved_at' => date('Y-m-d H:i:s'),
-                ], "id = ? AND status = 'pending'", [(int) $item['id']]);
-                $covered++;
-                continue;
-            }
-
             $sdsVersion = $this->findPublishedSds($fg, $itemIdentifier, $db, $languages);
             if (!$sdsVersion) {
                 if ($this->aliasNotRequired) {
@@ -403,13 +445,36 @@ class SDSSendQueueController
                 continue;
             }
 
+            // Rows for one product on several shipment dates (held until bulk
+            // publish could publish it) would each email the same sheet. In the
+            // OSHA modes the customer needs it once: the earliest row sends it
+            // and the later rows are resolved with that email, as the cron
+            // retry does. Keyed by the code without its pack size and the
+            // sheet (sendOnceKey()), so a different product or another alias
+            // code is still sent. A customer who gets an SDS with every order
+            // gets it once per shipment date (the pack sizes of one product
+            // shipped together), as the cron retry sends them.
+            $sendKey = SDSAutoSendService::sendOnceKey($itemIdentifier, $sdsVersion);
+            if (!$onePerItem) {
+                $sendKey .= '@' . (string) ($item['shipment_date'] ?? '');
+            }
+            if (isset($emailed[$sendKey])) {
+                $db->update('sds_send_queue', [
+                    'status'      => 'sent',
+                    'resolved_by' => current_user_id(),
+                    'resolved_at' => date('Y-m-d H:i:s'),
+                ], "id = ? AND status = 'pending'", [(int) $item['id']]);
+                $covered++;
+                continue;
+            }
+
             // Still pending? (Sent or dismissed since this page loaded.)
             if ($db->fetch("SELECT id FROM sds_send_queue WHERE id = ? AND status = 'pending'", [(int) $item['id']]) === null) {
                 continue;
             }
             try {
                 $result = $this->sendEmail($customer, $fg, $sdsVersion, $item, $db, $languages);
-                $emailed[$stripped] = true;
+                $emailed[$sendKey] = true;
                 $db->update('sds_send_queue', [
                     'status'      => 'sent',
                     'resolved_by' => current_user_id(),
@@ -448,8 +513,8 @@ class SDSSendQueueController
         return "{$c['sent']} SDS sent to {$email}."
             . ($c['failed'] > 0 ? " {$c['failed']} could not be sent." : '')
             . ($c['held'] > 0 ? " {$c['held']} held: bulk publish cannot publish their product, so they were not sent (see Why)." : '')
-            . ($c['covered'] > 0 ? " {$c['covered']} more for a product already emailed above resolved with that email (the customer's send mode needs one sheet per product)." : '')
-            . ($c['not_required'] > 0 ? " {$c['not_required']} dismissed: marked No SDS required (not a chemical)." : '')
+            . ($c['covered'] > 0 ? " {$c['covered']} more for a product already emailed above resolved with that email (one SDS per product: pack sizes share it; for customers who get SDSs with every order, one per shipment)." : '')
+            . ($c['not_required'] > 0 ? " {$c['not_required']} dismissed: marked No SDS required." : '')
             . ($c['not_sent'] !== [] ? ' Not published, so not sent: ' . implode('; ', $c['not_sent']) . '.' : '');
     }
 
@@ -479,11 +544,12 @@ class SDSSendQueueController
     /**
      * Migration 064: is $base (the code this controller's own resolution
      * produced when it found no finished good) a base whose representative
-     * raw material is marked No SDS required? Loaded once per request.
+     * raw material is marked No SDS required, or (migration 075) a key on the
+     * "No SDS required items" list? Loaded once per request.
      */
     private function isNoSdsBase(string $base, Database $db): bool
     {
-        $this->noSdsBases ??= \SDS\Models\RawMaterial::sdsNotRequiredBases($db);
+        $this->noSdsBases ??= NoSdsItems::bases($db);
         return isset($this->noSdsBases[\SDS\Models\RawMaterial::baseKey($base)]);
     }
 
@@ -491,7 +557,7 @@ class SDSSendQueueController
     private function dismissNoSds(array $item, string $itemIdentifier, Database $db): never
     {
         SDSAutoSendService::dismissQueueItemNoSds($db, (int) $item['id'], (string) ($item['reason'] ?? ''), current_user_id());
-        $_SESSION['_flash']['success'] = "Nothing to send for '{$itemIdentifier}': it is marked No SDS required (not a chemical). The queue item was dismissed.";
+        $_SESSION['_flash']['success'] = "Nothing to send for '{$itemIdentifier}': it is marked No SDS required. The queue item was dismissed.";
         redirect('/sds-send-queue');
     }
 
@@ -522,8 +588,9 @@ class SDSSendQueueController
         $this->aliasError = null;
         $this->aliasNotRequired = false;
         $this->aliasRows = null;
+        $this->aliasSheetCode = '';
         $this->languageError = null;
-        $alias = $db->fetch("SELECT id FROM aliases WHERE customer_code = ? LIMIT 1", [$itemIdentifier]);
+        $alias = $db->fetch("SELECT id, customer_code, internal_code_base FROM aliases WHERE customer_code = ? LIMIT 1", [$itemIdentifier]);
 
         if ($alias) {
             // Audit #53 / Q9: an alias is sent as ITS OWN published sheet
@@ -544,6 +611,7 @@ class SDSSendQueueController
                 return null;
             }
             $this->aliasRows = $this->withOtherLanguages((int) $alias['id'], $rows, $languages, $db);
+            $this->aliasSheetCode = AliasPublisher::printedCode($alias, $db);
             return $this->aliasRows['en'] ?? null;
         }
 
@@ -585,7 +653,7 @@ class SDSSendQueueController
      * Email the item's sheet in each of the customer's languages, as
      * shipment emails do: the alias's own rows (findPublishedSds()) for an
      * alias, else the newest published row per language. Attachments are
-     * named R1055_v3.pdf / R1055_v3_ESP.pdf (SDSAutoSendService::
+     * named R1055_SDS.pdf / R1055_ESP_SDS.pdf (SDSAutoSendService::
      * attachmentName). A language with no published PDF is skipped and
      * reported back; at least one sheet must go out.
      *
@@ -623,10 +691,7 @@ class SDSSendQueueController
             }
             $attachments[] = [
                 'path' => $pdfPath,
-                'name' => SDSAutoSendService::uniqueAttachmentName(
-                    SDSAutoSendService::attachmentName((string) $itemIdentifier, (int) ($row['version'] ?? 0), $lang),
-                    $usedNames
-                ),
+                'name' => SDSAutoSendService::attachmentName((string) $itemIdentifier, $lang, $usedNames, $this->aliasRows === null ? $fg : null, $this->aliasRows === null ? '' : $this->aliasSheetCode),   // R1055_ESP_SDS.pdf
             ];
             $sent[] = $lang;
         }

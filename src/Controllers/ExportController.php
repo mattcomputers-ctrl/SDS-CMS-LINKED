@@ -61,7 +61,8 @@ class ExportController
         }
 
         $addedFiles = 0;
-        $seen = [];
+        $seenPdfs = [];   // the same PDF goes in once
+        $zipNames = [];   // names in the ZIP: a different sheet with the same name gets _2 (sds_unique_file_name)
         $lastId = 0;
 
         // Paginate through SDS versions using keyset pagination on sv.id
@@ -74,7 +75,7 @@ class ExportController
                  INNER JOIN (
                      SELECT finished_good_id, language, MAX(version) AS max_ver
                      FROM sds_versions
-                     WHERE status = 'published' AND is_deleted = 0
+                     WHERE status = 'published' AND is_deleted = 0 AND alias_id IS NULL
                        AND pdf_path IS NOT NULL AND pdf_path != ''
                      GROUP BY finished_good_id, language
                  ) latest ON sv.finished_good_id = latest.finished_good_id
@@ -82,6 +83,7 @@ class ExportController
                           AND sv.version = latest.max_ver
                           AND sv.status = 'published'
                           AND sv.is_deleted = 0
+                          AND sv.alias_id IS NULL
                  WHERE sv.id > ?
                  ORDER BY sv.id ASC
                  LIMIT " . self::EXPORT_QUERY_PAGE_SIZE,
@@ -100,15 +102,15 @@ class ExportController
                     continue;
                 }
 
-                $safeCode = preg_replace('/[^a-zA-Z0-9_-]/', '_', $v['product_code']);
-                $zipName  = $safeCode . '-SDS' . $v['version'] . sds_language_suffix((string) $v['language']) . '.pdf';   // _ESP etc., nothing for English
-
-                if (isset($seen[$zipName])) {
+                if (isset($seenPdfs[$pdfFullPath])) {
                     continue;
                 }
-                $seen[$zipName] = true;
+                $seenPdfs[$pdfFullPath] = true;
 
-                $zip->addFile($pdfFullPath, $zipName);
+                // Owner, 2026-12-15: R1234_SDS.pdf / R1234_ESP_SDS.pdf (the
+                // code without its pack size, no version; the ZIP's own name
+                // is unchanged).
+                $zip->addFile($pdfFullPath, sds_unique_file_name($zipNames, sds_pack_code((string) $v['product_code']), (string) $v['language']));
                 $addedFiles++;
             }
         }
@@ -165,14 +167,15 @@ class ExportController
              INNER JOIN (
                  SELECT finished_good_id, language, MAX(version) AS max_ver
                  FROM sds_versions
-                 WHERE status = 'published' AND is_deleted = 0
+                 WHERE status = 'published' AND is_deleted = 0 AND alias_id IS NULL
                    AND pdf_path IS NOT NULL AND pdf_path != ''
                  GROUP BY finished_good_id, language
              ) latest ON sv.finished_good_id = latest.finished_good_id
                       AND sv.language = latest.language
                       AND sv.version = latest.max_ver
                       AND sv.status = 'published'
-                      AND sv.is_deleted = 0"
+                      AND sv.is_deleted = 0
+                      AND sv.alias_id IS NULL"
         );
 
         view('admin/export', [
@@ -216,7 +219,7 @@ class ExportController
                  INNER JOIN (
                      SELECT finished_good_id, language, MAX(version) AS max_ver
                      FROM sds_versions
-                     WHERE status = 'published' AND is_deleted = 0
+                     WHERE status = 'published' AND is_deleted = 0 AND alias_id IS NULL
                        AND pdf_path IS NOT NULL AND pdf_path != ''
                        AND language = ?
                      GROUP BY finished_good_id, language
@@ -224,7 +227,8 @@ class ExportController
                           AND sv.language = latest.language
                           AND sv.version = latest.max_ver
                           AND sv.status = 'published'
-                          AND sv.is_deleted = 0",
+                          AND sv.is_deleted = 0
+                          AND sv.alias_id IS NULL",
                 [$lang]
             );
             $perLangTotals[$lang] = (int) ($row['cnt'] ?? 0);

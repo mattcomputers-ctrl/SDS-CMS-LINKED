@@ -136,7 +136,7 @@ class PDFService
         // an exact-name clash (a re-render of the same version, or two
         // previews in the same second) gets _2, _3, ... instead of
         // overwriting the earlier file. No random suffixes.
-        $stem = sanitize_filename((string) $meta['product_code']); // Q9/#60: callers pass the display code (alias: pack-stripped base; PL custom code verbatim, never cut at a hyphen)
+        $stem = sanitize_filename((string) $meta['product_code']); // Q9/#60: callers pass the printed code (pack size cut by the pack extension list, sds_pack_code; PL custom code verbatim, never cut). AliasPublisher::fileStem() reads it back.
         $tag  = trim((string) ($meta['filename_tag'] ?? ''));
         if ($tag !== '') {
             $stem .= '_' . sanitize_filename($tag);

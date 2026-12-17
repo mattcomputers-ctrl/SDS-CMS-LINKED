@@ -336,12 +336,25 @@ class AdminController
             $disclaimerDefaults[$lang] = (new \SDS\Services\TranslationService((string) $lang))->get('section16.disclaimer');
         }
 
+        // Pack extension list (migration 074) and the final code parts in use
+        // that are not on it, so a missing pack size shows up (one query each
+        // over aliases, finished goods and resale raw materials).
+        \SDS\Services\PackExtensions::resetCache();
+        $packList     = \SDS\Services\PackExtensions::list($db);
+        $packUnlisted = \SDS\Services\PackExtensions::unlistedSuffixesInUse($db, $packList);
+        // A list whose save waits for confirmation (saveSettings()), shown once.
+        $packPending  = $_SESSION['pack_extensions_pending'] ?? null;
+        unset($_SESSION['pack_extensions_pending']);
+
         view('admin/settings', [
             'pageTitle' => 'System Settings',
             'settings'  => $settings,
             'inhalationCasNames' => $inhalationCasNames,
             'disclaimerLangs'    => $disclaimerLangs,
             'disclaimerDefaults' => $disclaimerDefaults,
+            'packList'           => $packList,
+            'packUnlisted'       => $packUnlisted,
+            'packPending'        => is_array($packPending) ? $packPending : null,
         ]);
     }
 
@@ -385,6 +398,46 @@ class AdminController
             }
             $_POST['sds__water_based_threshold_pct'] = trim((string) $_POST['sds__water_based_threshold_pct']);
         }
+
+        // Pack extensions (owner, 2026-12-17): the whole list is checked before
+        // anything is saved; a bad entry refuses the save. Stored one per line,
+        // upper case, with a hyphen in front.
+        $packNew    = null;
+        $packBefore = null;
+        if (array_key_exists('sds__pack_extensions', $_POST)) {
+            try {
+                $packNew = \SDS\Services\PackExtensions::parse((string) $_POST['sds__pack_extensions']);
+            } catch (\InvalidArgumentException $e) {
+                $_SESSION['_flash']['error'] = 'Settings not saved: ' . $e->getMessage();
+                redirect('/admin/settings');
+                return;
+            }
+            $_POST['sds__pack_extensions'] = \SDS\Services\PackExtensions::toText($packNew);
+            \SDS\Services\PackExtensions::resetCache();
+            $packBefore = \SDS\Services\PackExtensions::list($db);
+
+            // A change that makes many aliases print another code (or empties
+            // the list) is saved only once confirmed: every one of them gets a
+            // new SDS version. Counted first, nothing written (dry run).
+            if ($packNew !== $packBefore) {
+                try {
+                    $packChanged = \SDS\Services\PackExtensions::refreshAliasBases($db, $packNew, true)['changed'];
+                } catch (\Throwable $e) {
+                    $packChanged = null;   // cannot count (before migration 074): no confirmation asked
+                }
+                $packConfirmed = isset($_POST['pack_extensions_confirm']) ? (int) $_POST['pack_extensions_confirm'] : null;
+                if ($packChanged !== null && self::packChangeNeedsConfirm($packBefore, $packNew, $packChanged, $packConfirmed)) {
+                    $_SESSION['_flash']['error'] = 'Settings not saved: ' . self::packConfirmMessage($packNew, $packChanged);
+                    $_SESSION['pack_extensions_pending'] = [
+                        'text'    => \SDS\Services\PackExtensions::toText($packNew),
+                        'changed' => $packChanged,
+                    ];
+                    redirect('/admin/settings');
+                    return;
+                }
+            }
+        }
+        unset($_POST['pack_extensions_confirm']);
 
         // Audit #58 — snapshot before saving, to offer an SDS bump when a setting
         // that prints on every sheet changes (end of this method).
@@ -438,7 +491,7 @@ class AdminController
         // Form field names use '__' (double underscore) as separator instead of '.'
         // because PHP converts dots in POST field names to underscores.
         foreach ($_POST as $key => $value) {
-            if (in_array($key, ['_csrf_token', 'remove_logo', 'remove_login_logo'], true)) {
+            if (in_array($key, ['_csrf_token', 'remove_logo', 'remove_login_logo', 'pack_extensions_confirm'], true)) {
                 continue;
             }
             $key = preg_replace('/[^a-zA-Z0-9_.\[\]]/', '', $key);
@@ -473,11 +526,34 @@ class AdminController
             $crontabWarning = $this->syncCmsCrontabMinute((int) trim((string) $_POST['cms_sync__run_minute']));
         }
 
+        // A changed pack extension list: every alias's code without its pack
+        // size (aliases.customer_code_base) is worked out again, so alias
+        // groups, printed codes and file names follow the new list.
+        $packNote = null;
+        if ($packNew !== null && $packNew !== $packBefore) {
+            \SDS\Services\PackExtensions::resetCache();
+            try {
+                $refresh  = \SDS\Services\PackExtensions::refreshAliasBases($db, $packNew);
+                $packNote = self::packExtensionsSavedNote($refresh['changed']);
+            } catch (\Throwable $e) {
+                $crontabWarning = trim(($crontabWarning ?? '') . ' The pack extension list was saved, but the aliases were not updated: '
+                    . $e->getMessage() . ' Run scripts/refresh-alias-code-bases.php on the server.');
+            }
+            AuditService::log('settings', 'pack_extensions', 'update', [
+                'before' => $packBefore,
+                'after'  => $packNew,
+                'aliases_changed' => $refresh['changed'] ?? null,
+            ]);
+        }
+
         AuditService::log('settings', 'global', 'update');
         if ($crontabWarning !== null) {
             $_SESSION['_flash']['error'] = $crontabWarning;
         } else {
             $_SESSION['_flash']['success'] = 'Settings saved.';
+        }
+        if ($packNote !== null) {
+            $_SESSION['_flash']['info'] = $packNote;
         }
         $changedSheetSettings = \SDS\Services\SheetContentSettings::changedKeys($settingsBefore, self::settingsSnapshot($db));
         if ($changedSheetSettings !== []) {
@@ -486,6 +562,53 @@ class AdminController
                 . 'to reissue them, click "Bump ALL unblocked SDSs" under Maintenance below, then run Bulk SDS Publish.';
         }
         redirect('/admin/settings');
+    }
+
+    /** A pack extension change above this many aliases is saved only once confirmed. */
+    public const PACK_CONFIRM_ALIASES = 100;
+
+    /**
+     * Pure: whether saving the pack extension list $new (was $before) needs
+     * the admin to confirm first: it empties the list, or more than
+     * PACK_CONFIRM_ALIASES aliases would print a different code ($changed,
+     * from a dry run). Each of them gets a new SDS version, and a list
+     * cleared by mistake would put pack sizes back on the SDSs. Confirmed
+     * when the form sends back the same count ($confirmed) the admin was
+     * shown; a different count (the aliases changed since) asks again.
+     *
+     * @param list<string> $before
+     * @param list<string> $new
+     */
+    public static function packChangeNeedsConfirm(array $before, array $new, int $changed, ?int $confirmed): bool
+    {
+        if ($new === $before) {
+            return false;
+        }
+        $big = ($new === [] && $before !== []) || $changed > self::PACK_CONFIRM_ALIASES;
+        return $big && $confirmed !== $changed;
+    }
+
+    /** The message when packChangeNeedsConfirm() refuses the save. */
+    public static function packConfirmMessage(array $new, int $changed): string
+    {
+        return ($new === [] ? 'the pack extension list is empty, so no code would have its pack size left off. ' : '')
+            . 'With this list ' . $changed . ($changed === 1 ? ' alias prints' : ' aliases print') . ' a different product code,'
+            . ' and each of their SDSs gets a new version. If that is what you want, tick "Yes, save this list" under Pack extensions and save again.';
+    }
+
+    /**
+     * The note shown after the pack extension list changed: how many aliases
+     * now print another code, and what happens to their SDSs.
+     */
+    public static function packExtensionsSavedNote(int $changed): string
+    {
+        if ($changed === 0) {
+            return 'Pack extensions saved. No alias prints a different code with the new list.';
+        }
+        return 'Pack extensions saved. ' . $changed . ($changed === 1 ? ' alias now prints' : ' aliases now print')
+            . ' a different product code. Bulk SDS Publish gives their SDSs a new version on its next run,'
+            . ' and an SDS is published again before it is sent if it still shows the old code.'
+            . ' Finished good and resale SDSs show the new code from their next version.';
     }
 
     /**
@@ -4096,6 +4219,19 @@ class AdminController
         CSRF::validateRequest();
 
         $db = Database::getInstance();
+
+        // Bulk publish publishes a deleted current sheet again at the same
+        // version (owner, 2026-12-15). Restoring the old one after that would
+        // leave two live sheets of one version and language, and customers
+        // who get SDSs when they change would be sent that version again.
+        $twin = self::liveTwinOfDeletedSheet($db, (int) $id);
+        if ($twin !== null) {
+            $_SESSION['_flash']['error'] = 'Not restored: bulk publish has already published this sheet again (v'
+                . (int) $twin['version'] . ' ' . strtoupper((string) $twin['language']) . ', ' . \SDS\Services\PublishClock::display((string) $twin['published_at'], 'm/d/Y H:i')
+                . '). Restoring this one too would make two live sheets of the same version.';
+            redirect('/admin/sds-versions');
+        }
+
         $db->update('sds_versions', [
             'is_deleted' => 0,
             'deleted_by' => null,
@@ -4105,6 +4241,26 @@ class AdminController
         AuditService::log('sds_version', $id, 'restore');
         $_SESSION['_flash']['success'] = 'SDS version restored.';
         redirect('/admin/sds-versions');
+    }
+
+    /**
+     * The live sheet (published, not deleted) of the same product or resale
+     * item, alias, language and version as deleted sheet $id, or null.
+     *
+     * @return array{id:int|string, version:int|string, language:string, published_at:?string}|null
+     */
+    public static function liveTwinOfDeletedSheet(Database $db, int $id): ?array
+    {
+        return $db->fetch(
+            "SELECT l.id, l.version, l.language, l.published_at
+             FROM sds_versions d
+             INNER JOIN sds_versions l ON l.id <> d.id AND l.status = 'published' AND l.is_deleted = 0
+                  AND l.language = d.language AND l.version = d.version
+                  AND l.finished_good_id <=> d.finished_good_id AND l.raw_material_id <=> d.raw_material_id AND l.alias_id <=> d.alias_id
+             WHERE d.id = ? AND d.is_deleted = 1
+             ORDER BY l.id DESC LIMIT 1",
+            [$id]
+        );
     }
 
     /* ------------------------------------------------------------------

@@ -279,8 +279,9 @@ Evaluated at publish time (so a CMS alias description change flows into the NEXT
 
 PRODUCT CODE — first set value wins:
   1. item.custom_code -> source 'custom'. Printed VERBATIM (no pack stripping, no case change).
-  2. strip_pack_extension(alias.customer_code) for item.alias_id -> source 'shared_alias' (same strip every alias path uses; global helper src/Helpers/functions.php:278).
-  3. finished_goods.product_code -> source 'base'.
+  2. sds_pack_code(alias.customer_code) for item.alias_id -> source 'shared_alias' (PackExtensions::strip(), the pack extension list on Admin > Settings; the code every alias sheet of that alias prints).
+  3. sds_pack_code(finished_goods.product_code) -> source 'base'.
+  History: until 2026-12-15 step 2 cut at the first "-" (strip_pack_extension()) and step 3 printed the code as is. From 2026-12-15 to 2026-12-17 steps 2 and 3 cut a final "-" and 1 to 4 letters or digits, which also cut product codes (UV49-9800 printed UV49), and 6 alias groups shared one sheet that printed the group code. Since 2026-12-17 the pack extension list decides (owner: "UV49-9800-50 contains the pack extension -50, so the list would contain -50. The list would not contain -9800."): UV49-9800-2G prints UV49-9800, MIX-9800-2G prints MIX-9800, E6391-50 prints E6391, 56-330 prints 56-330. Each alias code is its own alias group with its own sheet; there are no mixed groups. See docs/operations.md, "Pack extensions and alias groups". Step 1 is unchanged.
 
 DESCRIPTION — first set value wins, evaluated INDEPENDENTLY of the code chain:
   1. item.custom_description
@@ -391,7 +392,7 @@ ROUTES (src/Core/App.php, replace block 313-318; literal segments registered BEF
   POST /private-label/items/{id}/retire                     @retireItem      (toggles is_active; audit 'retire'/'restore')
   POST /private-label/items/{id}/delete                     @deleteItem      (only when no history; else flash "Retire instead")
   GET  /private-label/items/{id}/history                    @itemHistory
-  GET  /private-label/{id}/download                         @download        (kept; + audit_log row like LookupController.php:76-82; filename PL_SDS_{pl.product_code ?? alias base ?? fg code}_{Mfg}_v{n}[_ESP].pdf — language tag since 2026-10-22, none for English)
+  GET  /private-label/{id}/download                         @download        (kept; + audit_log row like LookupController.php:76-82; filename PL_SDS_{pl.product_code ?? alias base ?? fg code}_{Mfg}_v{n}[_ESP].pdf — language tag since 2026-10-22, none for English; history: since 2026-12-15 {Mfg}_{code}[_v{n} older version][_ESP]_SDS.pdf with the name printed on that document, see operations.md)
   GET  /private-label/{id}/preview                          @preview         (kept; now renders snapshot_json)
   Removed: POST /private-label/generate. Unchanged elsewhere: POST /sds-updates/republish-private-label (relabelled), manufacturers CRUD.
 
@@ -582,7 +583,7 @@ The design critic raised gaps that were resolved as follows before implementatio
 - **R6** The hooks in `SDSController::publish` and `SDSUpdateController::republish` wrap the publisher in their own try/catch and only ever add a warning flash.
 - **R7** The bulk-publish summary adds `active auto-republish items × languages` to "Total PDFs to Generate".
 - **R8** Default preview language is the first configured language, never a hard-coded "en".
-- **R9** `custom_code` is stored and printed verbatim; the download filename is `PL_SDS_{code}_{manufacturer}_v{n}[_ESP].pdf` built from the frozen code (language tag since 2026-10-22: _ESP / _FRA / _DEU, none for English).
+- **R9** `custom_code` is stored and printed verbatim; the download filename was `PL_SDS_{code}_{manufacturer}_v{n}[_ESP].pdf` built from the frozen code (language tag since 2026-10-22: _ESP / _FRA / _DEU, none for English). History: since 2026-12-15 it is `{Manufacturer}_{code}[_ESP]_SDS.pdf` (an older version keeps `_v{n}`), still from the frozen code, with the manufacturer name printed on that document.
 - **R10** `republishItems` skips (with a message) finished goods that are inactive, have no published base SDS, fail `computeBase`, or fail the missing-hazard-data gate.
 - **R11** All item CRUD/publish/retire/delete/republish-stale actions require edit access to `private_label`; "Republish Private Labels Only" on SDS Update Required keeps `sds_updates` edit access.
 - **R12** The bulk worker sets its display code after the private-label branch so errors name the private-label code.

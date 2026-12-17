@@ -42,7 +42,10 @@ final class PrivateLabelPublisher
      * PrivateLabelItem row.
      *
      * Code (first set value wins):
-     *   custom_code (verbatim) -> strip_pack_extension(alias.customer_code) -> fg.product_code
+     *   custom_code (verbatim, never cut: a customer code)
+     *   -> sds_pack_code(alias.customer_code) -> sds_pack_code(fg.product_code)
+     * (sds_pack_code(): the pack extension list on Admin > Settings,
+     * PackExtensions; UV49-9800-2G prints UV49-9800.)
      * Description (independent chain):
      *   custom_description -> alias.description (when alias_id) -> fg.description
      *
@@ -59,10 +62,10 @@ final class PrivateLabelPublisher
             $code   = $customCode;
             $source = 'custom';
         } elseif ($hasAlias && $aliasCode !== '') {
-            $code   = strip_pack_extension($aliasCode);
+            $code   = sds_pack_code($aliasCode);
             $source = 'shared_alias';
         } else {
-            $code   = (string) ($item['fg_product_code'] ?? '');
+            $code   = sds_pack_code((string) ($item['fg_product_code'] ?? ''));
             $source = 'base';
         }
 
@@ -262,6 +265,7 @@ final class PrivateLabelPublisher
      * (lang => generateFromBase() output for every configured language), through
      * publishOne(): version re-checked inside a transaction, every language or
      * none. The caller has already applied the base publish gates. Never throws.
+     * $auditExtra: added to the audit data (the 2-year republish: 'age_due').
      *
      * @return array{ok:bool,version?:int,error?:string}
      */
@@ -271,13 +275,14 @@ final class PrivateLabelPublisher
         int $sourceFgVersion,
         ?int $userId,
         string $changeSummary,
-        string $trigger
+        string $trigger,
+        array $auditExtra = []
     ): array {
         if ((int) ($item['is_active'] ?? 0) !== 1) {
             return ['ok' => false, 'error' => self::itemLabel($item) . ': item is retired'];
         }
         try {
-            return $this->publishOne($item, $baseLangData, $sourceFgVersion, $userId, $changeSummary, $trigger);
+            return $this->publishOne($item, $baseLangData, $sourceFgVersion, $userId, $changeSummary, $trigger, $auditExtra);
         } catch (\Throwable $e) {
             return ['ok' => false, 'error' => self::itemLabel($item) . ': ' . $e->getMessage()];
         }
@@ -309,7 +314,8 @@ final class PrivateLabelPublisher
         int $sourceFgVersion,
         ?int $userId,
         string $changeSummary,
-        string $trigger
+        string $trigger,
+        array $auditExtra = []
     ): array {
         $itemId  = (int) $item['id'];
         $mfgId   = (int) $item['manufacturer_id'];
@@ -326,7 +332,7 @@ final class PrivateLabelPublisher
         // R4 — a CMS sync can re-point an alias to a different product.
         if ($aliasId !== null) {
             $aliasBase = $item['alias_internal_code_base'] ?? null;
-            $aliasCode = strip_pack_extension((string) ($item['alias_customer_code'] ?? ('#' . $aliasId)));
+            $aliasCode = PackExtensions::strip((string) ($item['alias_customer_code'] ?? ('#' . $aliasId)));
             if ($aliasBase === null) {
                 return ['ok' => false, 'error' => $label . ': Shared alias #' . $aliasId . ' not found'];
             }
@@ -473,7 +479,7 @@ final class PrivateLabelPublisher
                 'languages'         => array_map('strtoupper', array_values($languages)),
                 'trigger'           => $trigger,
                 'change_summary'    => $changeSummary,
-            ], $userId);
+            ] + $auditExtra, $userId);
         } catch (\Throwable $e) {
             error_log('PrivateLabelPublisher: audit log failed for item #' . $itemId . ': ' . $e->getMessage());
         }

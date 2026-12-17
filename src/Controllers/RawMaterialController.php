@@ -262,6 +262,10 @@ class RawMaterialController
      *  No SDS required (migration 064)
      * ----------------------------------------------------------------*/
 
+    /** The flag's refusals; the No SDS required items page shows the same ones. */
+    public const SDS_FLAG_NO_PERMISSION = 'You do not have permission to mark raw materials as not needing an SDS.';
+    public const SDS_FLAG_NOT_FOUND     = 'Raw material not found.';
+
     /**
      * POST /raw-materials/{id}/sds-requirement
      *
@@ -274,14 +278,14 @@ class RawMaterialController
     {
         $back = self::safeReturnTo($_POST['return_to'] ?? null, '/raw-materials/' . (int) $id . '/edit');
         if (!can_edit('rm_sds_not_required')) {
-            $_SESSION['_flash']['error'] = 'You do not have permission to mark raw materials as not needing an SDS.';
+            $_SESSION['_flash']['error'] = self::SDS_FLAG_NO_PERMISSION;
             redirect($back);
         }
         CSRF::validateRequest();
 
         $rm = RawMaterial::findById((int) $id);
         if ($rm === null) {
-            $_SESSION['_flash']['error'] = 'Raw material not found.';
+            $_SESSION['_flash']['error'] = self::SDS_FLAG_NOT_FOUND;
             redirect('/raw-materials');
         }
 
@@ -296,14 +300,7 @@ class RawMaterialController
         } else {
             $_SESSION['_flash']['success'] = $code . ' needs an SDS again. Enter its composition, then publish it from the SDS Creation Readiness Check.';
         }
-        $warnings = [];
-        if ($flag && $r['formula_products'] !== []) {
-            $warnings[] = $code . ' is still used in the current formula of: ' . implode(', ', $r['formula_products'])
-                . '. Its data still feeds those SDSs; check it belongs in those formulas.';
-        }
-        if ($flag && ($repNote = $this->representativeNote($rm)) !== null) {
-            $warnings[] = $repNote;
-        }
+        $warnings = $flag ? $this->markWarnings($rm, $r) : [];
         if ($warnings !== []) {
             $_SESSION['_flash']['warning'] = implode(' ', $warnings);
         }
@@ -318,7 +315,7 @@ class RawMaterialController
     {
         $back = self::safeReturnTo($_POST['return_to'] ?? null, '/raw-materials');
         if (!can_edit('rm_sds_not_required')) {
-            $_SESSION['_flash']['error'] = 'You do not have permission to mark raw materials as not needing an SDS.';
+            $_SESSION['_flash']['error'] = self::SDS_FLAG_NO_PERMISSION;
             redirect($back);
         }
         CSRF::validateRequest();
@@ -369,6 +366,60 @@ class RawMaterialController
             $_SESSION['_flash']['warning'] = implode(' ', $warnings);
         }
         redirect($back);
+    }
+
+    /**
+     * Mark a raw material "No SDS required" from the SDSs Not Sent page or
+     * the No SDS required items page (owner, 2026-12-17;
+     * NoSdsItemsController::mark()): the same write, audit action
+     * (sds_not_required_set) and send-queue clean-up as the edit-page card
+     * (applySdsRequirement()), and the same warnings. The caller has checked
+     * the rm_sds_not_required capability and the CSRF token, as
+     * setSdsRequirement() does.
+     *
+     * @return array{changed:bool, formula_products:list<string>, dismissed:int, warnings:list<string>}
+     */
+    public function markNoSdsRequired(array $rm, string $note = ''): array
+    {
+        $r = $this->applySdsRequirement($rm, true, $note);
+        return $r + ['warnings' => $this->markWarnings($rm, $r)];
+    }
+
+    /**
+     * Clear a raw material's "No SDS required" flag from the No SDS required
+     * items page (owner, 2026-12-17: "Make it so an admin can go and remove
+     * things from the no sds required list if we need to do that.";
+     * NoSdsItemsController::removeRawMaterial()): the same write and audit
+     * action (sds_not_required_cleared) as clearing it on the edit-page card
+     * (applySdsRequirement()). The caller has checked the
+     * rm_sds_not_required capability and the CSRF token, as
+     * setSdsRequirement() does.
+     *
+     * @return array{changed:bool, formula_products:list<string>, dismissed:int}
+     */
+    public function clearNoSdsRequired(array $rm, string $note = ''): array
+    {
+        return $this->applySdsRequirement($rm, false, $note);
+    }
+
+    /**
+     * Warnings after a raw material is marked: still used in a current
+     * formula; not the first raw material of its base (representativeNote()).
+     *
+     * @return list<string>
+     */
+    private function markWarnings(array $rm, array $r): array
+    {
+        $code = (string) $rm['internal_code'];
+        $warnings = [];
+        if ($r['formula_products'] !== []) {
+            $warnings[] = $code . ' is still used in the current formula of: ' . implode(', ', $r['formula_products'])
+                . '. Its data still feeds those SDSs; check it belongs in those formulas.';
+        }
+        if (($repNote = $this->representativeNote($rm)) !== null) {
+            $warnings[] = $repNote;
+        }
+        return $warnings;
     }
 
     /**

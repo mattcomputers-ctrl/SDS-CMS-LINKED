@@ -47,7 +47,7 @@
                     <span class="text-muted">Not in system</span>
                 <?php endif; ?>
                 <?php if ($aliasNoSds): ?>
-                    <span class="badge badge-muted" title="Resolves to a raw material marked No SDS required (not a chemical): no SDS is made or sent for this alias">No SDS required</span>
+                    <span class="badge badge-muted" title="Its product is marked No SDS required (not a chemical, packaging or a service): no SDS is made or sent for this alias">No SDS required</span>
                 <?php endif; ?>
             </td>
         </tr>

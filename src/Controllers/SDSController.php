@@ -40,6 +40,7 @@ class SDSController
         // Alias-specific versions with alias details
         $aliasVersions = $db->fetchAll(
             "SELECT " . \SDS\Services\SDSAutoSendService::sheetColumns('sv') . ", a.customer_code AS alias_code, a.description AS alias_description,
+                    a.internal_code_base AS alias_internal_code_base,
                     u.display_name AS published_by_name, uc.display_name AS created_by_name
              FROM sds_versions sv
              JOIN aliases a ON a.id = sv.alias_id
@@ -50,11 +51,31 @@ class SDSController
             [(int) $finished_good_id]
         );
 
+        // The code each alias group's sheet prints (and its files are named
+        // with): AliasPublisher::printedCode(); and its description: the
+        // group's first alias by code (AliasPublisher::printedDescription()),
+        // not the description of the alias the rows are stored under (every
+        // publisher writes under the group's sheet owner, 2026-12-17). One
+        // query per alias shown.
+        $aliasPrintCodes        = [];
+        $aliasPrintDescriptions = [];
+        foreach ($aliasVersions as $av) {
+            $aid = (int) $av['alias_id'];
+            if (!isset($aliasPrintCodes[$aid])) {
+                $aliasRow = ['customer_code' => (string) $av['alias_code'], 'internal_code_base' => (string) $av['alias_internal_code_base'],
+                             'id' => $aid, 'description' => (string) ($av['alias_description'] ?? '')];
+                $aliasPrintCodes[$aid]        = \SDS\Services\AliasPublisher::printedCode($aliasRow, $db);
+                $aliasPrintDescriptions[$aid] = \SDS\Services\AliasPublisher::printedDescription($aliasRow, $db);
+            }
+        }
+
         view('sds/index', [
-            'pageTitle'     => 'SDS: ' . $fg['product_code'],
-            'finishedGood'  => $fg,
-            'versions'      => $versions,
-            'aliasVersions' => $aliasVersions,
+            'pageTitle'              => 'SDS: ' . $fg['product_code'],
+            'finishedGood'           => $fg,
+            'versions'               => $versions,
+            'aliasVersions'          => $aliasVersions,
+            'aliasPrintCodes'        => $aliasPrintCodes,
+            'aliasPrintDescriptions' => $aliasPrintDescriptions,
         ]);
     }
 
@@ -168,11 +189,12 @@ class SDSController
             // identity using the existing alias-variant helper.
             if ($aliasId > 0) {
                 $alias = Database::getInstance()->fetch(
-                    "SELECT customer_code, description FROM aliases WHERE id = ?",
+                    "SELECT id, customer_code, description, internal_code_base FROM aliases WHERE id = ?",
                     [$aliasId]
                 );
                 if ($alias !== null) {
-                    $displayCode = \SDS\Services\AliasResolver::stripPack((string) $alias['customer_code']);
+                    // The code the alias sheet prints (pack extension list).
+                    $displayCode = \SDS\Services\AliasPublisher::printedCode($alias, Database::getInstance());
                     $sdsData = SDSGenerator::createAliasVariant(
                         $sdsData,
                         $displayCode,
@@ -606,8 +628,8 @@ class SDSController
             // file {code}_v{n}[_{lang}].pdf. The number is only consumed by the
             // sds_versions inserts below (and is now recorded in the snapshot).
             // Base rows only: alias rows share finished_good_id but number
-            // from their own per-alias counter (same filter as
-            // SDSUpdateController::republish and BulkPublishController).
+            // over their own alias group (AliasPublisher::nextWrite(); same
+            // filter as SDSUpdateController::republish and BulkPublishController).
             $lastVersion = $db->fetch(
                 "SELECT MAX(version) AS max_ver FROM sds_versions
                  WHERE finished_good_id = ? AND alias_id IS NULL",
@@ -839,16 +861,14 @@ class SDSController
     public function download(string $id): void
     {
         $db = Database::getInstance();
-        // LEFT JOIN finished_goods + raw_materials too so the filename
-        // can fall back to either source when no alias is on the row,
-        // and so formula-based FGs without aliases pick up a real code.
+        // LEFT JOIN finished_goods + raw_materials so the file name can use
+        // either source when no alias is on the row (SdsFileName::forSheet()
+        // reads the alias group itself). No snapshot: none is needed.
         $version = $db->fetch(
-            "SELECT sv.*,
-                    a.customer_code    AS alias_code,
+            "SELECT " . \SDS\Services\SDSAutoSendService::sheetColumns('sv') . ",
                     fg.product_code    AS fg_product_code,
                     rm.internal_code   AS rm_internal_code
              FROM sds_versions sv
-             LEFT JOIN aliases        a  ON a.id  = sv.alias_id
              LEFT JOIN finished_goods fg ON fg.id = sv.finished_good_id
              LEFT JOIN raw_materials  rm ON rm.id = sv.raw_material_id
              WHERE sv.id = ? AND sv.is_deleted = 0",
@@ -868,22 +888,11 @@ class SDSController
         }
         session_release();   // 2026-12-14: streaming a PDF need not block the user's other tabs
 
-        // Prefer the alias code (what the customer sees), falling back
-        // to the FG product code or the RM's internal code. Pack
-        // extension is always stripped so BK1080-2G and BK1080-5G both
-        // land as "SDS_BK1080_v…".
-        $sourceCode = $version['alias_code']
-                   ?? $version['fg_product_code']
-                   ?? $version['rm_internal_code']
-                   ?? '';
-        $displayCode = strip_pack_extension((string) $sourceCode);
-        $safeCode    = preg_replace('/[^A-Za-z0-9_\-]/', '_', $displayCode);
-
-        $filename = 'SDS_';
-        if ($safeCode !== '') {
-            $filename .= $safeCode . '_';
-        }
-        $filename .= 'v' . $version['version'] . sds_language_suffix((string) $version['language']) . '.pdf';   // _ESP etc., nothing for English
+        // Owner, 2026-12-15: the code the sheet prints (the alias group's
+        // code, else the product or resale code, without the pack size),
+        // the language before "_SDS", and a version only on an older one:
+        // BK1080_SDS.pdf, BK1080_ESP_SDS.pdf, BK1080_v2_SDS.pdf.
+        $filename = \SDS\Services\SdsFileName::forSheet($db, $version);
 
         $disposition = !empty($_COOKIE['sds_pdf_download']) ? 'attachment' : 'inline';
         header('Content-Type: application/pdf');
@@ -1139,19 +1148,18 @@ class SDSController
         string $now,
         Database $db
     ): int {
-        // Candidates: aliases whose base points at this RM. De-dup by
-        // base customer_code so pack variants share one SDS.
-        $aliases = $db->fetchAll(
-            "SELECT a.*
-             FROM aliases a
-             INNER JOIN (
-                 SELECT MIN(id) AS rep_id
-                 FROM aliases
-                 WHERE internal_code_base = ?
-                 GROUP BY SUBSTRING_INDEX(customer_code, '-', 1)
-             ) rep ON rep.rep_id = a.id",
+        // Candidates: aliases whose base points at this RM. One per alias
+        // group (the alias code without its pack size), the group's first
+        // member by code, as for finished goods and bulk publish
+        // (deduplicateAliasesByBaseCode(): its description is printed), so
+        // pack variants share one SDS and each alias code gets its own.
+        $aliases = self::deduplicateAliasesByBaseCode($db->fetchAll(
+            "SELECT id, customer_code, description, internal_code, internal_code_base
+             FROM aliases
+             WHERE internal_code_base = ?
+             ORDER BY customer_code ASC, id ASC",
             [$rmBaseCode]
-        );
+        ));
         if (empty($aliases)) {
             return 0;
         }
@@ -1170,15 +1178,16 @@ class SDSController
                 continue;
             }
 
-            $displayCode = \SDS\Services\AliasResolver::stripPack((string) $alias['customer_code']);
+            // The code the alias group's sheet prints (pack extension list).
+            $displayCode = \SDS\Services\AliasPublisher::printedCode($alias, $db);
 
             // Alias version first, stamped on meta so the PDFs are named
-            // {alias_code}_v{n}[_{lang}].pdf; the inserts below use the same number.
-            $lastVersion = $db->fetch(
-                "SELECT MAX(version) AS max_ver FROM sds_versions WHERE alias_id = ?",
-                [(int) $alias['id']]
-            );
-            $nextVersion = ((int) ($lastVersion['max_ver'] ?? 0)) + 1;
+            // {alias_code}_v{n}[_{lang}].pdf; the inserts below use the same
+            // number: the group's next one, under the group's sheet owner
+            // (AliasPublisher::nextWrite(), as every alias publisher).
+            $next          = \SDS\Services\AliasPublisher::nextWrite($alias, $db);
+            $nextVersion   = $next['version'];
+            $targetId      = $next['alias_id'];
             $effectiveDate = \SDS\Services\PublishClock::localDateOfUtc($now);
 
             $aliasLangData = [];
@@ -1203,7 +1212,7 @@ class SDSController
                 $versionId = $db->insert('sds_versions', [
                     'finished_good_id' => null,
                     'raw_material_id'  => $rmId,
-                    'alias_id'         => (int) $alias['id'],
+                    'alias_id'         => $targetId,
                     'language'         => $lang,
                     'version'          => $nextVersion,
                     'status'           => 'published',
@@ -1228,7 +1237,7 @@ class SDSController
 
                 AuditService::log('sds_version', $versionId, 'publish_resale_alias', [
                     'raw_material_id' => $rmId,
-                    'alias_id'        => $alias['id'],
+                    'alias_id'        => $targetId,
                     'alias_code'      => $alias['customer_code'],
                     'language'        => $lang,
                     'version'         => $nextVersion,
@@ -1264,13 +1273,13 @@ class SDSController
         $count = 0;
 
         foreach ($aliases as $alias) {
-            // Determine next version for this alias BEFORE rendering so the
-            // PDFs are named {alias_code}_v{n}[_{lang}].pdf (meta.sds_version).
-            $lastVersion = $db->fetch(
-                "SELECT MAX(version) AS max_ver FROM sds_versions WHERE alias_id = ?",
-                [(int) $alias['id']]
-            );
-            $nextVersion = ((int) ($lastVersion['max_ver'] ?? 0)) + 1;
+            // Determine next version for this alias group BEFORE rendering so
+            // the PDFs are named {alias_code}_v{n}[_{lang}].pdf (meta.sds_version):
+            // the group's next number, under the group's sheet owner
+            // (AliasPublisher::nextWrite(), as every alias publisher).
+            $next        = \SDS\Services\AliasPublisher::nextWrite($alias, $db);
+            $nextVersion = $next['version'];
+            $targetId    = $next['alias_id'];
             $effectiveDate = \SDS\Services\PublishClock::localDateOfUtc($now);
 
             // Build alias-specific SDS data per language, then generate PDFs
@@ -1296,7 +1305,7 @@ class SDSController
 
                 $versionId = $db->insert('sds_versions', [
                     'finished_good_id' => (int) $fg['id'],
-                    'alias_id'         => (int) $alias['id'],
+                    'alias_id'         => $targetId,
                     'language'         => $lang,
                     'version'          => $nextVersion,
                     'status'           => 'published',
@@ -1321,7 +1330,7 @@ class SDSController
 
                 AuditService::log('sds_version', $versionId, 'publish_alias', [
                     'finished_good_id' => $fg['id'],
-                    'alias_id'         => $alias['id'],
+                    'alias_id'         => $targetId,
                     'alias_code'       => $alias['customer_code'],
                     'language'         => $lang,
                     'version'          => $nextVersion,
@@ -1337,9 +1346,10 @@ class SDSController
     /**
      * Find all aliases whose internal_code_base matches the finished good's product code.
      *
-     * Aliases are deduplicated by base customer code (pack extension stripped)
-     * so that only one SDS is generated per base alias regardless of how many
-     * pack extension variants exist (e.g., B1320-50, B1320-2G → one SDS for B1320).
+     * Aliases are deduplicated by the alias code without its pack size (pack
+     * extension list) so that only one SDS is generated per alias code
+     * regardless of how many pack sizes exist (e.g., B1320-50, B1320-2G → one
+     * SDS for B1320; UV49-8500-2G and UV49-9800-2G → two).
      */
     private function getAliasesForFinishedGood(string $productCode, Database $db): array
     {
@@ -1355,35 +1365,15 @@ class SDSController
     }
 
     /**
-     * Strip the pack extension from a code (everything after the first "-").
-     */
-    private static function stripPackExtension(string $code): string
-    {
-        $pos = strpos($code, '-');
-        return $pos !== false ? substr($code, 0, $pos) : $code;
-    }
-
-    /**
-     * Deduplicate alias rows by base customer code (pack extension stripped).
+     * Deduplicate alias rows to one per alias group (the alias code without
+     * its pack size, pack extension list).
      *
-     * Returns one row per unique base code, using the first occurrence's id
-     * and description, with customer_code set to the base (no pack extension).
+     * Returns one row per group, using the first occurrence's id and
+     * description, with customer_code set to the code the group's sheet
+     * prints (AliasPublisher::dedupeRows()).
      */
     private static function deduplicateAliasesByBaseCode(array $rows): array
     {
-        $seen = [];
-        $result = [];
-
-        foreach ($rows as $row) {
-            $baseCode = self::stripPackExtension($row['customer_code']);
-            if (isset($seen[$baseCode])) {
-                continue;
-            }
-            $seen[$baseCode] = true;
-            $row['customer_code'] = $baseCode;
-            $result[] = $row;
-        }
-
-        return $result;
+        return \SDS\Services\AliasPublisher::dedupeRows($rows);
     }
 }

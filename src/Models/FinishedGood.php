@@ -382,11 +382,136 @@ class FinishedGood
      * ----------------------------------------------------------------*/
 
     /**
-     * Return paginated aliases with their latest published SDS info per language.
+     * The alias group of each alias row in $rows (keyed by alias_id), worked
+     * out with one query instead of one per row: the code its sheet prints
+     * (AliasPublisher::printedCode()), the description it prints (the first
+     * member by code: AliasPublisher::printedDescription()) and the ids of
+     * its members. A group is
+     * the aliases with the same internal_code_base and the same stored code
+     * without the pack size (customer_code_base, as the Lookup query groups
+     * them and AliasPublisher::group() finds them; compared without case, as
+     * MySQL does; aliasGroupKey()). An alias whose base matches no row is a
+     * group of its own.
      *
-     * Each row represents an alias (customer-facing product code) linked to
-     * a finished good. The product code shown is the alias customer_code
-     * and the description is the alias description.
+     * @param  list<array<string,mixed>> $rows rows with alias_id, customer_code, internal_code_base
+     * @return array<int,array{code:string, description:string, ids:list<int>, base:string}>
+     */
+    private static function aliasGroups(array $rows, Database $db): array
+    {
+        $bases = [];
+        foreach ($rows as $row) {
+            $bases[(string) $row['internal_code_base']] = true;
+        }
+        if ($bases === []) {
+            return [];
+        }
+        $cols    = \SDS\Services\PackExtensions::hasBaseColumn($db) ? 'id, customer_code, customer_code_base, description, internal_code_base' : 'id, customer_code, description, internal_code_base';
+        $members = [];
+        $keyOf   = [];   // alias id => its group key
+        foreach (array_chunk(array_keys($bases), 500) as $chunk) {
+            $marks = implode(',', array_fill(0, count($chunk), '?'));
+            // By code, as AliasPublisher::group(): the first member's description is the one printed.
+            foreach ($db->fetchAll("SELECT {$cols} FROM aliases WHERE internal_code_base IN ({$marks}) ORDER BY customer_code ASC, id ASC", $chunk) as $a) {
+                $key = self::aliasGroupKey($a);
+                $keyOf[(int) $a['id']] = $key;
+                $members[$key][] = ['id' => (int) $a['id'], 'code' => (string) $a['customer_code'], 'description' => (string) ($a['description'] ?? '')];
+            }
+        }
+        $out = [];
+        foreach ($rows as $row) {
+            $code  = (string) $row['customer_code'];
+            $key   = $keyOf[(int) $row['alias_id']] ?? self::aliasGroupKey($row);
+            $group = $members[$key] ?? [['id' => (int) $row['alias_id'], 'code' => $code, 'description' => (string) ($row['alias_description'] ?? '')]];
+            $out[(int) $row['alias_id']] = [
+                'code'        => \SDS\Services\AliasPublisher::printedCode(['customer_code' => $code]),
+                'description' => $group[0]['description'],
+                'ids'         => array_column($group, 'id'),
+                'base'        => (string) $row['internal_code_base'],
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * Pure: the key of an alias's group (aliasGroups()): its internal base
+     * and its stored code without the pack size (customer_code_base), upper
+     * case; PackExtensions::strip(customer_code) when the row has no stored
+     * value (blank, or before migration 074).
+     *
+     * @param array<string,mixed> $alias customer_code, internal_code_base, customer_code_base (optional)
+     */
+    public static function aliasGroupKey(array $alias): string
+    {
+        $stored = trim((string) ($alias['customer_code_base'] ?? ''));
+        $code   = $stored !== '' ? $stored : \SDS\Services\PackExtensions::strip((string) ($alias['customer_code'] ?? ''));
+        return mb_strtoupper(trim((string) ($alias['internal_code_base'] ?? ''))) . "\0" . mb_strtoupper($code);
+    }
+
+    /**
+     * The sheet of each alias group per language, with one query: the
+     * group's newest published row with a PDF (highest sds_versions.id,
+     * AliasPublisher::latestPerLanguage() over publishedRows()), the row
+     * shipment emails, the Shipped SDS ZIP and the SDS page use. Not the
+     * highest version of one member: sheets written before 2026-12-17 were
+     * numbered per alias, so a group can hold a newest v1 under one member
+     * next to an older v2 under another (since then every publisher numbers
+     * over the group: AliasPublisher::nextWrite()). Only sheets published
+     * from the product the group's code points at now count, as for the
+     * senders (AliasPublisher::publishedRows()): a re-pointed alias does not
+     * offer the old product's sheet. Sources in two queries for the page.
+     *
+     * @param  array<int,array{code:string, ids:list<int>, base:string}> $groups aliasGroups()
+     * @return array<int,array<string,array<string,mixed>>> alias_id => lang => row (id, version, language, published_at)
+     */
+    private static function aliasGroupSheets(array $groups, Database $db): array
+    {
+        $ids = [];
+        foreach ($groups as $g) {
+            foreach ($g['ids'] as $id) {
+                $ids[$id] = true;
+            }
+        }
+        if ($ids === []) {
+            return [];
+        }
+        $byAlias = [];
+        foreach (array_chunk(array_keys($ids), 500) as $chunk) {
+            $marks = implode(',', array_fill(0, count($chunk), '?'));
+            foreach ($db->fetchAll(
+                "SELECT id, alias_id, finished_good_id, raw_material_id, language, version, published_at
+                   FROM sds_versions
+                  WHERE alias_id IN ({$marks}) AND status = 'published' AND is_deleted = 0
+                    AND pdf_path IS NOT NULL AND pdf_path <> ''",
+                $chunk
+            ) as $r) {
+                $byAlias[(int) $r['alias_id']][] = $r;
+            }
+        }
+        $sources = \SDS\Services\AliasResolver::sourcesForBases($db, array_values(array_unique(array_column($groups, 'base'))));
+        $out = [];
+        foreach ($groups as $aliasId => $g) {
+            $sheets = [];
+            foreach ($g['ids'] as $id) {
+                foreach ($byAlias[$id] ?? [] as $r) {
+                    $sheets[] = $r;
+                }
+            }
+            $source        = $sources[\SDS\Services\AliasResolver::sourceKey((string) ($g['base'] ?? ''))] ?? null;
+            $out[$aliasId] = \SDS\Services\AliasPublisher::latestPerLanguage(\SDS\Services\AliasPublisher::fromSourceRows($sheets, $source));
+        }
+        return $out;
+    }
+
+    /**
+     * Return paginated alias groups and finished goods with their published
+     * SDSs per language (FG SDS Lookup).
+     *
+     * Alias rows: one per alias group, the same internal product and the
+     * same alias code without its pack size (customer_code_base; the lowest
+     * alias id with a published sheet), showing the code and description its
+     * sheet prints (aliasGroups()), and linking the alias
+     * group's newest sheet per language (aliasGroupSheets()). Finished-good
+     * rows: the product's own sheets, under its code without its pack size.
      *
      * @return array{rows: array, total: int}
      */
@@ -407,9 +532,12 @@ class FinishedGood
 
         $where  = [sprintf($publishedExists, 'a')];
         $params = [];
+        // aliases.customer_code_base (migration 074; customer_code before it).
+        $cb  = \SDS\Services\PackExtensions::baseColumnSql($db, 'a');
+        $cb2 = \SDS\Services\PackExtensions::baseColumnSql($db, 'a2');
 
         if ($searchTerm !== '') {
-            $where[]  = '(a.customer_code LIKE ? OR a.description LIKE ? OR SUBSTRING_INDEX(a.customer_code, \'-\', 1) LIKE ? OR a.internal_code_base LIKE ? OR fg.description LIKE ?)';
+            $where[]  = "(a.customer_code LIKE ? OR a.description LIKE ? OR {$cb} LIKE ? OR a.internal_code_base LIKE ? OR fg.description LIKE ?)";
             $params[] = $like;
             $params[] = $like;
             $params[] = $like;
@@ -422,7 +550,7 @@ class FinishedGood
         $where2 = [sprintf($publishedExists, 'a2')];
         $params2 = [];
         if ($searchTerm !== '') {
-            $where2[] = '(a2.customer_code LIKE ? OR a2.description LIKE ? OR SUBSTRING_INDEX(a2.customer_code, \'-\', 1) LIKE ? OR a2.internal_code_base LIKE ? OR fg2.description LIKE ?)';
+            $where2[] = "(a2.customer_code LIKE ? OR a2.description LIKE ? OR {$cb2} LIKE ? OR a2.internal_code_base LIKE ? OR fg2.description LIKE ?)";
             $params2[] = $like;
             $params2[] = $like;
             $params2[] = $like;
@@ -432,7 +560,7 @@ class FinishedGood
         $whereSQL2 = $where2 ? 'WHERE ' . implode(' AND ', $where2) : '';
 
         $countRow = $db->fetch(
-            "SELECT COUNT(DISTINCT SUBSTRING_INDEX(a.customer_code, '-', 1)) AS cnt
+            "SELECT COUNT(DISTINCT a.internal_code_base, {$cb}) AS cnt
              FROM aliases a
              LEFT JOIN finished_goods fg ON fg.product_code = a.internal_code_base
              {$whereSQL}",
@@ -474,42 +602,19 @@ class FinishedGood
                 FROM aliases a2
                 LEFT JOIN finished_goods fg2 ON fg2.product_code = a2.internal_code_base
                 {$whereSQL2}
-                GROUP BY SUBSTRING_INDEX(a2.customer_code, '-', 1)
-                ORDER BY SUBSTRING_INDEX(a2.customer_code, '-', 1) ASC
+                GROUP BY a2.internal_code_base, {$cb2}
+                ORDER BY {$cb2} ASC, a2.internal_code_base ASC
                 LIMIT {$perPage} OFFSET {$offset}
             ) rep ON rep.rep_id = a.id";
 
-        $latestVersionJoin = function (string $alias, string $lang) {
-            return "LEFT JOIN (
-                SELECT sv.alias_id, sv.id AS sds_id, sv.version, sv.published_at
-                FROM sds_versions sv
-                INNER JOIN (
-                    SELECT alias_id, MAX(version) AS max_ver
-                    FROM sds_versions
-                    WHERE status = 'published' AND language = '{$lang}' AND is_deleted = 0 AND alias_id IS NOT NULL
-                    GROUP BY alias_id
-                ) mx ON sv.alias_id = mx.alias_id
-                     AND sv.version = mx.max_ver
-                     AND sv.language = '{$lang}'
-                     AND sv.status = 'published'
-                     AND sv.is_deleted = 0
-            ) {$alias} ON {$alias}.alias_id = a.id";
-        };
-
+        // Each row's sheets are its alias group's (aliasGroupSheets()), not
+        // the representative alias's own rows.
         $sql = "SELECT a.id AS alias_id, a.customer_code, a.description AS alias_description,
                        a.internal_code_base,
-                       fg.id AS fg_id, fg.family, fg.is_active,
-                       sv_en.version AS ver_en, sv_en.published_at AS date_en, sv_en.sds_id AS sds_id_en,
-                       sv_es.version AS ver_es, sv_es.published_at AS date_es, sv_es.sds_id AS sds_id_es,
-                       sv_fr.version AS ver_fr, sv_fr.published_at AS date_fr, sv_fr.sds_id AS sds_id_fr,
-                       sv_de.version AS ver_de, sv_de.published_at AS date_de, sv_de.sds_id AS sds_id_de
+                       fg.id AS fg_id, fg.family, fg.is_active
                 FROM aliases a
                 LEFT JOIN finished_goods fg ON fg.product_code = a.internal_code_base
                 {$representativeAlias}
-                {$latestVersionJoin('sv_en', 'en')}
-                {$latestVersionJoin('sv_es', 'es')}
-                {$latestVersionJoin('sv_fr', 'fr')}
-                {$latestVersionJoin('sv_de', 'de')}
                 ORDER BY a.customer_code ASC";
 
         $rows = $db->fetchAll($sql, $params2);
@@ -518,13 +623,24 @@ class FinishedGood
         // "No SDS required". Their sheets (published before the mark) stay
         // downloadable as history; the view badges them.
         $noSdsBases = RawMaterial::sdsNotRequiredBases($db);
+        $groups     = self::aliasGroups($rows, $db);
+        $sheets     = self::aliasGroupSheets($groups, $db);
 
         foreach ($rows as &$row) {
-            $baseCode = strpos($row['customer_code'], '-') !== false
-                ? substr($row['customer_code'], 0, strpos($row['customer_code'], '-'))
-                : $row['customer_code'];
-            $row['product_code'] = $baseCode;
-            $row['description']  = $row['alias_description'];
+            $aliasId = (int) $row['alias_id'];
+            // The code the row's sheet prints and its PDF links download
+            // under (AliasPublisher::printedCode(), the pack extension list),
+            // e.g. UV00-9500 for UV00-9500-2G: one row per alias group.
+            $row['product_code'] = $groups[$aliasId]['code'] ?? sds_pack_code((string) $row['customer_code']);
+            // The group's newest sheet per language: the one emails attach,
+            // downloaded under the name the list shows (no "_v{n}").
+            foreach (['en', 'es', 'fr', 'de'] as $l) {
+                $sheet = $sheets[$aliasId][$l] ?? null;
+                $row['ver_' . $l]    = $sheet['version'] ?? null;
+                $row['date_' . $l]   = $sheet['published_at'] ?? null;
+                $row['sds_id_' . $l] = $sheet['id'] ?? null;
+            }
+            $row['description']  = $groups[$aliasId]['description'] ?? $row['alias_description'];   // what the group's sheet prints
             $row['is_resale']    = $row['fg_id'] === null;
             if ($row['is_resale']) {
                 $row['is_active'] = 1;
@@ -581,6 +697,10 @@ class FinishedGood
             $fgRows = $db->fetchAll($fgSql, $fgParams);
 
             foreach ($fgRows as &$row) {
+                // The code the sheet prints and downloads under, without its
+                // pack size (sds_pack_code(), the pack extension list: VX200
+                // for VX200-50); searched by the full product code as before.
+                $row['product_code']    = sds_pack_code((string) $row['product_code']);
                 $row['is_resale']       = false;
                 $row['sds_not_required'] = false;
                 $row['has_en']          = $row['ver_en'] !== null;

@@ -23,7 +23,9 @@ use SDS\Core\Database;
  *      information (they stop a product from being published), products
  *      held by a component, resale items blocked, and, for users who can
  *      read CAS Determinations (as on the dashboard), pending CAS
- *      determinations, TSCA review items and STOT target organs needed.
+ *      determinations, TSCA review items and STOT target organs needed;
+ *      and SDSs due for the 2-year republish that bulk publish did not
+ *      republish, with why (owner, 2026-12-15; ageSection()).
  *    - users.notify_sds_not_sent: every shipment still unsent.
  *    One email per user with the sections of their flags; none when every
  *    section is empty.
@@ -122,11 +124,7 @@ final class NotificationService
         if (!self::hasColumns($db) || !MailService::isConfigured()) {
             return 0;
         }
-        $rows = $db->fetchAll(self::QUEUE_SQL . "
-               AND (q.reason IS NULL OR q.reason NOT LIKE 'Waiting:%')
-               AND (q.notified_reason IS NULL OR q.notified_reason <> COALESCE(q.reason, '') OR q.notified_keys IS NOT NULL)
-             ORDER BY q.shipment_date, q.id"
-        );
+        $rows = self::notSentRows($db);
         if ($rows === []) {
             return 0;
         }
@@ -175,6 +173,25 @@ final class NotificationService
             );
         }
         return $to !== [] ? count($due) : 0;
+    }
+
+    /**
+     * The pending rows notifyNotSent() looks at: not waiting, and not yet
+     * reported with their current reason (or with news in their reasons).
+     * Items marked No SDS required are left out (owner, 2026-12-17;
+     * NoSdsItems::withoutMarked()), also a row queued before the mark that
+     * is not cleared yet. Needs migration 069 (hasColumns()).
+     *
+     * @return list<array>
+     */
+    public static function notSentRows(Database $db): array
+    {
+        $rows = $db->fetchAll(self::QUEUE_SQL . "
+               AND (q.reason IS NULL OR q.reason NOT LIKE 'Waiting:%')
+               AND (q.notified_reason IS NULL OR q.notified_reason <> COALESCE(q.reason, '') OR q.notified_keys IS NOT NULL)
+             ORDER BY q.shipment_date, q.id"
+        );
+        return NoSdsItems::withoutMarked($db, $rows);
     }
 
     /**
@@ -448,7 +465,7 @@ final class NotificationService
             $mine = [];
             if (isset($u['flags'][self::FLAG_MISSING])) {
                 $canCas = PermissionService::canRead($u['id'], 'cas_determinations');
-                foreach (['rms', 'components', 'resale', 'needs', 'tsca', 'stot'] as $k) {
+                foreach (['rms', 'components', 'resale', 'age', 'needs', 'tsca', 'stot'] as $k) {
                     if (!isset($sections[$k]) || (!$canCas && in_array($k, ['needs', 'tsca', 'stot'], true))) {
                         continue;
                     }
@@ -551,6 +568,18 @@ final class NotificationService
                 url('/bulk-publish')
             );
 
+            // 2-year republish (owner, 2026-12-15): over the age, shipped, and
+            // not republished. Never stops the rest of the email.
+            try {
+                $s['age'] = self::ageSection(
+                    BulkPublishController::currentAgeReport($db),
+                    BulkPublishController::maxSheetAgeMonths($db),
+                    url('/bulk-publish')
+                );
+            } catch (\Throwable $e) {
+                error_log('NotificationService: 2-year republish section: ' . $e->getMessage());
+            }
+
             $needs = ReviewCounts::needsDeterminationRows($db);
             $tsca  = TSCAService::reviewCandidates(BulkPublishController::rawMaterialsOnClearedSheets($db, $x->reviewed(), $x->plan()));
             $stotAll = StotTargetOrgans::adminRows($db);
@@ -616,7 +645,8 @@ final class NotificationService
         }
 
         if ($notSent) {
-            $all = $db->fetchAll(self::QUEUE_SQL . " ORDER BY q.shipment_date, q.id");
+            // Owner, 2026-12-17: items marked No SDS required are left out.
+            $all = NoSdsItems::withoutMarked($db, $db->fetchAll(self::QUEUE_SQL . " ORDER BY q.shipment_date, q.id"));
             $items = self::explainRows(array_slice($all, 0, self::MAX_ROWS), $x);
             $s['unsent'] = self::section(
                 'Shipments whose SDS has still not been sent',
@@ -628,6 +658,79 @@ final class NotificationService
             );
         }
         return $s;
+    }
+
+    /** ageSection(): a product the send path does not hold (failed, phone waiting, some blocked): its current sheet is emailed. */
+    public const AGE_CUSTOMERS_CURRENT = 'Still sent the current SDS.';
+    /** ageSection(): a blocked product whose sends SDSAutoSendService::bulkHoldReasonFor() holds ('sends_held'). */
+    public const AGE_CUSTOMERS_HELD = 'Not sent: its SDS emails are held in SDSs Not Sent until it can be published.';
+    /** ageSection(): a frozen private label document (private label SDSs are never emailed). */
+    public const AGE_CUSTOMERS_PL = 'Not emailed: private label documents are never sent by email.';
+
+    /**
+     * Pure: the daily section of SDSs due for the 2-year republish that bulk
+     * publish does not republish (BulkPublishController::ageReport()):
+     * blocked, failed in the last 24 hours (tried again 24 hours after the
+     * failure: "next try after"), frozen
+     * private-label documents, and due ones a blank company emergency phone
+     * holds. Count 0 (left out) when the republish is off or nothing waits.
+     *
+     * What customers get differs by row (2026-12-17), so each row says it in
+     * its own column: failed or waiting for the phone = the current SDS is
+     * still sent; blocked = held in SDSs Not Sent when the send path holds it
+     * ('sends_held': SDSAutoSendService::bulkHoldReasonFor() holds a raw
+     * material not reviewed, a resale item without its composition, and a
+     * component that cannot be published only on a product that is out of
+     * date anyway), else the current SDS is still sent; frozen private label
+     * = never emailed.
+     *
+     * @return array{title:string, count:int, intro:string, html:string}
+     */
+    public static function ageSection(array $report, int $months, string $link): array
+    {
+        $period = BulkPublishController::agePeriodLabel($months);
+        $types  = ['fg' => 'Finished good', 'resale' => 'Resale', 'pl' => 'Private label'];
+        $all    = [];
+        if (!empty($report['on'])) {
+            if ((int) ($report['phone_waiting'] ?? 0) > 0) {
+                foreach ($report['due'] ?? [] as $r) {
+                    $all[] = $r + ['why' => 'Waiting: the company emergency phone is blank (Admin Settings).', 'customers' => self::AGE_CUSTOMERS_CURRENT];
+                }
+            }
+            foreach ($report['blocked'] ?? [] as $r) {
+                $all[] = $r + ['why' => (string) $r['reason'], 'customers' => empty($r['sends_held']) ? self::AGE_CUSTOMERS_CURRENT : self::AGE_CUSTOMERS_HELD];
+            }
+            foreach ($report['retry'] ?? [] as $r) {
+                $failedTs = PublishClock::parseUtc((string) ($r['failed_at'] ?? ''));
+                $all[] = $r + ['why' => $failedTs === null
+                    ? 'Failed; tried again ' . BulkPublishController::AGE_RETRY_HOURS . ' hours after the failure: ' . $r['reason']
+                    : 'Failed ' . date('m/d/Y H:i', $failedTs) . '; next try after '
+                        . date('m/d/Y H:i', $failedTs + BulkPublishController::AGE_RETRY_HOURS * 3600) . ': ' . $r['reason'],
+                    'customers' => self::AGE_CUSTOMERS_CURRENT];
+            }
+            foreach ($report['frozen'] ?? [] as $r) {
+                $all[] = $r + ['why' => (string) $r['reason'], 'customers' => self::AGE_CUSTOMERS_PL];
+            }
+        }
+        $rows = [];
+        foreach (array_slice($all, 0, self::MAX_ROWS) as $r) {
+            $rows[] = [
+                '<strong>' . e((string) $r['code']) . '</strong>',
+                e($types[$r['type']] ?? (string) $r['type']),
+                e(PublishClock::display((string) ($r['first_published_at'] ?? ''), 'm/d/Y')) . ' (v' . (int) ($r['version'] ?? 0) . ')',
+                e((string) $r['why']),
+                e((string) $r['customers']),
+            ];
+        }
+        return self::section(
+            'SDSs over ' . $period . ' old not republished',
+            count($all),
+            'Products shipped in the last ' . BulkPublishController::AGE_SHIPPED_YEARS . ' years whose current SDS was first published '
+                . $period . ' ago or more, which bulk publish did not republish. The Customers column says what a shipment of it gets meanwhile.',
+            self::table(['Item', 'Type', 'First published', 'Why', 'Customers'], $rows),
+            count($all) - count($rows),
+            $link
+        );
     }
 
     /**

@@ -217,11 +217,16 @@ class SDSReadinessService
         // Shape this like an FG review so the view can render one table.
         // Fake an FG-shaped row using the RM's details so existing
         // template paths ("product_code", "description", etc.) work.
-        $baseCode = \SDS\Services\AliasResolver::stripPack((string) $rm['internal_code']);
+        // base_code (the code before the first hyphen) stays the matching
+        // key; the page shows the code the resale sheet prints and
+        // downloads under (sds_pack_code(): KT25-024U-01HA for
+        // KT25-024U-01HA-5GR, owner 2026-12-15).
+        $baseCode    = \SDS\Services\AliasResolver::stripPack((string) $rm['internal_code']);
+        $printedCode = sds_pack_code((string) $rm['internal_code']);
         $fakeFg = [
             'id'          => null,
-            'product_code' => $baseCode,
-            'description'  => $rm['supplier_product_name'] ?? $baseCode,
+            'product_code' => $printedCode,
+            'description'  => $rm['supplier_product_name'] ?? $printedCode,
             'family'       => null,
             'is_active'    => 1,
         ];
@@ -232,7 +237,7 @@ class SDSReadinessService
         // without hunting through FG SDS Lookup.
         $publishedVersions = $db->fetchAll(
             "SELECT sv.id, sv.version, sv.language, sv.published_at,
-                    sv.alias_id, a.customer_code AS alias_code
+                    sv.alias_id, a.customer_code AS alias_code, a.internal_code_base AS alias_base
              FROM sds_versions sv
              LEFT JOIN aliases a ON a.id = sv.alias_id
              WHERE sv.raw_material_id = ?
@@ -241,6 +246,24 @@ class SDSReadinessService
              ORDER BY sv.published_at DESC, sv.version DESC, sv.language ASC",
             [$rmId]
         );
+        // "Branded as": the code each sheet prints and downloads under
+        // (SdsFileName::sheetCode(): the alias group's printed code, else the
+        // resale code without its pack size), not the code before the first
+        // hyphen (owner, 2026-12-15).
+        $printedByAlias = [];
+        foreach ($publishedVersions as &$pv) {
+            if (!empty($pv['alias_id']) && (string) ($pv['alias_code'] ?? '') !== '') {
+                $aid = (int) $pv['alias_id'];
+                $printedByAlias[$aid] ??= AliasPublisher::printedCode(
+                    ['customer_code' => (string) $pv['alias_code'], 'internal_code_base' => (string) ($pv['alias_base'] ?? '')],
+                    $db
+                );
+                $pv['brand_code'] = $printedByAlias[$aid];
+            } else {
+                $pv['brand_code'] = $printedCode;
+            }
+        }
+        unset($pv);
 
         return [
             'fg'              => $fakeFg,
@@ -250,7 +273,8 @@ class SDSReadinessService
             'resale_rm'       => [
                 'id'                    => $rmId,
                 'internal_code'         => $rm['internal_code'],
-                'base_code'             => $baseCode,
+                'base_code'             => $baseCode,      // matching key (code before the first hyphen)
+                'printed_code'          => $printedCode,   // what the resale sheet prints and downloads under
                 'supplier'              => $rm['supplier'],
                 'supplier_product_name' => $rm['supplier_product_name'],
                 'sds_not_required'      => $notRequired,
@@ -513,12 +537,15 @@ class SDSReadinessService
     /**
      * Batch form of resaleAutoPublishBlock() for raw material ids.
      * $reviewed: the loadReviewedRmIds() set when the caller already has it.
+     * $ignoreSdsNotRequired: judge each raw material as if its "No SDS
+     * required" flag were off (the No SDS required items page says what its
+     * Remove leads to before the flag is cleared).
      *
      * @param int[]                $rmIds
      * @param array<int,true>|null $reviewed
      * @return array<int,string> rm id => blocking message (ids that pass are absent)
      */
-    public static function resaleAutoPublishBlocks(array $rmIds, Database $db, ?array $reviewed = null): array
+    public static function resaleAutoPublishBlocks(array $rmIds, Database $db, ?array $reviewed = null, bool $ignoreSdsNotRequired = false): array
     {
         $rmIds = array_values(array_unique(array_filter(array_map('intval', $rmIds), static fn(int $i): bool => $i > 0)));
         if ($rmIds === []) {
@@ -531,7 +558,7 @@ class SDSReadinessService
         // SELECT *: also works before migration 064 (no sds_not_required column).
         foreach ($db->fetchAll("SELECT * FROM raw_materials WHERE id IN ({$ph})", $rmIds) as $r) {
             $codes[(int) $r['id']] = (string) $r['internal_code'];
-            if (\SDS\Models\RawMaterial::isSdsNotRequired($r)) {
+            if (!$ignoreSdsNotRequired && \SDS\Models\RawMaterial::isSdsNotRequired($r)) {
                 $notRequired[(int) $r['id']] = true;
             }
         }
@@ -809,6 +836,97 @@ class SDSReadinessService
             . ' whose combustible-dust status is not assessed: ' . implode(', ', $codes)
             . '. Section 2 classifies the product as a combustible dust only when a raw material is marked Yes. Set Combustible Dust on '
             . ($one ? 'it' : 'each') . ' (Raw Materials > Edit) from the vendor SDS Section 2. Publishing is not blocked.';
+    }
+
+    /**
+     * Preview WARNING (lead decision, 2026-12-17; SDSGenerator adds it to
+     * the preview Warnings box; never printed, never blocks). DB-free. The
+     * finished good's Hazard Classification Override is in Replace mode and
+     * the classification ($hazardResult, after the override) is incomplete:
+     *   a. it lists a Hazard Class whose H-Codes are missing: none of the
+     *      class's own H-codes, nor of the H-codes GHSHazardData gives its
+     *      class and category (GHSHazardData::labelElements()), is among the
+     *      hazard statements (a combined code counts by its parts, a
+     *      sub-code such as H360Fd as its code). Named class by class, so a
+     *      Flammable Liquids class, whose codes the hazard engine fills in,
+     *      is not named, and the class next to it is. A class the table does
+     *      not know, or one with no H-code by default (OSHA Combustible
+     *      Dust), is named only when there is no hazard statement at all.
+     *      Never Type G (no label elements). Section 2 then lists the class
+     *      without its statements, and the GHS labels print none for it (and
+     *      do not say "None required").
+     *   b. it lists no Hazard Class and no H-Code but has a Signal Word or
+     *      Pictograms (the label would print them with nothing to explain
+     *      them).
+     * Null otherwise (a Replace override left blank is "not classified").
+     *
+     * @param ?array $fgOverride SDSGenerator::buildFinishedGoodOverride()
+     */
+    public static function hazardOverrideWithoutHCodesWarning(?array $fgOverride, array $hazardResult): ?string
+    {
+        if ((string) ($fgOverride['mode'] ?? '') !== 'replace') {
+            return null;
+        }
+        $parts = static function (mixed $codes): array {
+            $out = [];
+            foreach ((array) $codes as $code) {
+                $code = is_array($code) ? (string) ($code['code'] ?? '') : (is_scalar($code) ? (string) $code : '');
+                foreach (explode('+', $code) as $part) {
+                    $part = strtoupper(trim($part));
+                    if ($part !== '') {
+                        $out[] = $part;
+                    }
+                }
+            }
+            return array_values(array_unique($out));
+        };
+        $have = $parts($hazardResult['h_statements'] ?? []);
+        $printed = static function (string $want) use ($have): bool {
+            foreach ($have as $code) {
+                if ($code === $want || preg_match('/^' . preg_quote($want, '/') . '[A-Z]+$/', $code) === 1) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        $classes = array_values(array_filter((array) ($hazardResult['hazard_classes'] ?? []),
+            static fn($hc): bool => is_array($hc) && trim((string) ($hc['class'] ?? '')) !== ''));
+        if ($classes === []) {
+            $signal = trim((string) ($hazardResult['signal_word'] ?? ''));
+            $pictograms = array_filter((array) ($hazardResult['pictograms'] ?? []), static fn($p): bool => is_string($p) && trim($p) !== '');
+            if ($have !== [] || ($signal === '' && $pictograms === [])) {
+                return null;
+            }
+            return 'Hazard override warning: the Hazard Classification Override is in Replace mode and has a Signal Word or Pictograms'
+                . ' but no Hazard Classes and no H-Codes, so Section 2 and the GHS labels show no hazard statements.'
+                . ' Enter the Hazard Classes, H-Codes and P-Codes in the finished good\'s Hazard Classification Override. Publishing is not blocked.';
+        }
+        $names = [];
+        foreach ($classes as $hc) {
+            $class = trim((string) $hc['class']);
+            $category = trim((string) ($hc['category'] ?? ''));
+            $own = $parts($hc['h_codes'] ?? []);
+            $d = GHSHazardData::labelElements($class, $category, isset($hc['canonical']) ? (string) $hc['canonical'] : null);
+            if ($own === [] && $d !== null && $d['h_codes'] === [] && $d['pictograms'] === [] && trim((string) $d['signal_word']) === '') {
+                continue;   // Type G: no label elements
+            }
+            $want = array_values(array_unique(array_merge($own, $parts($d['h_codes'] ?? []))));
+            // Flammable Liquids without a category the system knows (none, or Category 5) gets no H-code
+            // filled in: it is complete only with one of H224-H227 (reviewers, 2026-12-17: next to another
+            // class's H-code it was not named).
+            if ($want === [] && HazardClassAliases::normalize($class) === GHSHazardClass::FLAMMABLE_LIQUIDS) {
+                $want = HazardEngine::FLAMMABLE_LIQUID_H_CODES;
+            }
+            if ($want === [] ? $have === [] : array_filter($want, $printed) === []) {
+                $names[] = $category === '' ? $class : $class . ' | ' . $category;
+            }
+        }
+        if ($names === []) {
+            return null;
+        }
+        return 'Hazard override warning: the Hazard Classification Override is in Replace mode and lists Hazard Classes without their H-Codes ('
+            . implode('; ', $names) . '), so Section 2 and the GHS labels show no hazard statements for them.'
+            . ' Enter their H-Codes, P-Codes, Pictograms and Signal Word in the finished good\'s Hazard Classification Override. Publishing is not blocked.';
     }
 
     /** A12(c): readiness warning for a finished good. A cheap SQL pre-check runs first; the full state resolution runs only when a candidate raw exists. */

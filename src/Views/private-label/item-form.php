@@ -73,7 +73,7 @@ $radioLabelStyle = 'display: flex; align-items: flex-start; gap: 0.45rem; cursor
             <?php if ($isEdit): ?>
                 <input type="hidden" name="finished_good_id" id="finished_good_id"
                        value="<?= (int) $finishedGood['id'] ?>"
-                       data-code="<?= e($finishedGood['product_code']) ?>"
+                       data-code="<?= e(sds_pack_code((string) $finishedGood['product_code'])) ?>"
                        data-description="<?= e((string) ($finishedGood['description'] ?? '')) ?>">
                 <input type="text" value="<?= e($finishedGood['product_code'] . ' — ' . (string) ($finishedGood['description'] ?? '')) ?>" readonly>
                 <small class="text-muted">Changing the base product = create a new item; history stays with this one.</small>
@@ -86,7 +86,7 @@ $radioLabelStyle = 'display: flex; align-items: flex-start; gap: 0.45rem; cursor
                     <option value="">— Select a finished good —</option>
                     <?php foreach ($finishedGoods as $fg): ?>
                         <option value="<?= (int) $fg['id'] ?>"
-                                data-code="<?= e($fg['product_code']) ?>"
+                                data-code="<?= e(sds_pack_code((string) $fg['product_code'])) ?>"
                                 data-description="<?= e((string) ($fg['description'] ?? '')) ?>"
                                 <?= $selectedFgId === (int) $fg['id'] ? 'selected' : '' ?>><?= e($fg['product_code']) ?> — <?= e((string) ($fg['description'] ?? '')) ?></option>
                     <?php endforeach; ?>

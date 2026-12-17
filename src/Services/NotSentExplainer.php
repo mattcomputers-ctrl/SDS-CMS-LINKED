@@ -48,6 +48,8 @@ final class NotSentExplainer
     private array $fgById = [];
     private array $publishedFg = [];
     private array $depsMemo = [];
+    /** NoSdsItems::bases() (raw-material flag + list), loaded once per instance. */
+    private ?array $noSdsBases = null;
 
     public function __construct(Database $db)
     {
@@ -70,6 +72,13 @@ final class NotSentExplainer
         $item = (!empty($row['item_name']) && $row['item_name'] !== $row['item_code'])
             ? (string) $row['item_name'] : (string) ($row['item_code'] ?? '');
         $current = self::currentReason($reason);
+
+        // Owner, 2026-12-17: an item marked No SDS required (a raw material's
+        // flag, or the "No SDS required items" list) needs nothing; its rows
+        // are cleared by the next check.
+        if ($this->isNoSdsItem($item)) {
+            return [NoSdsItems::explanation($item)];
+        }
 
         // The hourly retry only reads rows of an active customer with a
         // regulatory email and a "send from" date on or before the shipment.
@@ -109,7 +118,9 @@ final class NotSentExplainer
         if (str_starts_with($current, 'SDS not published')) {
             $out = [];
             $treeRmIds = $this->plan()['upstream_rms'][(int) $fg['id']] ?? [];
-            foreach (array_unique([strip_pack_extension($item), (string) $fg['product_code']]) as $c) {
+            // Failures are logged under the code the sheet prints (an alias:
+            // its code without the pack size, PackExtensions::strip()).
+            foreach (array_unique([PackExtensions::strip($item), strip_pack_extension($item), (string) $fg['product_code']]) as $c) {
                 foreach (PublishFailureLog::forCode($this->db, $c, null) as $f) {
                     foreach ($this->gateSentences($f['message'], $treeRmIds) as $sentence) {
                         $out[$sentence] = true;
@@ -157,6 +168,17 @@ final class NotSentExplainer
             }
         }
         return null;
+    }
+
+    /** Is this shipped item marked No SDS required (NoSdsItems)? Never breaks an explanation. */
+    private function isNoSdsItem(string $item): bool
+    {
+        try {
+            $this->noSdsBases ??= NoSdsItems::bases($this->db);
+            return NoSdsItems::isMarkedItem($this->db, $item, $this->noSdsBases);
+        } catch (\Throwable $e) {
+            return false;
+        }
     }
 
     /** The raw material a resale code resolves to (lowest id for the base, as AliasResolver), or null. */
@@ -314,6 +336,7 @@ final class NotSentExplainer
         )['t'] ?? null;
         if ($out === []) {
             $codes = array_values(array_unique(array_filter([
+                $itemIdentifier !== '' ? PackExtensions::strip($itemIdentifier) : '',
                 $itemIdentifier !== '' ? strip_pack_extension($itemIdentifier) : '',
                 $code,
             ])));

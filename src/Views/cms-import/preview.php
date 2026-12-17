@@ -67,11 +67,24 @@
             <tr>
                 <td><strong><?= e($upd['code']) ?></strong></td>
                 <td><?= e($upd['old_recipe'] ?? '—') ?></td>
-                <td><?= e($upd['new_recipe']) ?></td>
+                <td><?= e($upd['new_recipe_label'] ?? $upd['new_recipe']) ?></td>
             </tr>
         <?php endforeach; ?>
         </tbody>
     </table>
+</details>
+<?php endif; ?>
+
+<?php if (!empty($preview['recipe_not_costing'])): ?>
+<!-- Owner, 2026-12-16: an old recipe made active again in CMS is the recipe the sync uses. -->
+<details style="margin-bottom: 16px;">
+    <summary><strong><?= count($preview['recipe_not_costing']) ?> Item(s) Using Their Active Recipe, Not the CMS Costing Recipe</strong></summary>
+    <p class="text-muted" style="margin-top: 8px;">The CMS costing recipe of these items is not active and published, so the sync uses the recipe that is.</p>
+    <ul>
+        <?php foreach ($preview['recipe_not_costing'] as $code => $label): ?>
+            <li><strong><?= e((string) $code) ?></strong>: <?= e($label) ?></li>
+        <?php endforeach; ?>
+    </ul>
 </details>
 <?php endif; ?>
 

@@ -628,6 +628,32 @@ Owner, 2026-12-16: the sync showed "Formula for E6143: raw material 'E4846-50' n
 8. - [ ] Sign-in page: log out, then sign in with a wrong password. The red "Invalid username or password." message stays, and its **x** closes it. Then sign in properly: the green "Welcome back" message goes after about 5 seconds.
 9. - [ ] The page source (Ctrl+U) shows `app.css?v=` and `app.js?v=` followed by a number.
 
+### 3.8q An old recipe made active again gets a new SDS (2026-12-16, no migration)
+
+Owner, 2026-12-16: "I want you to make sure that if we make an old recipe active it should generate a new sds for what is now the active recipe version." When the costing recipe in CMS is not active and published, the sync now uses the product's recipe that is. CMS does not always move the costing recipe when an old recipe is made active. Details: docs/operations.md, "Which recipe the sync uses".
+
+On 16 December 7 products are like this. The first sync after the update shows them as revised and makes a new formula for each:
+
+| Product | Costing recipe (inactive) | Recipe the sync uses |
+|---|---|---|
+| E1618 | E1618.02 | E1618.01 |
+| E1902 | E1902.03 | E1902.02 |
+| E4409 | E4409.02 | E4409.03 |
+| E4877 | E4877.04 | E4877.03 |
+| E6378 | E6379.01 | E6378.01 |
+| 5UC0865 | 5UC0865.04 | 5UC0865.03 |
+| 5UC0866 | 5UC0866.02 | 5UC0866.01 |
+
+E4409.02 and E4409.03 have the same lines, so E4409's new formula is the same as its old one; its SDS is republished once. 5UC0865 and 5UC0866 are inside 19 products: E4776, E4777, E4778, E4779, E4839, E4840, E4841, E4842, E4988, E5590, E5636, E5692, E5700, E6136, E6149, E6150, E6154, E6424 and E7226. Those 19 are inside 67 more products, most of them by a pack size such as E4841-50 or E4839-84 (a pack size line counts as the product): E4760, E4922, E4972, E5019, E5083, E5112, E5113, E5127, E5132, E5138, E5178, E5212, E5213, E5215, E5316, E5347, E5357, E5372, E5373, E5374, E5375, E5481, E5537, E5582, E5755, E5777, E5778, E5791, E5796, E5830, E5909, E5929, E5951, E5972, E5974, E6018, E6137, E6138, E6139, E6141, E6165, E6180, E6212, E6234, E6238, E6239, E6244, E6252, E6260, E6261, E6291, E6311, E6312, E6316, E6358, E6359, E6528, E6570, E6585, E6586, E6601, E6607, E6608, E6609, E6697, E6700 and E6726. No product is inside those 67. The SDSs of all of them are republished too, once their raw materials are reviewed (step 4): about 93 products in all (the 7 above, the 19 and the 67). The other 5 of the 7 are not inside any other product. To see what one product is inside, run `sudo -u www-data php scripts/cms-check-item.php` with the product code and with a pack size code (for example E4841 and E4841-50): "Used as an ingredient in" lists the recipes.
+
+1. - [ ] Before the first sync after the update: CMS Import. Under "CMS Sync Summary" a line reads "7 item(s) use their active recipe, not the CMS costing recipe". Open it: each of the 7 shows, for example, "E1902: E1902.02 (active recipe; the CMS costing recipe E1902.03 is inactive)". If someone has changed recipes in CMS since 16 December, the list can differ. Check a product with step 6.
+2. - [ ] CMS Import → **Preview Import**. The 7 are under "Revised Formulas": Previous Recipe is the costing recipe, New Recipe is the recipe used with the same note. If a sync has already run since the update (the :07 cron or Run Full Sync), there is nothing left to preview. Go to step 3.
+3. - [ ] CMS Import → **Run Import** (when nothing is new or revised the button is **Re-sync Aliases & Shipments**: the sync has already run). Then Finished Goods → E1902 → Edit → **View formula history**: the newest version has the note "Updated from CMS recipe E1902.02 (was E1902.03)", and its carbazole violet line is FLP0201 (E1902.03 had FLP0200). If the cron or **Run Full Sync (Import + Publish + Auto-Send)** ran the first sync instead, check the log: `grep -E 'CMS Sync complete|Formulas:' /var/www/sds-system/storage/logs/cms-sync.log | grep -A1 '^\[2026-12-17'` (put the date of the update in place of 2026-12-17). It lists that day's syncs, each with its "Formulas:" line. The first sync after the update time shows at least 7 updated. The syncs after it show 0 updated; that is expected.
+4. - [ ] After the next bulk publish (the sync runs it when "Auto-run Bulk SDS Publish after every CMS sync" is ticked in Settings, or Bulk SDS Publish → **Publish All SDS**): each of the products above whose raw materials are all reviewed has a new SDS version. Finished Goods → **SDS** on the product's row: "Product SDS Versions" lists it, published after the new formula. A product with a raw material not reviewed yet is not published: it is counted under "Blocked FGs (at least one raw is unreviewed)" on the Bulk SDS Publish page, and its shipments wait on SDSs Not Sent. Review those raw materials; the next bulk publish then publishes it.
+5. - [ ] The next sync after that changes nothing for these 7 (CMS Import: they count as "Up to date"; the list in step 1 is still there, because their costing recipe is still not the one used).
+6. - [ ] Check one product: `sudo -u www-data php scripts/cms-check-item.php E1902`. It lists E1902.01, E1902.02 and E1902.03 with Inactive, IsPublished and DatePublished, marks E1902.03 as "costing recipe" and E1902.02 as "used by the sync", says why, and after the sync shows "import log: recipe E1902.02 (…), up to date" and the current formula.
+7. - [ ] The next time someone makes an old recipe active in CMS (the owner's case), confirm it: run `sudo -u www-data php scripts/cms-check-item.php <product>`. "Recipe the sync uses" names the recipe just made active, and the import log line ends "the next sync makes a new formula from <recipe>". After the next sync the formula history has a new version "Updated from CMS recipe <new> (was <old>)". After the next bulk publish the product's SDS page has a new version (if its raw materials are reviewed). This is the same whether or not CMS also moved the costing recipe. If the script still names the old recipe, check in CMS that the recipe is both active and published.
+
 ### 3.9 Finish
 
 - [ ] Settings → CMS Sync Schedule: "Auto bulk publish" ticked again.

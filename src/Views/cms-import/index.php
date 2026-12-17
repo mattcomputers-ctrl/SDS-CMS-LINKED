@@ -69,6 +69,7 @@
         $newCount     = count(array_filter($items, fn($i) => $i['import_status'] === 'new'));
         $revisedCount = count(array_filter($items, fn($i) => $i['import_status'] === 'revised'));
         $currentCount = count(array_filter($items, fn($i) => $i['import_status'] === 'current'));
+        $notCosting   = \SDS\Services\CMSImportService::itemsNotOnCostingRecipe($items);
     ?>
 
     <div class="card" style="margin-bottom: 16px;">
@@ -93,6 +94,18 @@
                 </tr>
             </tbody>
         </table>
+
+        <?php if (!empty($notCosting)): ?>
+        <!-- Owner, 2026-12-16: an old recipe made active again in CMS is the recipe the sync uses. -->
+        <details style="margin-top: 12px;">
+            <summary><?= count($notCosting) ?> item(s) use their active recipe, not the CMS costing recipe</summary>
+            <ul style="margin-top: 8px;">
+                <?php foreach ($notCosting as $code => $label): ?>
+                    <li><strong><?= e((string) $code) ?></strong>: <?= e($label) ?></li>
+                <?php endforeach; ?>
+            </ul>
+        </details>
+        <?php endif; ?>
 
         <?php if ($newCount > 0 || $revisedCount > 0): ?>
         <div style="margin-top: 16px; display: flex; gap: 12px; flex-wrap: wrap;">

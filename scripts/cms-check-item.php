@@ -4,16 +4,22 @@
  * cms-check-item.php — diagnose why a CMS item was (or would be)
  * imported as a raw material.
  *
- * Shows the item's GL group, costing recipe, which recipes use it as
- * an ingredient, and how the import classifies it (formula recipe =
- * finished good; pack recipe = a pack size, with its contents; no
- * recipe = raw material). Locally it
+ * Shows the item's GL group, costing recipe, the recipes on its PK line
+ * (active / published), which recipe the sync uses and why
+ * (CMSImportService::chooseActiveRecipe(): an old recipe made active
+ * again in CMS is used when the costing recipe is not active), which
+ * recipes use it as an ingredient (costing recipes and active recipes
+ * that are not, each marked when the sync does not read it:
+ * CMSImportService::parentRecipeUse()), and how the import classifies it
+ * (formula recipe = finished good; pack recipe = a pack size, with its
+ * contents; no recipe = raw material). Locally it
  * also shows the "No SDS required" flag (migration 064), whether the
  * item's base is ignored by aliases / labels / sends, and any CMS import
  * exclusion left by a delete (migration 063).
  *
  * Usage:
  *   php scripts/cms-check-item.php 5545-1GT
+ *   php scripts/cms-check-item.php E1902
  */
 
 declare(strict_types=1);
@@ -25,6 +31,7 @@ use SDS\Core\Database;
 use SDS\Models\RawMaterial;
 use SDS\Services\CMSDatabase;
 use SDS\Services\CMSImportService;
+use SDS\Services\PublishClock;
 
 $code = trim($argv[1] ?? '');
 if ($code === '') {
@@ -49,7 +56,8 @@ echo "=============================================================\n\n";
 $item = $cms->fetch(
     "SELECT i.Item, i.ItemCode, i.Description, i.CostingRecipe,
             g.Description AS gl_group,
-            r.RecipeNumber
+            r.RecipeNumber, r.Inactive, r.IsPublished,
+            CONVERT(varchar(23), r.DatePublished, 121) AS DatePublished
      FROM CMS.dbo.Item i
      LEFT JOIN CMS.dbo.GLGroup g ON g.GLGroup = i.GLGroup
      LEFT JOIN CMS.dbo.Recipe r ON i.CostingRecipe = r.Recipe
@@ -67,39 +75,128 @@ $recipeNum   = (string) ($item['RecipeNumber'] ?? '');
 // The import's rule (owner, 2026-12-16): a dot in the recipe number, or a
 // code with no pack extension (the dotless E1325), is a formula recipe.
 $formulaRule = $hasRecipe && CMSImportService::isFormulaRecipe((string) $item['ItemCode'], $recipeNum);
+$costingState = $hasRecipe ? CMSImportService::recipeStateWords($item['Inactive'], $item['IsPublished']) : '';
 
 echo "CMS item:\n";
 echo "  Description:    " . ($item['Description'] ?? '—') . "\n";
 echo "  GL group:       " . ($item['gl_group'] ?? '—') . "\n";
-echo "  CostingRecipe:  " . ($hasRecipe ? "yes (RecipeNumber: {$recipeNum})" : 'none (NULL)') . "\n\n";
+echo "  CostingRecipe:  " . ($hasRecipe ? "yes (RecipeNumber: {$recipeNum}, {$costingState})" : 'none (NULL)') . "\n\n";
+
+// ── 1b. The item's recipes (PK line) and the recipe the sync uses ──
+// Owner, 2026-12-16: "if we make an old recipe active it should generate a
+// new sds for what is now the active recipe version." Same rule as the sync.
+$pkRecipes = $cms->fetchAll(
+    "SELECT DISTINCT r.Recipe AS recipe_pk, r.RecipeNumber, r.Inactive, r.IsPublished,
+            CONVERT(varchar(23), r.DatePublished, 121) AS DatePublished
+     FROM CMS.dbo.RecipeDetail pk
+     JOIN CMS.dbo.Recipe r ON r.Recipe = pk.Recipe
+     WHERE pk.Item = ? AND pk.Context = 'PK'
+     ORDER BY r.RecipeNumber, r.Recipe",
+    [(int) $item['Item']]
+);
+$choice = null;
+if ($formulaRule) {
+    $choice = CMSImportService::chooseActiveRecipe((string) $item['ItemCode'], [
+        'recipe_pk'     => (int) $item['CostingRecipe'],
+        'RecipeNumber'  => $recipeNum,
+        'Inactive'      => $item['Inactive'],
+        'IsPublished'   => $item['IsPublished'],
+        'DatePublished' => $item['DatePublished'],
+    ], $pkRecipes);
+}
+$usedNum = $choice !== null ? (string) $choice['recipe']['RecipeNumber'] : $recipeNum;
+
+if ($hasRecipe || $pkRecipes !== []) {
+    echo "Recipes on the item's PK line (" . count($pkRecipes) . "):\n";
+    if ($pkRecipes === []) {
+        echo "  (none)\n";
+    } else {
+        printf("  %-16s %-9s %-12s %-24s\n", 'RecipeNumber', 'Inactive', 'IsPublished', 'DatePublished');
+    }
+    $costingOnPk = false;
+    foreach ($pkRecipes as $r) {
+        $marks = [];
+        if ($hasRecipe && (int) $r['recipe_pk'] === (int) $item['CostingRecipe']) {
+            $marks[] = 'costing recipe';
+            $costingOnPk = true;
+        }
+        if ($choice !== null && (int) $r['recipe_pk'] === (int) $choice['recipe']['recipe_pk']) {
+            $marks[] = 'used by the sync';
+        }
+        printf("  %-16s %-9s %-12s %-24s%s\n", (string) $r['RecipeNumber'],
+            $r['Inactive'] === null ? 'NULL' : (string) (int) $r['Inactive'],
+            $r['IsPublished'] === null ? 'NULL' : (string) (int) $r['IsPublished'],
+            (string) ($r['DatePublished'] ?? '—'),
+            $marks !== [] ? '  <- ' . implode(', ', $marks) : '');
+    }
+    if ($hasRecipe && !$costingOnPk) {
+        echo "  (the costing recipe {$recipeNum} is not on this item's PK line)\n";
+    }
+    if ($choice !== null) {
+        echo "  A recipe counts when it is active and published (Inactive 0, IsPublished 1).\n";
+        echo "\nRecipe the sync uses: {$usedNum}\n";
+        echo "  Why: " . CMSImportService::activeRecipeReason($choice) . ".\n";
+    }
+    echo "\n";
+}
 
 // ── 2. Recipes that use it as an ingredient ──
+// An item's costing recipe, and an item's active, published recipe that is
+// not its costing recipe (the sync may use it instead: chooseActiveRecipe()).
+// Each is marked when the sync does not read it, with the sync's own rows
+// (otherLiveRecipesSql()) and rule.
 $parents = $cms->fetchAll(
-    "SELECT DISTINCT pi.ItemCode AS parent_code, pi.Description AS parent_desc,
-            pr.RecipeNumber AS parent_recipe
+    "SELECT pi.Item AS parent_item_pk, pi.ItemCode AS parent_code, pi.Description AS parent_desc,
+            pr.Recipe AS parent_recipe_pk, pr.RecipeNumber AS parent_recipe,
+            c.Recipe AS costing_pk, c.RecipeNumber AS costing_number, c.Inactive AS costing_inactive,
+            c.IsPublished AS costing_is_published, CONVERT(varchar(23), c.DatePublished, 121) AS costing_date_published
      FROM CMS.dbo.RecipeDetail rd
      JOIN CMS.dbo.Recipe pr ON rd.Recipe = pr.Recipe
      JOIN CMS.dbo.Item pi ON pi.CostingRecipe = pr.Recipe
+     JOIN CMS.dbo.Recipe c ON c.Recipe = pi.CostingRecipe
      WHERE rd.Item = ? AND rd.Context = 'UI'
-     ORDER BY pi.ItemCode",
-    [(int) $item['Item']]
+     UNION
+     SELECT pi.Item, pi.ItemCode, pi.Description, pr.Recipe, pr.RecipeNumber,
+            c.Recipe, c.RecipeNumber, c.Inactive, c.IsPublished, CONVERT(varchar(23), c.DatePublished, 121)
+     FROM CMS.dbo.RecipeDetail rd
+     JOIN CMS.dbo.Recipe pr ON rd.Recipe = pr.Recipe
+     JOIN CMS.dbo.RecipeDetail pk ON pk.Recipe = pr.Recipe AND pk.Context = 'PK'
+     JOIN CMS.dbo.Item pi ON pi.Item = pk.Item
+     JOIN CMS.dbo.Recipe c ON c.Recipe = pi.CostingRecipe
+     WHERE rd.Item = ? AND rd.Context = 'UI' AND pr.Recipe <> c.Recipe
+       AND " . CMSImportService::liveRecipeSql('pr') . "
+     ORDER BY parent_code, parent_recipe",
+    [(int) $item['Item'], (int) $item['Item']]
 );
+$otherLiveByItem = [];
+foreach ($cms->fetchAll(CMSImportService::otherLiveRecipesSql()) as $row) {
+    $otherLiveByItem[(int) $row['cms_item_pk']][] = $row;
+}
 
-echo "Used as an ingredient in " . count($parents) . " recipe(s):\n";
-if (empty($parents)) {
-    echo "  (none — the formula-ingredient import path never sees this item)\n";
-}
+$readCount = 0;
+$parentLines = [];
 foreach ($parents as $p) {
-    echo "  - {$p['parent_code']} ({$p['parent_desc']}) recipe {$p['parent_recipe']}\n";
+    $use = CMSImportService::parentRecipeUse($p, $otherLiveByItem[(int) $p['parent_item_pk']] ?? []);
+    $readCount += $use['read'] ? 1 : 0;
+    $parentLines[] = "  - {$p['parent_code']} ({$p['parent_desc']}) recipe {$p['parent_recipe']}"
+        . ($use['note'] !== null ? " ({$use['note']})" : '') . "\n";
 }
+echo "Used as an ingredient in " . count($parents) . " recipe(s)"
+    . ($readCount !== count($parents) ? ", {$readCount} of them read by the sync" : '') . ":\n";
+if ($readCount === 0) {
+    echo "  (none" . ($parents !== [] ? ' read by the sync' : '') . " — the formula-ingredient import path never sees this item)\n";
+}
+echo implode('', $parentLines);
 echo "\n";
 
 // ── 3. Classification verdicts ──
 echo "Import classification (formula recipe = a dot in the recipe number,\n";
 echo "or an item code with no pack extension):\n";
 if ($formulaRule) {
-    echo "  → FINISHED GOOD: imported with a formula from recipe {$recipeNum}.\n";
-    echo "    As an ingredient it is a finished good sub-component.\n\n";
+    echo "  → FINISHED GOOD: imported with a formula from recipe {$usedNum}"
+        . ($usedNum !== $recipeNum ? " (not the costing recipe {$recipeNum}, see above)" : '') . ".\n";
+    echo "    As an ingredient it is a finished good sub-component (its raw\n";
+    echo "    materials are found through recipe {$usedNum}).\n\n";
 } elseif ($hasRecipe) {
     $packBase = strip_pack_extension((string) $item['ItemCode']);
     echo "  → PACK SIZE (pack recipe {$recipeNum}): never a raw material itself.\n";
@@ -181,6 +278,29 @@ $isResale = ($item['gl_group'] ?? '') === 'Resale';
 echo "Local SDS system:\n";
 echo "  raw_materials row:  " . ($rm ? "id {$rm['id']} (created {$rm['created_at']}, referenced by {$lineCount} formula line(s))" : 'none') . "\n";
 echo "  finished_goods:     " . ($fg ? "'{$fg['product_code']}' (id {$fg['id']})" : "no match for '{$code}' or '{$baseCode}'") . "\n";
+if ($formulaRule) {
+    // The sync compares the logged recipe number with the recipe it uses.
+    $logRow = $db->fetch(
+        "SELECT cms_recipe_number, imported_at, entity_id FROM cms_import_log
+          WHERE entity_type = 'finished_good' AND cms_item_code = ? ORDER BY id DESC LIMIT 1",
+        [(string) $item['ItemCode']]
+    );
+    $current = $logRow ? $db->fetch(
+        "SELECT version, notes, created_at FROM formulas WHERE finished_good_id = ? AND is_current = 1 ORDER BY version DESC LIMIT 1",
+        [(int) $logRow['entity_id']]
+    ) : null;
+    if ($logRow === null) {
+        echo "  import log:         none: the next sync creates it from {$usedNum}\n";
+    } else {
+        $logged = $logRow['cms_recipe_number'] ?? null;
+        echo "  import log:         recipe " . ($logged ?? 'NULL (its first formula failed)') . " (imported {$logRow['imported_at']})"
+            . ($logged === $usedNum ? ", up to date\n" : "; the next sync makes a new formula from {$usedNum}\n");
+        // formulas.created_at is stored in UTC: shown in the admin time zone
+        // (PublishClock::display(), as on the formula history page), the zone
+        // upsertImportLog() writes imported_at in when a formula is made.
+        echo "  current formula:    " . ($current ? "v{$current['version']} (" . PublishClock::display((string) $current['created_at'], 'Y-m-d H:i:s') . "): " . ($current['notes'] ?? '') : 'none') . "\n";
+    }
+}
 if (!$hasNrCol) {
     echo "  No SDS required:    (column missing: migration 064 not applied)\n";
 } elseif ($rm) {

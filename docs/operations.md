@@ -232,6 +232,75 @@ Check one item: `sudo -u www-data php scripts/cms-check-item.php E4846-50`
 shows whether it is a formula recipe or a pack size, and the pack recipe's
 lines with the contents total.
 
+### Which recipe the sync uses (2026-12-16)
+
+Owner, 2026-12-16: "I want you to make sure that if we make an old recipe
+active it should generate a new sds for what is now the active recipe
+version."
+
+When an old recipe is made active in CMS, CMS makes it active and the
+product's other recipes inactive. It does not always move the product's
+costing recipe. The sync used to follow only the costing recipe, so the SDS
+stayed on a recipe that production no longer uses.
+
+A recipe is **live** when it is active and published in CMS (Inactive 0,
+IsPublished 1). A product's recipes are the recipes whose PK line is that
+product. The sync uses:
+
+1. the costing recipe, when it is live;
+2. otherwise the product's live recipe. If there are several, the one
+   published last (then the highest CMS recipe id);
+3. otherwise the costing recipe (nothing is live: a discontinued product).
+
+On 2026-12-16 that is the costing recipe for 6,059 of the 6,066 products
+(6 of them discontinued). The other 7 use their live recipe: E1618
+(costing E1618.02, uses E1618.01), E1902 (E1902.03, uses E1902.02), E4409
+(E4409.02, uses E4409.03), E4877 (E4877.04, uses E4877.03), E6378
+(E6379.01, uses E6378.01), 5UC0865 (5UC0865.04, uses 5UC0865.03) and
+5UC0866 (5UC0866.02, uses 5UC0866.01).
+
+When the recipe the sync uses changes, the product shows as revised. The
+import makes a new formula from that recipe, with the note "Updated from
+CMS recipe E1902.02 (was E1902.03)". The next bulk publish then publishes a
+new SDS version, once every raw material in the formula is reviewed. This
+works whether or not CMS also moves the costing recipe, and the same way
+when the newer recipe is made active again.
+
+- **Drafts.** A recipe that is active but was never published is not live.
+  9 products have one: 2AK0100.03, 2UB02106.03, 5UC0856.03, E1620.01,
+  E1832.01, E3995.02, E6117.02, E6993.01 and E8274.03. They were never
+  used in production. The sync ignores them.
+- **E6378.** Its costing recipe is E6379.01. That recipe has E6379's
+  number, but its PK line is E6378 (it was published 2 minutes after
+  E6378.01), and it is inactive. The sync uses E6378.01, E6378's live
+  recipe.
+- **Sub-components.** A product used inside another product's recipe is
+  read through the recipe the sync uses for it too. The recipe scan looks
+  for raw materials in the live recipe, not in the inactive costing recipe
+  (the live 5UC0865.03 uses ODC0811; the inactive 5UC0865.04 uses ODC0817
+  instead). This does not stop a raw material from being created: the
+  GL-group import still imports the raw materials in the Raw Material and
+  Resale GL groups, whichever recipe is used. ODC0817 is in the Raw Material
+  GL group, so it is still imported.
+- **On screen.** CMS Import lists the products whose recipe is not the
+  costing recipe ("7 item(s) use their active recipe, not the CMS costing
+  recipe"), for example "E1902: E1902.02 (active recipe; the CMS costing
+  recipe E1902.03 is inactive)". **Preview Import** shows the same list,
+  and its Revised Formulas table names the recipe used.
+- **Check one product.** `sudo -u www-data php scripts/cms-check-item.php
+  E1902` lists every recipe on the product's PK line (Inactive,
+  IsPublished, DatePublished), marks the costing recipe and the recipe the
+  sync uses, says why, and shows the recipe in the import log and the
+  current formula. Its "Used as an ingredient in" list also shows a
+  product's active recipe that is not its costing recipe, and marks a
+  recipe the sync does not read, for example "5UC0865 ... recipe
+  5UC0865.04 (not used by the sync: 5UC0865 uses 5UC0865.03, its active
+  recipe)" for ODC0817.
+
+The rule is one function, `CMSImportService::chooseActiveRecipe()`. The
+sync, the preview and the check script all use it. The sync reads the
+live recipes with one extra CMS query (`otherLiveRecipesSql()`).
+
 ### Messages on screen (2026-12-16)
 
 Owner, 2026-12-16: "Errors should be shown until they are dismissed."

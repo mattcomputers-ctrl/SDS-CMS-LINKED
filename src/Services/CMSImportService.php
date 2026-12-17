@@ -15,7 +15,9 @@ use SDS\Models\RawMaterial;
  *
  * Designed to be run repeatedly from the web interface:
  *   - New CMS items → created as finished goods or raw materials
- *   - Existing items with a different CostingRecipe number → formula updated
+ *   - Existing items whose active recipe (chooseActiveRecipe(): the
+ *     CostingRecipe, or the recipe made active in CMS when the costing
+ *     recipe is not) has a different number → formula updated
  *     (new formula version created in the SDS system)
  *   - Existing items with the same recipe → skipped
  *
@@ -44,14 +46,21 @@ class CMSImportService
      * ----------------------------------------------------------------*/
 
     /**
-     * Get all CMS items that have a CostingRecipe.
+     * Get all CMS items whose CostingRecipe is a formula recipe, each with
+     * the recipe the sync uses (chooseActiveRecipe()) as cms_recipe_pk /
+     * RecipeNumber / ingredient_count. Also: costing_recipe_pk and
+     * costing_recipe_number (the CMS costing recipe, for display),
+     * recipe_rule (RECIPE_* constant) and recipe_note (plain words when
+     * the recipe used is not the costing recipe, else null).
      *
      * Each item is tagged with its SDS-system status:
      *   - 'new'       — not yet imported
      *   - 'current'   — imported, same recipe number
-     *   - 'revised'   — imported, but CMS recipe number has changed (or is
-     *                   NULL in the log: its first formula failed, see
-     *                   retryFormulaNextSync(), so it is tried again)
+     *   - 'revised'   — imported, but the recipe number the sync uses has
+     *                   changed (a new costing recipe, or an old recipe made
+     *                   active again in CMS), or is NULL in the log: its
+     *                   first formula failed, see retryFormulaNextSync(),
+     *                   so it is tried again
      */
     public function getAvailableItems(): array
     {
@@ -62,6 +71,9 @@ class CMSImportService
                 i.Description,
                 r.Recipe AS cms_recipe_pk,
                 r.RecipeNumber,
+                r.Inactive AS costing_inactive,
+                r.IsPublished AS costing_is_published,
+                CONVERT(varchar(23), r.DatePublished, 121) AS costing_date_published,
                 (SELECT COUNT(*) FROM CMS.dbo.RecipeDetail rd
                  WHERE rd.Recipe = r.Recipe AND rd.Context = 'UI') AS ingredient_count
              FROM CMS.dbo.Item i
@@ -75,6 +87,17 @@ class CMSImportService
             $items,
             static fn(array $i): bool => self::isFormulaRecipe((string) ($i['ItemCode'] ?? ''), (string) ($i['RecipeNumber'] ?? ''))
         ));
+
+        // The recipe the sync uses: one more query for the whole sync (the
+        // items' other active, published recipes), then the PHP rule.
+        $otherLive = [];
+        foreach ($this->cms->fetchAll(self::otherLiveRecipesSql()) as $row) {
+            $otherLive[(int) $row['cms_item_pk']][] = $row;
+        }
+        foreach ($items as &$item) {
+            $item = self::applyActiveRecipe($item, $otherLive[(int) $item['cms_item_pk']] ?? []);
+        }
+        unset($item);
 
         // Load import log for FGs — keyed by item code
         $importLog = $this->getImportLogForFinishedGoods();
@@ -178,6 +201,306 @@ class CMSImportService
     public static function formulaRecipeSql(string $itemAlias = 'i', string $recipeAlias = 'r'): string
     {
         return "({$recipeAlias}.RecipeNumber LIKE '%.%' OR {$itemAlias}.ItemCode NOT LIKE '%-%')";
+    }
+
+    /* ------------------------------------------------------------------
+     *  Which recipe the sync uses (owner, 2026-12-16)
+     *
+     *  "I want you to make sure that if we make an old recipe active it
+     *  should generate a new sds for what is now the active recipe
+     *  version." Making an old recipe active in CMS sets it Inactive = 0
+     *  and the item's other recipes Inactive = 1, but CMS does not always
+     *  move Item.CostingRecipe: E1902's costing recipe E1902.03 is
+     *  inactive while production uses E1902.02 again.
+     *
+     *  A recipe is live when it is active and published (Inactive = 0
+     *  AND IsPublished = 1). An item's recipes are those with a PK
+     *  RecipeDetail line for the item. The sync uses (chooseActiveRecipe()):
+     *    1. the costing recipe, when it is live;
+     *    2. else the item's live formula recipe (several: the latest
+     *       DatePublished, then the highest Recipe pk);
+     *    3. else the costing recipe (nothing live: a discontinued item).
+     *  Active drafts that were never published (2AK0100.03, E8274.03) are
+     *  not live. Which items are formula items does not change: their
+     *  costing recipe is a formula recipe, as before. When the recipe used
+     *  changes, the item is 'revised' and gets a new formula version, which
+     *  bulk publish turns into a new SDS version.
+     * ----------------------------------------------------------------*/
+
+    /** chooseActiveRecipe() rule 1: the costing recipe is live. */
+    public const RECIPE_COSTING = 'costing';
+
+    /** Rule 2: the costing recipe is not live; the item's live recipe is used. */
+    public const RECIPE_LIVE = 'live';
+
+    /** Rule 3: nothing is live; the costing recipe is used (as before). */
+    public const RECIPE_NONE_LIVE = 'none_live';
+
+    /**
+     * Live = active and published in CMS (Recipe.Inactive = 0 AND
+     * Recipe.IsPublished = 1). NULL counts as not live. Takes bit values
+     * as the drivers return them (0/1, '0'/'1', bool).
+     */
+    public static function isLiveRecipe(mixed $inactive, mixed $isPublished): bool
+    {
+        return $inactive !== null && $isPublished !== null
+            && (int) $inactive === 0 && (int) $isPublished === 1;
+    }
+
+    /** isLiveRecipe() as a CMS SQL condition (recipe alias). */
+    public static function liveRecipeSql(string $recipeAlias = 'r'): string
+    {
+        return "({$recipeAlias}.Inactive = 0 AND {$recipeAlias}.IsPublished = 1)";
+    }
+
+    /**
+     * CMS query (one per sync): for each item whose costing recipe is a
+     * formula recipe, its other live formula recipes (PK line for the
+     * item). Columns: cms_item_pk, recipe_pk, RecipeNumber, Inactive,
+     * IsPublished, DatePublished (style 121, 'YYYY-MM-DD hh:mi:ss.mmm',
+     * which sorts as text), ui_line_count. It narrows the rows;
+     * chooseActiveRecipe() decides.
+     */
+    public static function otherLiveRecipesSql(): string
+    {
+        return "SELECT
+                    pk.Item AS cms_item_pk,
+                    o.Recipe AS recipe_pk,
+                    o.RecipeNumber,
+                    o.Inactive,
+                    o.IsPublished,
+                    CONVERT(varchar(23), o.DatePublished, 121) AS DatePublished,
+                    (SELECT COUNT(*) FROM CMS.dbo.RecipeDetail ui
+                     WHERE ui.Recipe = o.Recipe AND ui.Context = 'UI') AS ui_line_count
+                 FROM CMS.dbo.RecipeDetail pk
+                 JOIN CMS.dbo.Recipe o ON o.Recipe = pk.Recipe
+                 JOIN CMS.dbo.Item i ON i.Item = pk.Item
+                 JOIN CMS.dbo.Recipe r ON r.Recipe = i.CostingRecipe
+                 WHERE pk.Context = 'PK'
+                   AND o.Recipe <> r.Recipe
+                   AND " . self::liveRecipeSql('o') . "
+                   AND " . self::formulaRecipeSql('i', 'r') . "
+                   AND " . self::formulaRecipeSql('i', 'o') . "
+                 ORDER BY pk.Item, o.Recipe";
+    }
+
+    /**
+     * Pure: the recipe the sync uses for a formula item (rules above).
+     *
+     * Recipe rows: recipe_pk, RecipeNumber, Inactive, IsPublished,
+     * DatePublished ('YYYY-MM-DD hh:mi:ss.mmm' or null), any other keys
+     * ride along. $recipes are the item's recipes (its PK lines); rows
+     * that are not live, not a formula recipe for the item
+     * (isFormulaRecipe()) or the costing recipe itself are skipped.
+     *
+     * @param array      $costing the item's CMS costing recipe
+     * @param list<array> $recipes
+     * @return array{recipe: array, rule: string, costing: array, live: list<array>}
+     *         live = the item's live formula recipes other than the costing
+     *         recipe, the chosen one first
+     */
+    public static function chooseActiveRecipe(string $itemCode, array $costing, array $recipes): array
+    {
+        $costingPk = (int) ($costing['recipe_pk'] ?? 0);
+        $live = [];
+        foreach ($recipes as $row) {
+            $pk = (int) ($row['recipe_pk'] ?? 0);
+            if ($pk === $costingPk || isset($live[$pk])
+                || !self::isLiveRecipe($row['Inactive'] ?? null, $row['IsPublished'] ?? null)
+                || !self::isFormulaRecipe($itemCode, (string) ($row['RecipeNumber'] ?? ''))) {
+                continue;
+            }
+            $live[$pk] = $row;
+        }
+        // Latest DatePublished first (no date last), then the highest pk.
+        uasort($live, static fn(array $a, array $b): int =>
+            [(string) ($b['DatePublished'] ?? ''), (int) $b['recipe_pk']] <=> [(string) ($a['DatePublished'] ?? ''), (int) $a['recipe_pk']]);
+        $live = array_values($live);
+
+        if (self::isLiveRecipe($costing['Inactive'] ?? null, $costing['IsPublished'] ?? null)) {
+            return ['recipe' => $costing, 'rule' => self::RECIPE_COSTING, 'costing' => $costing, 'live' => $live];
+        }
+        if ($live !== []) {
+            return ['recipe' => $live[0], 'rule' => self::RECIPE_LIVE, 'costing' => $costing, 'live' => $live];
+        }
+        return ['recipe' => $costing, 'rule' => self::RECIPE_NONE_LIVE, 'costing' => $costing, 'live' => []];
+    }
+
+    /**
+     * Pure: a getAvailableItems() row (costing recipe columns) with the
+     * recipe the sync uses applied (chooseActiveRecipe()); $otherLive are
+     * the item's otherLiveRecipesSql() rows.
+     */
+    public static function applyActiveRecipe(array $item, array $otherLive): array
+    {
+        $costing = [
+            'recipe_pk'        => (int) $item['cms_recipe_pk'],
+            'RecipeNumber'     => $item['RecipeNumber'],
+            'Inactive'         => $item['costing_inactive'] ?? null,
+            'IsPublished'      => $item['costing_is_published'] ?? null,
+            'DatePublished'    => $item['costing_date_published'] ?? null,
+            'ingredient_count' => $item['ingredient_count'] ?? null,
+        ];
+        $choice = self::chooseActiveRecipe((string) $item['ItemCode'], $costing, $otherLive);
+        $used   = $choice['recipe'];
+
+        $item['costing_recipe_pk']     = $costing['recipe_pk'];
+        $item['costing_recipe_number'] = $costing['RecipeNumber'];
+        $item['cms_recipe_pk']         = (int) $used['recipe_pk'];
+        $item['RecipeNumber']          = $used['RecipeNumber'];
+        $item['ingredient_count']      = $used['ingredient_count'] ?? $used['ui_line_count'] ?? null;
+        $item['recipe_rule']           = $choice['rule'];
+        $item['recipe_note']           = self::activeRecipeNote($choice);
+        return $item;
+    }
+
+    /**
+     * Plain words for a costing recipe that is not live: 'inactive',
+     * 'not published', or 'inactive and not published' ('active and
+     * published' when it is live).
+     */
+    public static function recipeStateWords(mixed $inactive, mixed $isPublished): string
+    {
+        if (self::isLiveRecipe($inactive, $isPublished)) {
+            return 'active and published';
+        }
+        $words = [];
+        if ($inactive === null || (int) $inactive !== 0) {
+            $words[] = 'inactive';
+        }
+        if ($isPublished === null || (int) $isPublished !== 1) {
+            $words[] = 'not published';
+        }
+        return implode(' and ', $words);
+    }
+
+    /**
+     * For the CMS import pages: when the recipe used is not the costing
+     * recipe, why ("active recipe; the CMS costing recipe E1902.03 is
+     * inactive"), else null.
+     *
+     * @param array $choice chooseActiveRecipe() result
+     */
+    public static function activeRecipeNote(array $choice): ?string
+    {
+        if ($choice['rule'] !== self::RECIPE_LIVE) {
+            return null;
+        }
+        $c = $choice['costing'];
+        return 'active recipe; the CMS costing recipe ' . (string) ($c['RecipeNumber'] ?? '') . ' is '
+            . self::recipeStateWords($c['Inactive'] ?? null, $c['IsPublished'] ?? null);
+    }
+
+    /**
+     * For the CMS import pages: "E1902.02 (active recipe; the CMS costing
+     * recipe E1902.03 is inactive)", or just the recipe number when it is
+     * the costing recipe.
+     */
+    public static function recipeUsedLabel(array $item): string
+    {
+        $note = $item['recipe_note'] ?? null;
+        return (string) ($item['RecipeNumber'] ?? '') . ($note !== null && $note !== '' ? " ({$note})" : '');
+    }
+
+    /**
+     * For scripts/cms-check-item.php: which recipe the sync uses and why,
+     * in a sentence.
+     *
+     * @param array $choice chooseActiveRecipe() result
+     */
+    public static function activeRecipeReason(array $choice): string
+    {
+        $c      = $choice['costing'];
+        $num    = (string) ($c['RecipeNumber'] ?? '');
+        $state  = self::recipeStateWords($c['Inactive'] ?? null, $c['IsPublished'] ?? null);
+        $others = count($choice['live']);
+        switch ($choice['rule']) {
+            case self::RECIPE_COSTING:
+                return "the CMS costing recipe {$num} is active and published"
+                    . ($others > 0 ? " (the item also has {$others} other active, published recipe(s); the costing recipe is used)" : '');
+            case self::RECIPE_LIVE:
+                return "the CMS costing recipe {$num} is {$state}; "
+                    . (string) $choice['recipe']['RecipeNumber'] . " is the item's active, published recipe"
+                    . ($others > 1 ? " (the latest published of {$others})" : '');
+            default:
+                return "the CMS costing recipe {$num} is {$state} and the item has no other active, published recipe, so the sync keeps the costing recipe";
+        }
+    }
+
+    /**
+     * Pure (scripts/cms-check-item.php, "Used as an ingredient in"):
+     * whether the sync reads a parent recipe that has the item on a UI
+     * line. A formula item's recipe is read when it is the recipe the sync
+     * uses for that item (chooseActiveRecipe()); an inactive costing
+     * recipe that an old recipe replaced is not. A pack size's costing
+     * (pack) recipe is read as before, through the lines that use it.
+     *
+     * $parent: parent_code, parent_recipe_pk, parent_recipe, costing_pk,
+     * costing_number, costing_inactive, costing_is_published,
+     * costing_date_published (the parent item's costing recipe).
+     * $otherLive: the parent item's otherLiveRecipesSql() rows.
+     *
+     * @return array{read: bool, note: ?string} note: plain words when the
+     *         recipe is not the parent's costing recipe or is not read
+     */
+    public static function parentRecipeUse(array $parent, array $otherLive): array
+    {
+        $code      = (string) ($parent['parent_code'] ?? '');
+        $recipePk  = (int) ($parent['parent_recipe_pk'] ?? 0);
+        $costing   = [
+            'recipe_pk'     => (int) ($parent['costing_pk'] ?? 0),
+            'RecipeNumber'  => (string) ($parent['costing_number'] ?? ''),
+            'Inactive'      => $parent['costing_inactive'] ?? null,
+            'IsPublished'   => $parent['costing_is_published'] ?? null,
+            'DatePublished' => $parent['costing_date_published'] ?? null,
+        ];
+        if (!self::isFormulaRecipe($code, $costing['RecipeNumber'])) {
+            return $recipePk === $costing['recipe_pk']
+                ? ['read' => true, 'note' => null]
+                : ['read' => false, 'note' => "not used by the sync: {$code} is a pack size with costing recipe {$costing['RecipeNumber']}"];
+        }
+        $choice = self::chooseActiveRecipe($code, $costing, $otherLive);
+        $used   = $choice['recipe'];
+        if ((int) $used['recipe_pk'] === $recipePk) {
+            return ['read' => true, 'note' => self::activeRecipeNote($choice)];
+        }
+        return ['read' => false, 'note' => "not used by the sync: {$code} uses " . (string) ($used['RecipeNumber'] ?? '')
+            . ($choice['rule'] === self::RECIPE_LIVE ? ', its active recipe' : ', its costing recipe')];
+    }
+
+    /**
+     * getAvailableItems() rows whose recipe used is not the costing recipe,
+     * for the CMS import pages: code => recipeUsedLabel().
+     *
+     * @return array<string,string>
+     */
+    public static function itemsNotOnCostingRecipe(array $items): array
+    {
+        $out = [];
+        foreach ($items as $item) {
+            if (($item['recipe_rule'] ?? null) === self::RECIPE_LIVE) {
+                $out[(string) $item['ItemCode']] = self::recipeUsedLabel($item);
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Pure (Phase 2): which recipe a finished-good sub-component line is
+     * scanned through: the ingredient item's recipe the sync uses (its
+     * getAvailableItems() row), else its costing recipe.
+     *
+     * @param list<array> $items getAvailableItems() rows
+     * @return \Closure(array):int getRecipeIngredients() row -> recipe pk
+     */
+    public static function subRecipeLookup(array $items): \Closure
+    {
+        $byItem = [];
+        foreach ($items as $item) {
+            $byItem[(int) $item['cms_item_pk']] = (int) $item['cms_recipe_pk'];
+        }
+        return static fn(array $ing): int =>
+            $byItem[(int) ($ing['ingredient_item_pk'] ?? 0)] ?? (int) $ing['ingredient_costing_recipe'];
     }
 
     /**
@@ -418,7 +741,10 @@ class CMSImportService
      * Pure (Phase 2 and preview): the raw material candidates and the
      * sub-component recipes one recipe's lines lead to.
      *
-     *  - formula-recipe line          -> its recipe is scanned too (sub_recipes)
+     *  - formula-recipe line          -> its recipe is scanned too (sub_recipes):
+     *                                    $subRecipe(line), default its costing
+     *                                    recipe; the sync passes
+     *                                    subRecipeLookup() (the recipe it uses)
      *  - line without a costing recipe -> raw material candidate (as before;
      *                                    the caller skips finished goods)
      *  - pack line whose code or base is a finished good -> nothing (its
@@ -431,14 +757,16 @@ class CMSImportService
      *
      * @param callable(string):?string $finishedGoodCode finishedGoodCodeLookup()
      * @param callable(int):array      $recipeLines      recipe pk -> getRecipeIngredients() rows
+     * @param (callable(array):int)|null $subRecipe      sub-component line -> recipe pk to scan
      * @return array{raw_materials: list<array>, sub_recipes: list<int>}
      */
-    public static function planRecipeScan(array $ingredients, callable $finishedGoodCode, callable $recipeLines): array
+    public static function planRecipeScan(array $ingredients, callable $finishedGoodCode, callable $recipeLines, ?callable $subRecipe = null): array
     {
+        $subRecipe ??= static fn(array $ing): int => (int) $ing['ingredient_costing_recipe'];
         $out = ['raw_materials' => [], 'sub_recipes' => []];
         foreach ($ingredients as $ing) {
             if (self::isFinishedGoodIngredient($ing)) {
-                $out['sub_recipes'][] = (int) $ing['ingredient_costing_recipe'];
+                $out['sub_recipes'][] = $subRecipe($ing);
                 continue;
             }
             if (($ing['ingredient_costing_recipe'] ?? null) === null) {
@@ -451,7 +779,7 @@ class CMSImportService
             $resolved = self::resolveRecipeLine($ing, $finishedGoodCode, $recipeLines);
             foreach ($resolved['parts'] as $part) {
                 if ($part['kind'] === 'sub_component') {
-                    $out['sub_recipes'][] = (int) $part['ing']['ingredient_costing_recipe'];
+                    $out['sub_recipes'][] = $subRecipe($part['ing']);
                 } elseif ($part['kind'] === 'raw_material') {
                     $out['raw_materials'][] = $part['ing'];
                 }
@@ -523,6 +851,8 @@ class CMSImportService
                         'code'       => $item['ItemCode'],
                         'old_recipe' => $item['last_recipe'],
                         'new_recipe' => $item['RecipeNumber'],
+                        // "E1902.02 (active recipe; the CMS costing recipe E1902.03 is inactive)"
+                        'new_recipe_label' => self::recipeUsedLabel($item),
                     ];
                     break;
                 default:
@@ -532,8 +862,9 @@ class CMSImportService
 
             // Check recipe ingredients for new raw materials. Same plan as
             // importRawMaterials(): FG sub-components are not raw materials
-            // (every formula item is scanned as an item itself), a pack size
-            // stands for its finished good or, failing that, its contents.
+            // (every formula item is scanned as an item itself, through the
+            // recipe the sync uses for it), a pack size stands for its
+            // finished good or, failing that, its contents.
             $scan = self::planRecipeScan(
                 $this->getRecipeIngredients((int) $item['cms_recipe_pk']),
                 $fgCodeFor,
@@ -590,6 +921,8 @@ class CMSImportService
             'rm_existing'       => array_unique($rmExisting),
             'rm_gl_to_create'   => $rmGlToCreate,
             'total_items'       => count($items),
+            // Items whose recipe used is not the CMS costing recipe: code => label
+            'recipe_not_costing' => self::itemsNotOnCostingRecipe($items),
         ];
     }
 
@@ -848,6 +1181,10 @@ class CMSImportService
             'product_code'
         )));
         $recipeLines = fn(int $pk): array => $this->getRecipeIngredients($pk);
+        // A sub-component is scanned through the recipe the sync uses for
+        // it (chooseActiveRecipe()), not an inactive costing recipe: the
+        // raw materials its live recipe uses are the ones that must exist.
+        $subRecipe = self::subRecipeLookup($items);
 
         // Also walk FG sub-component recipes recursively to find all leaf RMs
         $scannedRecipes = [];
@@ -865,7 +1202,7 @@ class CMSImportService
             // finished good; a pack size of anything else (E4846-50, the
             // Resale item E4846-3G in a can) stands for its contents, the
             // pack recipe's lines that are not packaging (planRecipeScan()).
-            $scan = self::planRecipeScan($this->getRecipeIngredients($recipePk), $fgCodeFor, $recipeLines);
+            $scan = self::planRecipeScan($this->getRecipeIngredients($recipePk), $fgCodeFor, $recipeLines, $subRecipe);
             foreach ($scan['sub_recipes'] as $subRecipePk) {
                 if (!isset($scannedRecipes[$subRecipePk])) {
                     $recipesToScan[] = $subRecipePk;

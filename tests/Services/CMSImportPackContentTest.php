@@ -611,7 +611,12 @@ final class PackFakeCms extends CMSDatabase
     public function fetchAll(string $sql, array $params = []): array
     {
         if (str_contains($sql, 'AS ingredient_count')) {
-            return $this->items;
+            // Every fixture recipe is active and published in CMS (2026-12-16),
+            // so each item's costing recipe is the recipe the sync uses.
+            return array_map(static fn(array $i): array => $i + ['costing_inactive' => 0, 'costing_is_published' => 1, 'costing_date_published' => null], $this->items);
+        }
+        if ($sql === CIS::otherLiveRecipesSql()) {
+            return [];   // no other active recipes (CMSActiveRecipeTest covers them)
         }
         if (str_contains($sql, 'FROM CMS.dbo.RecipeDetail rd') && str_contains($sql, 'WHERE rd.Recipe = ?')) {
             $pk = (int) $params[0];

@@ -121,9 +121,32 @@ return [
         'H420' => 'Perjudica la salud pública y el medio ambiente al destruir el ozono en la atmósfera superior',
     ],
 
+    //  H-statement sub-codes (GHSStatements::subCodeHText(): the case of
+    //  the letters is part of the code; labels only, the SDS keeps its own
+    //  handling of sub-codes). Worded as the H360 / H361 texts above.
+    'h_sub_statements' => [
+        'H350i'  => 'Puede provocar cáncer por inhalación',
+        'H360F'  => 'Puede perjudicar la fertilidad',
+        'H360D'  => 'Puede dañar al feto',
+        'H360FD' => 'Puede perjudicar la fertilidad. Puede dañar al feto',
+        'H360Fd' => 'Puede perjudicar la fertilidad. Se sospecha que daña al feto',
+        'H360Df' => 'Puede dañar al feto. Se sospecha que perjudica la fertilidad',
+        'H361f'  => 'Se sospecha que perjudica la fertilidad',
+        'H361d'  => 'Se sospecha que daña al feto',
+        'H361fd' => 'Se sospecha que perjudica la fertilidad. Se sospecha que daña al feto',
+    ],
+
     // ──────────────────────────────────────────────
     //  P-statements (Precautionary statements)
     // ──────────────────────────────────────────────
+    // The GHS texts with a blank to fill in ("…") say what the English
+    // texts (GHSStatements) print, on the Spanish SDS and the Spanish
+    // (Mexico / South America) label, as on the French and German SDSs
+    // (owner, 2026-12-18: "All 3 SDSs + label"): P231, P231+P232, P250,
+    // P320, P321, P378, P370+P378, P401, P406, P411, P411+P235, P413,
+    // P501; P503 (no English text) as P502 words it ("fabricante o
+    // proveedor"). P230 keeps its blank, as the English text does ("Keep
+    // wetted with..."). A sheet changes when it is next published.
     'p_statements' => [
 
         // --- General (P1xx) ---
@@ -142,7 +165,7 @@ return [
         'P222' => 'No dejar que entre en contacto con el aire',
         'P223' => 'Mantener alejado de cualquier posible contacto con el agua, pues reacciona violentamente y puede provocar una llamarada',
         'P230' => 'Mantener humedecido con…',
-        'P231' => 'Manipular y almacenar el contenido en atmósfera de gas inerte/…',
+        'P231' => 'Manipular y almacenar el contenido en atmósfera de gas inerte',
         'P232' => 'Proteger de la humedad',
         'P233' => 'Mantener el recipiente herméticamente cerrado',
         'P234' => 'Conservar únicamente en el recipiente original',
@@ -152,7 +175,7 @@ return [
         'P242' => 'Utilizar únicamente herramientas que no produzcan chispas',
         'P243' => 'Tomar medidas de precaución contra descargas electrostáticas',
         'P244' => 'Mantener las válvulas de reducción limpias de grasa y aceite',
-        'P250' => 'No someter a trituración, choque, fricción o…',
+        'P250' => 'No someter a trituración/choque/fricción',
         'P251' => 'No perforar ni quemar, aun después del uso',
         'P260' => 'No respirar el polvo/el humo/el gas/la niebla/los vapores/el aerosol',
         'P261' => 'Evitar respirar el polvo/el humo/el gas/la niebla/los vapores/el aerosol',
@@ -170,7 +193,7 @@ return [
         'P285' => 'En caso de ventilación insuficiente, llevar equipo de protección respiratoria',
 
         // --- Combined prevention statements ---
-        'P231+P232' => 'Manipular y almacenar el contenido en atmósfera de gas inerte/… Proteger de la humedad',
+        'P231+P232' => 'Manipular y almacenar el contenido en atmósfera de gas inerte. Proteger de la humedad',
 
         // --- Response (P3xx) ---
         'P301' => 'EN CASO DE INGESTIÓN:',
@@ -186,8 +209,8 @@ return [
         'P313' => 'Consultar a un médico',
         'P314' => 'Consultar a un médico en caso de malestar',
         'P315' => 'Consultar a un médico inmediatamente',
-        'P320' => 'Se necesita urgentemente un tratamiento específico (ver … en esta etiqueta)',
-        'P321' => 'Se necesita un tratamiento específico (ver … en esta etiqueta)',
+        'P320' => 'Se necesita urgentemente un tratamiento específico (ver las instrucciones complementarias de primeros auxilios en esta etiqueta)',
+        'P321' => 'Se necesita un tratamiento específico (ver las instrucciones complementarias de primeros auxilios en esta etiqueta)',
         'P330' => 'Enjuagar la boca',
         'P331' => 'NO provocar el vómito',
         'P332' => 'En caso de irritación cutánea:',
@@ -217,7 +240,7 @@ return [
         'P375' => 'Luchar contra el incendio a distancia, dado el riesgo de explosión',
         'P376' => 'Detener la fuga, si no hay peligro en hacerlo',
         'P377' => 'Fuga de gas en llamas: No apagar, salvo si la fuga puede detenerse sin peligro',
-        'P378' => 'Utilizar… para apagarlo',
+        'P378' => 'Utilizar arena seca, polvo químico seco o espuma resistente al alcohol para apagarlo',
         'P380' => 'Evacuar la zona',
         'P381' => 'En caso de fuga, eliminar todas las fuentes de ignición',
         'P390' => 'Absorber el vertido para que no dañe otros materiales',
@@ -246,23 +269,23 @@ return [
         'P342+P311' => 'En caso de síntomas respiratorios: Llamar a un CENTRO DE TOXICOLOGÍA/médico',
         'P362+P364' => 'Quitar las prendas contaminadas y lavarlas antes de volver a usarlas',
         'P370+P376' => 'En caso de incendio: Detener la fuga, si no hay peligro en hacerlo',
-        'P370+P378' => 'En caso de incendio: Utilizar… para apagarlo',
+        'P370+P378' => 'En caso de incendio: Utilizar arena seca, polvo químico seco o espuma resistente al alcohol para apagarlo',
         'P370+P380' => 'En caso de incendio: Evacuar la zona',
         'P370+P380+P375' => 'En caso de incendio: Evacuar la zona. Luchar contra el incendio a distancia, dado el riesgo de explosión',
         'P371+P380+P375' => 'En caso de incendio importante y grandes cantidades: Evacuar la zona. Luchar contra el incendio a distancia, dado el riesgo de explosión',
 
         // --- Storage (P4xx) ---
-        'P401' => 'Almacenar…',
+        'P401' => 'Almacenar conforme a la reglamentación local/regional/nacional/internacional',
         'P402' => 'Almacenar en un lugar seco',
         'P403' => 'Almacenar en un lugar bien ventilado',
         'P404' => 'Almacenar en un recipiente cerrado',
         'P405' => 'Guardar bajo llave',
-        'P406' => 'Almacenar en un recipiente resistente a la corrosión/… con revestimiento interior resistente',
+        'P406' => 'Almacenar en un recipiente resistente a la corrosión con revestimiento interior resistente',
         'P407' => 'Dejar una separación entre los bloques de pilas/palés',
         'P410' => 'Proteger de la luz del sol',
-        'P411' => 'Almacenar a temperaturas no superiores a … °C/… °F',
+        'P411' => 'Almacenar a temperaturas no superiores al valor especificado',
         'P412' => 'No exponer a temperaturas superiores a 50 °C/122 °F',
-        'P413' => 'Almacenar a granel cantidades superiores a … kg/… lbs a temperaturas no superiores a … °C/… °F',
+        'P413' => 'Almacenar a granel cantidades superiores al valor especificado a temperaturas no superiores al valor especificado',
         'P420' => 'Almacenar lejos de otros materiales',
         'P422' => 'Almacenar el contenido en atmósfera de gas inerte',
 
@@ -273,12 +296,12 @@ return [
         'P235+P410' => 'Mantener en lugar fresco. Proteger de la luz del sol',
         'P410+P403' => 'Proteger de la luz del sol. Almacenar en un lugar bien ventilado',
         'P410+P412' => 'Proteger de la luz del sol. No exponer a temperaturas superiores a 50 °C/122 °F',
-        'P411+P235' => 'Almacenar a temperaturas no superiores a … °C/… °F. Mantener en lugar fresco',
+        'P411+P235' => 'Almacenar a temperaturas no superiores al valor especificado. Mantener en lugar fresco',
 
         // --- Disposal (P5xx) ---
-        'P501' => 'Eliminar el contenido/el recipiente en…',
+        'P501' => 'Eliminar el contenido/el recipiente conforme a la reglamentación local/regional/nacional/internacional',
         'P502' => 'Consultar al fabricante o proveedor para obtener información sobre su recuperación o reciclado',
-        'P503' => 'Consultar al fabricante/proveedor/… para obtener información sobre su eliminación/recuperación/reciclado',
+        'P503' => 'Consultar al fabricante o proveedor para obtener información sobre su eliminación, recuperación o reciclado',
     ],
 
     // ──────────────────────────────────────────────

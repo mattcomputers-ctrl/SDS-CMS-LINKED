@@ -3868,6 +3868,16 @@ class AdminController
             return;
         }
 
+        // Validate pixel size: the labels convert the upload with GD, which
+        // holds every pixel in memory (a small file can be a huge picture).
+        $dims = @getimagesize($file['tmp_name']);
+        if (is_array($dims) && (int) $dims[0] * (int) $dims[1] > \SDS\Services\PictogramHelper::UPLOAD_MAX_PIXELS) {
+            $_SESSION['_flash']['error'] = sprintf('The image is %d x %d pixels. A pictogram may have at most %d megapixels (for example 5000 x 5000).',
+                (int) $dims[0], (int) $dims[1], intdiv(\SDS\Services\PictogramHelper::UPLOAD_MAX_PIXELS, 1000000));
+            redirect('/admin/pictograms');
+            return;
+        }
+
         $extMap = ['image/png' => 'png', 'image/jpeg' => 'jpg', 'image/gif' => 'gif'];
         $ext = $extMap[$mime];
 

@@ -313,6 +313,33 @@ final class SdsFixture
         return $d;
     }
 
+    /**
+     * $d with its Section 2 GHS data in sheet language $lang as SDSGenerator
+     * gives it (GHSStatements::translateHazardResult(): every coded H- and
+     * P-statement takes its text in $lang, the signal word is translated and
+     * the English one kept as signal_word_en, hazard classes get their
+     * translated names); the hazard result's signal word follows.
+     */
+    public static function ghsInLanguage(array $d, string $lang): array
+    {
+        $s2 = $d['sections'][2];
+        $hr = \SDS\Services\GHSStatements::translateHazardResult([
+            'signal_word'    => $s2['signal_word'] ?? null,
+            'pictograms'     => $s2['pictograms'] ?? [],
+            'hazard_classes' => $s2['hazard_classes'] ?? [],
+            'h_statements'   => $s2['h_statements'] ?? [],
+            'p_statements'   => $s2['p_statements'] ?? [],
+        ], $lang);
+        foreach (['signal_word', 'hazard_classes', 'h_statements', 'p_statements'] as $k) {
+            $s2[$k] = $hr[$k];
+        }
+        $s2['signal_word_en'] = $hr['signal_word_en'] ?? $s2['signal_word'];
+        $d['sections'][2] = $s2;
+        $d['hazard_result']['signal_word'] = $hr['signal_word'];
+        $d['hazard_result']['signal_word_en'] = $s2['signal_word_en'];
+        return $d;
+    }
+
     public static function danger(array $d): array
     {
         $d['meta']['product_code'] = 'DANGER-5';

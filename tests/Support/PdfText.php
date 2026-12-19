@@ -332,9 +332,11 @@ final class PdfText
 
     /**
      * Every image XObject in the file (soft masks included, flagged), by
-     * object number: pixel size, filter, raw stream length.
+     * object number: pixel size, filter, raw stream length, colour space
+     * (its name, or the family of an array colour space: ICCBased,
+     * Indexed ...).
      *
-     * @return array<int,array{pw:int,ph:int,filter:string,bytes:int,smask:bool,isMask:bool}>
+     * @return array<int,array{pw:int,ph:int,filter:string,bytes:int,smask:bool,isMask:bool,colorspace:string}>
      */
     public function imageObjects(): array
     {
@@ -349,6 +351,7 @@ final class PdfText
                 $masks[$ref->num] = true;
             }
             $filter = $this->resolve($obj['Filter'] ?? '');
+            $cs = $this->resolve($obj['ColorSpace'] ?? '');
             $images[$num] = [
                 'pw'     => (int) $this->resolve($obj['Width'] ?? 0),
                 'ph'     => (int) $this->resolve($obj['Height'] ?? 0),
@@ -356,6 +359,7 @@ final class PdfText
                 'bytes'  => strlen($this->rawStream($num)),
                 'smask'  => isset($obj['SMask']),
                 'isMask' => false,
+                'colorspace' => is_array($cs) ? (string) $this->resolve($cs[0] ?? '') : (string) $cs,
             ];
         }
         foreach ($masks as $num => $_) {
@@ -371,7 +375,9 @@ final class PdfText
      * Image XObject $obj as a PNG file, for GD (imagecreatefromstring) to
      * read its pixels: 8-bit DeviceRGB or DeviceGray, FlateDecode, with PNG
      * predictors (what TCPDF 6 and 7 embed for PNG sources) or without.
-     * A soft mask is not applied. Null for any other image.
+     * A JPEG (DCTDecode alone) is given as the JPEG file it is, which GD
+     * reads the same way. A soft mask is not applied. Null for any other
+     * image.
      */
     public function imagePng(int $obj): ?string
     {
@@ -380,6 +386,9 @@ final class PdfText
             return null;
         }
         $filters = (array) $this->resolve($img['Filter'] ?? []);
+        if ($filters === ['DCTDecode']) {
+            return $this->rawStream($obj);
+        }
         $cs = $this->resolve($img['ColorSpace'] ?? '');
         $colors = match ($cs) {
             'DeviceRGB'  => 3,

@@ -121,9 +121,31 @@ return [
         'H302+H312+H332' => 'Gesundheitsschädlich bei Verschlucken, Hautkontakt oder Einatmen',
     ],
 
+    // H-statement sub-codes (GHSStatements::subCodeHText(): the case of
+    // the letters is part of the code; labels only, the SDS keeps its own
+    // handling of sub-codes).
+    'h_sub_statements' => [
+        'H350i'  => 'Kann bei Einatmen Krebs erzeugen',
+        'H360F'  => 'Kann die Fruchtbarkeit beeinträchtigen',
+        'H360D'  => 'Kann das Kind im Mutterleib schädigen',
+        'H360FD' => 'Kann die Fruchtbarkeit beeinträchtigen. Kann das Kind im Mutterleib schädigen',
+        'H360Fd' => 'Kann die Fruchtbarkeit beeinträchtigen. Kann vermutlich das Kind im Mutterleib schädigen',
+        'H360Df' => 'Kann das Kind im Mutterleib schädigen. Kann vermutlich die Fruchtbarkeit beeinträchtigen',
+        'H361f'  => 'Kann vermutlich die Fruchtbarkeit beeinträchtigen',
+        'H361d'  => 'Kann vermutlich das Kind im Mutterleib schädigen',
+        'H361fd' => 'Kann vermutlich die Fruchtbarkeit beeinträchtigen. Kann vermutlich das Kind im Mutterleib schädigen',
+    ],
+
     // ──────────────────────────────────────────────
     // P-statements  (Precautionary Statements)
     // ──────────────────────────────────────────────
+    // The GHS texts with a blank to fill in ("...") say what the English
+    // texts (GHSStatements) print, as on the Spanish SDS and label (owner,
+    // 2026-12-18: "All 3 SDSs + label"): P231, P250, P320, P321, P378,
+    // P370+P378, P411, P411+P235, P413; P503 (no English text) as P502
+    // words it ("Hersteller oder Lieferanten"). P230 keeps its blank, as
+    // the English text does ("Keep wetted with..."). A sheet changes when
+    // it is next published.
     'p_statements' => [
 
         // --- General (P1xx) ---
@@ -142,7 +164,7 @@ return [
         'P222' => 'Kontakt mit Luft nicht zulassen.',
         'P223' => 'Kontakt mit Wasser wegen heftiger Reaktion und möglichem Aufflammen vermeiden.',
         'P230' => 'Feucht halten mit ...',
-        'P231' => 'Unter inertem Gas/... handhaben und aufbewahren.',
+        'P231' => 'Inhalt unter inertem Gas handhaben und aufbewahren.',
         'P232' => 'Vor Feuchtigkeit schützen.',
         'P233' => 'Behälter dicht verschlossen halten.',
         'P234' => 'Nur im Originalbehälter aufbewahren.',
@@ -152,7 +174,7 @@ return [
         'P242' => 'Nur funkenfreies Werkzeug verwenden.',
         'P243' => 'Maßnahmen gegen elektrostatische Aufladungen treffen.',
         'P244' => 'Ventile und Anschlüsse frei von Öl und Fett halten.',
-        'P250' => 'Nicht schleifen/stoßen/reiben/...',
+        'P250' => 'Nicht schleifen/stoßen/reiben.',
         'P251' => 'Nicht durchstechen oder verbrennen, auch nicht nach Gebrauch.',
         'P260' => 'Staub/Rauch/Gas/Nebel/Dampf/Aerosol nicht einatmen.',
         'P261' => 'Einatmen von Staub/Rauch/Gas/Nebel/Dampf/Aerosol vermeiden.',
@@ -186,8 +208,8 @@ return [
         'P313' => 'Ärztlichen Rat einholen/ärztliche Hilfe hinzuziehen.',
         'P314' => 'Bei Unwohlsein ärztlichen Rat einholen/ärztliche Hilfe hinzuziehen.',
         'P315' => 'Sofort ärztlichen Rat einholen/ärztliche Hilfe hinzuziehen.',
-        'P320' => 'Besondere Behandlung dringend erforderlich (siehe ... auf diesem Kennzeichnungsetikett).',
-        'P321' => 'Besondere Behandlung (siehe ... auf diesem Kennzeichnungsetikett).',
+        'P320' => 'Besondere Behandlung dringend erforderlich (siehe ergänzende Erste-Hilfe-Anweisungen auf diesem Kennzeichnungsetikett).',
+        'P321' => 'Besondere Behandlung (siehe ergänzende Erste-Hilfe-Anweisungen auf diesem Kennzeichnungsetikett).',
         'P330' => 'Mund ausspülen.',
         'P331' => 'KEIN Erbrechen herbeiführen.',
         'P332' => 'Bei Hautreizung:',
@@ -217,7 +239,7 @@ return [
         'P375' => 'Wegen Explosionsgefahr Brand aus der Entfernung bekämpfen.',
         'P376' => 'Undichtigkeit beseitigen, wenn gefahrlos möglich.',
         'P377' => 'Brand von ausströmendem Gas: Nicht löschen, bis Undichtigkeit gefahrlos beseitigt werden kann.',
-        'P378' => '... zum Löschen verwenden.',
+        'P378' => 'Trockensand, Trockenlöschmittel oder alkoholbeständigen Schaum zum Löschen verwenden.',
         'P380' => 'Umgebung räumen.',
         'P381' => 'Bei Undichtigkeit alle Zündquellen entfernen.',
         'P390' => 'Verschüttete Mengen aufnehmen, um Materialschäden zu vermeiden.',
@@ -246,7 +268,7 @@ return [
         'P342+P311' => 'Bei Symptomen der Atemwege: GIFTINFORMATIONSZENTRUM/Arzt anrufen.',
         'P362+P364' => 'Kontaminierte Kleidung ausziehen und vor erneutem Tragen waschen.',
         'P370+P376' => 'Bei Brand: Undichtigkeit beseitigen, wenn gefahrlos möglich.',
-        'P370+P378' => 'Bei Brand: ... zum Löschen verwenden.',
+        'P370+P378' => 'Bei Brand: Trockensand, Trockenlöschmittel oder alkoholbeständigen Schaum zum Löschen verwenden.',
         'P370+P380' => 'Bei Brand: Umgebung räumen.',
         'P370+P380+P375' => 'Bei Brand: Umgebung räumen. Wegen Explosionsgefahr Brand aus der Entfernung bekämpfen.',
         'P371+P380+P375' => 'Bei Großbrand und großen Mengen: Umgebung räumen. Wegen Explosionsgefahr Brand aus der Entfernung bekämpfen.',
@@ -260,9 +282,9 @@ return [
         'P406' => 'In korrosionsbeständigem Behälter mit korrosionsbeständiger Auskleidung aufbewahren.',
         'P407' => 'Luftraum zwischen Stapeln oder Paletten lassen.',
         'P410' => 'Vor Sonnenbestrahlung schützen.',
-        'P411' => 'Bei Temperaturen von nicht mehr als ... °C/... °F aufbewahren.',
+        'P411' => 'Bei Temperaturen von nicht mehr als dem angegebenen Wert aufbewahren.',
         'P412' => 'Nicht Temperaturen über 50 °C/122 °F aussetzen.',
-        'P413' => 'Schüttgut in Mengen von mehr als ... kg/... lbs bei Temperaturen von nicht mehr als ... °C/... °F aufbewahren.',
+        'P413' => 'Schüttgut in Mengen von mehr als dem angegebenen Wert bei Temperaturen von nicht mehr als dem angegebenen Wert aufbewahren.',
         'P420' => 'Von anderen Materialien entfernt aufbewahren.',
         'P422' => 'Inhalt unter inertem Gas aufbewahren.',
 
@@ -273,12 +295,12 @@ return [
         'P235+P410' => 'Kühl halten. Vor Sonnenbestrahlung schützen.',
         'P410+P403' => 'Vor Sonnenbestrahlung schützen. An einem gut belüfteten Ort aufbewahren.',
         'P410+P412' => 'Vor Sonnenbestrahlung schützen. Nicht Temperaturen über 50 °C/122 °F aussetzen.',
-        'P411+P235' => 'Bei Temperaturen von nicht mehr als ... °C/... °F aufbewahren. Kühl halten.',
+        'P411+P235' => 'Bei Temperaturen von nicht mehr als dem angegebenen Wert aufbewahren. Kühl halten.',
 
         // --- Disposal (P5xx) ---
         'P501' => 'Inhalt/Behälter gemäß den örtlichen/regionalen/nationalen/internationalen Vorschriften der Entsorgung zuführen.',
         'P502' => 'Informationen zur Wiederverwendung oder Wiederverwertung beim Hersteller oder Lieferanten erfragen.',
-        'P503' => 'Informationen zur Entsorgung/Wiederverwendung/Wiederverwertung beim Hersteller/Lieferanten/... erfragen.',
+        'P503' => 'Informationen zur Entsorgung, Wiederverwendung oder Wiederverwertung beim Hersteller oder Lieferanten erfragen.',
     ],
 
     // ──────────────────────────────────────────────

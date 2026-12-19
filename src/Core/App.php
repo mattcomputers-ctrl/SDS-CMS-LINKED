@@ -397,6 +397,13 @@ class App
         // ── GHS Labels ────────────────────────────────────────────
         $router->get('/labels',           'LabelController@index');
         $router->post('/labels/generate', 'LabelController@generate');
+        // Mexico / South America labels (Spanish OL835; migration 076)
+        $router->get('/labels/es-codes',                               'LabelController@esCodes');
+        $router->get('/labels/es-lists',                               'SpanishLabelListsController@index');
+        $router->post('/labels/es-lists/importers',                    'SpanishLabelListsController@addImporter');
+        $router->post('/labels/es-lists/importers/{id}/remove',        'SpanishLabelListsController@removeImporter');
+        $router->post('/labels/es-lists/product-types',                'SpanishLabelListsController@addProductType');
+        $router->post('/labels/es-lists/product-types/{id}/remove',    'SpanishLabelListsController@removeProductType');
 
         // ── Label Templates ──────────────────────────────────────
         $router->get('/label-templates',              'LabelTemplateController@index');

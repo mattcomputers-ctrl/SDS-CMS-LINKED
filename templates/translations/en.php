@@ -545,8 +545,8 @@ return [
     ],
     'section15' => [
         'title'       => 'Regulatory Information',
-        'osha_status' => 'This product is classified as hazardous under OSHA HazCom 2024 (29 CFR 1910.1200).',
-        'osha_status_not_classified' => 'This product is not classified as hazardous under OSHA HazCom 2024 (29 CFR 1910.1200).',
+        'osha_status' => 'This product is classified as hazardous under OSHA 29 CFR 1910.1200.',
+        'osha_status_not_classified' => 'This product is not classified as hazardous under OSHA 29 CFR 1910.1200.',
         'tsca_status' => 'All components of this product are listed on or exempt from the TSCA inventory.',
         'tsca_status_not_verified' => 'TSCA inventory status has not been verified for all components.',
         'tsca_status_not_listed' => 'One or more components of this product are not listed on the TSCA inventory.',
@@ -846,5 +846,28 @@ return [
         'none'                  => 'None',            // Section 2: empty Physical/Health/Environmental hazards group
         'company_logo_alt'      => 'Company Logo',    // preview header logo alt text
         'prop65_pictogram_alt'  => 'Warning',         // preview Section 15 Prop 65 pictogram alt text
+
+        // GHS labels in this language (Mexico / South America OL835 label,
+        // 2026-12-18; LabelPDFService::generateSpanishFromTemplate()): the
+        // header words and the label's own fixed sentences. Printed upper
+        // case as given; the statement headings are hazard_statements /
+        // precautionary_statements above.
+        'ghs_label_product'            => 'PRODUCT',
+        'ghs_label_importer'           => 'IMPORTER',
+        'ghs_label_made_in'            => 'MADE IN',
+        'ghs_label_country_of_origin'  => 'USA',
+        'ghs_label_product_code'       => 'PRODUCT CODE',
+        'ghs_label_lot'                => 'LOT',
+        'ghs_label_manufacture_date'   => 'MANUFACTURING DATE',
+        'ghs_label_net_contents_kg'    => 'NET CONTENTS IN KG',
+        'ghs_label_no_pictograms'      => 'No GHS pictograms required.',
+        'ghs_label_none_required'      => 'None required.',
+        'ghs_label_none_short'         => 'No hazard or precautionary statements required.',
+        'ghs_label_not_classified'     => 'Not classified as hazardous under GHS.',
+        'ghs_label_h_note_more'        => 'See SDS for more hazard statements, precautionary statements, and more information.',
+        'ghs_label_h_note_none'        => 'See SDS for hazard statements, precautionary statements, and more information.',
+        'ghs_label_p_note_more'        => 'See SDS for more precautionary statements.',
+        'ghs_label_p_note_none'        => 'See SDS for precautionary statements and more information.',
+        'ghs_label_pdf_title'          => 'GHS Label - :code',
     ],
 ];

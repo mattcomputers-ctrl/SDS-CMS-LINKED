@@ -23,9 +23,10 @@
  *   N2 No statements (LabelStatementRulesTest S9 pins the lines on every
  *      layout): "Hazard Statements: None required. Precautionary
  *      Statements: None required." and, not classified, "Not classified as
- *      hazardous under OSHA HazCom 2024 (29 CFR 1910.1200)."; where that
- *      does not fit at 6 pt, the same without the OSHA sentence, then "No
- *      hazard or precautionary statements required.", then nothing (logged).
+ *      hazardous under OSHA 29 CFR 1910.1200." (owner, 2026-12-18: no
+ *      "HazCom 2024"); where that does not fit at 6 pt, the same without
+ *      the OSHA sentence, then "No hazard or precautionary statements
+ *      required.", then nothing (logged).
  *      Not classified: the stored is_classified, else no signal word,
  *      pictogram, hazard class or hazard statement (Section 2, else the
  *      hazard result). A label with a signal word or a pictogram code:
@@ -127,7 +128,7 @@ const H_HEAD = 'Hazard Statements:';
 const P_HEAD = 'Precautionary Statements:';
 const NONE_REQ = 'None required.';
 const NONE_SHORT = 'No hazard or precautionary statements required.';
-const NOT_CLASSIFIED = 'Not classified as hazardous under OSHA HazCom 2024 (29 CFR 1910.1200).';
+const NOT_CLASSIFIED = 'Not classified as hazardous under OSHA 29 CFR 1910.1200.';
 const NC_TEXT = H_HEAD . ' ' . NONE_REQ . ' ' . P_HEAD . ' ' . NONE_REQ . ' ' . NOT_CLASSIFIED;
 const CLASSIFIED_TEXT = H_HEAD . ' ' . NONE_REQ . ' ' . P_HEAD . ' ' . NONE_REQ;
 

@@ -32,6 +32,9 @@ $fieldIcons = [
                 <label for="name">Template Name <span class="text-danger">*</span></label>
                 <input type="text" name="name" id="name" class="input" required maxlength="100"
                        value="<?= e($template['name'] ?? '') ?>" placeholder="e.g. OL575WR">
+                <?php if (\SDS\Services\SpanishLabel::isTemplate($template ?? [])): ?>
+                    <small class="text-muted">Keep the name <?= e(\SDS\Services\SpanishLabel::TEMPLATE_NAME) ?>: the Mexico / South America (Spanish) label on GHS Labels finds this template by its name.</small>
+                <?php endif; ?>
             </div>
             <div class="form-group">
                 <label for="description">Description</label>

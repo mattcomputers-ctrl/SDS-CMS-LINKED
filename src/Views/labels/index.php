@@ -47,7 +47,7 @@
                        pattern="\d{1,12}" maxlength="12" inputmode="numeric"
                        placeholder="123456789"
                        title="Lot number must be 1 to 12 digits">
-                <small class="text-muted">Up to 12 digits</small>
+                <small class="text-muted" id="lotHint">Up to 12 digits</small>
             </div>
 
             <div class="form-group" style="flex: 1; min-width: 180px;">
@@ -63,6 +63,13 @@
                     <?php endif; ?>
                 </select>
                 <small class="text-muted"><a href="/label-templates">Manage templates</a></small>
+                <?php if (empty($esTemplateIds) && !empty($templates)): ?>
+                    <?php /* The Mexico / South America label finds the template named OL835 (SpanishLabel::isTemplate()): say so when none has that name. */ ?>
+                    <small class="text-muted" id="esTemplateMissing" style="display: block;">
+                        Mexico / South America (Spanish) labels print on the template named <?= e(\SDS\Services\SpanishLabel::TEMPLATE_NAME) ?>, and none has that name now:
+                        rename it back to <?= e(\SDS\Services\SpanishLabel::TEMPLATE_NAME) ?> on <a href="/label-templates">Label Templates</a>.
+                    </small>
+                <?php endif; ?>
             </div>
 
             <div class="form-group" style="flex: 0 0 170px;">
@@ -82,7 +89,7 @@
                            placeholder="Unit" maxlength="10" style="flex: 0 0 70px;">
                     <?php endif; ?>
                 </div>
-                <small class="text-muted">Optional<?php if (empty($netWeightUnits)): ?> — <a href="/admin/settings">configure units</a><?php endif; ?></small>
+                <small class="text-muted" id="netWeightHint">Optional<?php if (empty($netWeightUnits)): ?> — <a href="/admin/settings">configure units</a><?php endif; ?></small>
             </div>
 
             <div class="form-group" style="flex: 0 0 120px;">
@@ -93,7 +100,59 @@
             </div>
         </div>
 
-        <div class="form-group" style="margin-top: 0.5rem;">
+        <?php /* Mexico / South America (Spanish) label: OL835 only; shown while an OL835 template is picked (owner, 2026-12-17/18). */ ?>
+        <div class="form-group" id="esBox" style="margin-top: 0.5rem; display: none;">
+            <label style="display: inline-flex; align-items: center; gap: 0.5rem; cursor: pointer;">
+                <input type="checkbox" name="es_label" id="es_label" value="1" disabled>
+                <span>Mexico / South America (Spanish)</span>
+            </label>
+            <small class="text-muted" style="display: block;">
+                OL835 only. Prints the label in Spanish for Mexico and South America: product type, importer, made in USA, product code, lot,
+                manufacturing date (from the lot number) and net contents in kg, with the GHS elements in Spanish. No Prop 65 warning, no company block, no color block.
+            </small>
+            <div id="esFields" style="display: none; margin-top: 0.5rem; padding: 0.75rem; border: 1px solid #ddd; border-radius: 4px;">
+                <?php if (empty($esAvailable)): ?>
+                    <div class="alert alert-warning" style="margin: 0;">
+                        Mexico / South America labels need migration 076 (the importer and product type lists): run <code>update.sh</code>.
+                    </div>
+                <?php else: ?>
+                <div class="form-row" style="display: flex; gap: 0.75rem; flex-wrap: wrap;">
+                    <div class="form-group" style="flex: 1; min-width: 200px;">
+                        <label for="es_product_code">Product code (CLAVE DEL PRODUCTO) <span class="text-danger">*</span></label>
+                        <select name="es_product_code" id="es_product_code" class="input" required disabled>
+                            <option value="">— Select a product first —</option>
+                        </select>
+                        <small class="text-muted" id="esCodeNote">Our code or one of its aliases, without the pack size.</small>
+                    </div>
+                    <div class="form-group" style="flex: 1; min-width: 200px;">
+                        <label for="es_product_type_id">Product type (PRODUCTO) <span class="text-danger">*</span></label>
+                        <select name="es_product_type_id" id="es_product_type_id" class="input" required disabled>
+                            <?php if (count($esProductTypes) !== 1): ?><option value="">— Select a product type —</option><?php endif; ?>
+                            <?php foreach ($esProductTypes as $pt): ?>
+                                <option value="<?= (int) $pt['id'] ?>"><?= e((string) $pt['name']) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="form-group" style="flex: 1; min-width: 240px;">
+                        <label for="es_importer_id">Importer (IMPORTADOR) <span class="text-danger">*</span></label>
+                        <select name="es_importer_id" id="es_importer_id" class="input" required disabled>
+                            <?php if (count($esImporters) !== 1): ?><option value="">— Select an importer —</option><?php endif; ?>
+                            <?php foreach ($esImporters as $imp): ?>
+                                <option value="<?= (int) $imp['id'] ?>"><?= e((string) $imp['name']) ?><?php $first = \SDS\Services\SpanishLabelLists::addressLines((string) $imp['address'])[0] ?? ''; ?><?= $first !== '' ? ' — ' . e($first) : '' ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                        <?php if (empty($esImporters)): ?><small class="text-muted">No importers yet: add one on Manage lists.</small><?php endif; ?>
+                    </div>
+                </div>
+                <small class="text-muted">
+                    <a href="/labels/es-lists">Manage lists</a> (importers and product types<?= !empty($esCanManage) ? '' : '; admins can add or remove them' ?>).
+                    Net weight: a weight in <?= e(\SDS\Services\SpanishLabel::WEIGHT_UNITS_HINT) ?>, printed in kg. The lot number gives the manufacturing date (YYMMDD...).
+                </small>
+                <?php endif; ?>
+            </div>
+        </div>
+
+        <div class="form-group" id="colorBlockGroup" style="margin-top: 0.5rem;">
             <label for="color_code">Color Block</label>
             <div style="display: flex; gap: 0.5rem; align-items: center;">
                 <span id="colorSwatch" aria-hidden="true"
@@ -108,7 +167,7 @@
         </div>
 
         <?php if (!empty($manufacturers)): ?>
-        <div class="form-group" style="margin-top: 0.5rem;">
+        <div class="form-group" id="manufacturerGroup" style="margin-top: 0.5rem;">
             <label for="manufacturer_id">Manufacturer on Label</label>
             <select name="manufacturer_id" id="manufacturer_id" class="input">
                 <option value=""><?= e($companyName) ?></option>
@@ -122,7 +181,7 @@
         </div>
         <?php endif; ?>
 
-        <div class="form-group" style="margin-top: 0.5rem;">
+        <div class="form-group" id="privateLabelGroup" style="margin-top: 0.5rem;">
             <label style="display: inline-flex; align-items: center; gap: 0.5rem; cursor: pointer;">
                 <input type="checkbox" name="private_label" id="private_label" value="1">
                 <span>Private Label?</span>
@@ -167,8 +226,8 @@
     <h3>GHS Label Elements</h3>
     <ul>
         <li><strong>Product Identifier</strong> — Product name and item code</li>
-        <li><strong>Signal Word</strong> — "DANGER" or "WARNING"</li>
-        <li><strong>Hazard and Precautionary Statements</strong> — One combined statement area: "Hazard Statements:" and the hazard statements, then on the same line "Precautionary Statements:" and the precautionary statements (prevention, response, storage, disposal). Words only, no H- or P-codes; 6 pt or larger; as many as fit, with a note to see the SDS when some do not. A template has one Hazard &amp; Precautionary Statements field for them. An older template that still has separate hazard and precautionary fields (another field is in the way) fills them as one area, hazard field first. A product with no statements, no signal word and no pictograms prints "Hazard Statements: None required. Precautionary Statements: None required.", and when it is not classified, "Not classified as hazardous under OSHA HazCom 2024 (29 CFR 1910.1200)." Not when its classification calls for statements (for example a hazard override that lists Skin Corrosion but no H-codes): the area then stays blank.</li>
+        <li><strong>Signal Word</strong> — "DANGER" or "WARNING", in bold black</li>
+        <li><strong>Hazard and Precautionary Statements</strong> — One combined statement area: "Hazard Statements:" and the hazard statements, then on the same line "Precautionary Statements:" and the precautionary statements (prevention, response, storage, disposal). Words only, no H- or P-codes; 6 pt or larger; as many as fit, with a note to see the SDS when some do not. A template has one Hazard &amp; Precautionary Statements field for them. An older template that still has separate hazard and precautionary fields (another field is in the way) fills them as one area, hazard field first. A product with no statements, no signal word and no pictograms prints "Hazard Statements: None required. Precautionary Statements: None required.", and when it is not classified, "Not classified as hazardous under OSHA 29 CFR 1910.1200." Not when its classification calls for statements (for example a hazard override that lists Skin Corrosion but no H-codes): the area then stays blank.</li>
         <li><strong>Pictograms</strong> — GHS hazard pictograms (red diamond symbols). A product with none prints "No GHS pictograms required." in their place. A classified product does not when its classification calls for a pictogram (for example a hazard override that lists Skin Corrosion but no pictogram) or uses a hazard class the system does not know, or when its hazard override has only a Signal Word (no Hazard Class and no H-Code).</li>
         <li><strong>Supplier Identification</strong> — Company name, address, and phone number</li>
         <li><strong>Lot Number</strong> — Up to 12-digit production lot identifier</li>
@@ -278,6 +337,120 @@ document.addEventListener('DOMContentLoaded', function() {
     if (unitInput) unitInput.addEventListener('input', updateTotalUnits);
 
     updateTotalUnits();
+
+    // ── Mexico / South America (Spanish) label ─────────────────────────
+    // The box shows only while an OL835 template is picked. Ticked: the
+    // three lists show (their fields are posted only then: a disabled
+    // field is not sent), the unit list keeps the weight units, the
+    // Manufacturer and Private Label fields hide (no company block on that
+    // label), the Color Block hides and is not posted (no colour block on
+    // that label, owner 2026-12-18), and the Product code list is asked for
+    // again whenever the product changes. Unticked, the form is as it
+    // always was.
+    var esTemplateIds = <?= json_encode(array_map('strval', $esTemplateIds ?? [])) ?>;
+    var esWeightUnits = <?= json_encode(array_values($esWeightUnits ?? []), JSON_UNESCAPED_UNICODE) ?>;
+    var esBox = document.getElementById('esBox');
+    var esCheck = document.getElementById('es_label');
+    var esFields = document.getElementById('esFields');
+    var esCode = document.getElementById('es_product_code');
+    var esCodeNote = document.getElementById('esCodeNote');
+    var mfgGroup = document.getElementById('manufacturerGroup');
+    var plGroup = document.getElementById('privateLabelGroup');
+    var colorGroup = document.getElementById('colorBlockGroup');
+    var netHint = document.getElementById('netWeightHint');
+    var lotHint = document.getElementById('lotHint');
+    var netHintHtml = netHint ? netHint.innerHTML : '';
+    var lotHintText = lotHint ? lotHint.textContent : '';
+    var unitSelect = (unitInput && unitInput.tagName === 'SELECT') ? unitInput : null;
+    var allUnits = unitSelect ? Array.prototype.map.call(unitSelect.options, function(o) { return o.value; }) : [];
+    var unitsFiltered = false;
+    var codesRequest = 0;
+
+    function isOl835() {
+        return !!templateSelect && esTemplateIds.indexOf(String(templateSelect.value)) !== -1;
+    }
+    function setFieldsDisabled(group, disabled) {
+        if (!group) return;
+        Array.prototype.forEach.call(group.querySelectorAll('input, select, textarea'), function(el) { el.disabled = disabled; });
+    }
+    function fillUnits(list, keep) {
+        unitSelect.innerHTML = '';
+        list.forEach(function(u) { unitSelect.add(new Option(u, u)); });
+        if (keep && list.indexOf(keep) !== -1) unitSelect.value = keep;
+    }
+    function loadCodes() {
+        if (!esCode) return;
+        var fg = fgIdInput ? fgIdInput.value : '';
+        var rc = resaleInput ? resaleInput.value : '';
+        var keep = esCode.value;
+        var req = ++codesRequest;
+        if (!fg && !rc) {
+            esCode.innerHTML = '<option value="">— Select a product first —</option>';
+            return;
+        }
+        esCode.innerHTML = '<option value="">Loading…</option>';
+        var q = 'finished_good_id=' + encodeURIComponent(fg) + '&resale_code=' + encodeURIComponent(rc) + '&label_source=' + encodeURIComponent(sourceInput ? sourceInput.value : '');
+        fetch('/labels/es-codes?' + q, { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+            .then(function(r) { return r.json(); })
+            .then(function(d) {
+                if (req !== codesRequest) return;
+                esCode.innerHTML = '';
+                if (!d.ok) {
+                    esCode.add(new Option('— ' + (d.message || 'No codes') + ' —', ''));
+                    if (esCodeNote) esCodeNote.textContent = d.message || '';
+                    return;
+                }
+                d.codes.forEach(function(c, i) { esCode.add(new Option(c + (i === 0 ? ' (our code)' : ' (alias)'), c)); });
+                if (keep && d.codes.indexOf(keep) !== -1) esCode.value = keep;
+                if (esCodeNote) esCodeNote.textContent = d.codes.length > 1
+                    ? 'Our code first, then its ' + (d.codes.length - 1) + ' alias code' + (d.codes.length > 2 ? 's' : '') + ', without the pack size.'
+                    : 'This product has no aliases: our code, without the pack size.';
+            })
+            .catch(function() {
+                if (req !== codesRequest) return;
+                esCode.innerHTML = '<option value="">— Could not load the codes —</option>';
+            });
+    }
+    function applySpanish() {
+        if (!esBox) return;
+        var on = !!(esCheck && esCheck.checked && isOl835());
+        if (esFields) esFields.style.display = on ? '' : 'none';
+        setFieldsDisabled(esFields, !on);
+        if (mfgGroup) { mfgGroup.style.display = on ? 'none' : ''; setFieldsDisabled(mfgGroup, on); }
+        if (plGroup) { plGroup.style.display = on ? 'none' : ''; setFieldsDisabled(plGroup, on); }
+        if (colorGroup) { colorGroup.style.display = on ? 'none' : ''; setFieldsDisabled(colorGroup, on); }
+        if (unitSelect) {
+            if (on && !unitsFiltered && esWeightUnits.length > 0) {
+                fillUnits(esWeightUnits, unitSelect.value);
+                unitsFiltered = true;
+            } else if (!on && unitsFiltered) {
+                fillUnits(allUnits, unitSelect.value);
+                unitsFiltered = false;
+            }
+        }
+        if (weightInput) weightInput.required = on;
+        if (netHint) {
+            if (on) netHint.textContent = 'Required: a weight (' + <?= json_encode(\SDS\Services\SpanishLabel::WEIGHT_UNITS_HINT) ?> + '), printed in kg';
+            else netHint.innerHTML = netHintHtml;
+        }
+        if (lotHint) lotHint.textContent = on ? 'YYMMDD and the sequence (9 or 10 digits)' : lotHintText;
+        if (on) loadCodes();
+        updateTotalUnits();
+    }
+    function syncTemplateBox() {
+        if (!esBox || !esCheck) return;
+        var show = isOl835();
+        esBox.style.display = show ? '' : 'none';
+        esCheck.disabled = !show;
+        if (!show) esCheck.checked = false;
+        applySpanish();
+    }
+    if (esCheck) esCheck.addEventListener('change', applySpanish);
+    if (templateSelect) templateSelect.addEventListener('change', syncTemplateBox);
+    if (productSelect) productSelect.addEventListener('change', function() {
+        if (esCheck && esCheck.checked && isOl835()) loadCodes();
+    });
+    syncTemplateBox();
 });
 </script>
 

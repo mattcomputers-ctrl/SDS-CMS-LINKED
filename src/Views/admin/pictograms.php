@@ -1,6 +1,6 @@
 <?php include dirname(__DIR__) . '/layouts/main.php'; ?>
 
-<p class="text-muted mb-1">Upload custom pictogram images for GHS hazard, PPE, and regulatory pictograms used on SDS documents. Accepted formats: PNG, JPG, GIF. Max 2 MB each. Revert to the default image at any time.</p>
+<p class="text-muted mb-1">Upload custom pictogram images for GHS hazard, PPE, and regulatory pictograms used on SDS documents and GHS labels. Accepted formats: PNG, JPG, GIF. Max 2 MB and 25 megapixels each. Revert to the default image at any time. Published SDSs keep the pictograms they were published with until they are next published.</p>
 
 <div class="pictogram-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 1rem; margin-top: 1rem;">
     <?php foreach ($items as $item): ?>

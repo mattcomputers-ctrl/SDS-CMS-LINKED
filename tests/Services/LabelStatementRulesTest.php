@@ -57,9 +57,9 @@
  *   S9 (owner, 2026-12-17) No statements at all, and no signal word or
  *      pictogram: rule e. "Hazard Statements: None required. Precautionary
  *      Statements: None required." (headings bold), then "Not classified as
- *      hazardous under OSHA HazCom 2024 (29 CFR 1910.1200)." for a product
- *      that is not classified, or the two "None required." alone for a
- *      classified product whose hazard classes have no label elements
+ *      hazardous under OSHA 29 CFR 1910.1200." (owner, 2026-12-18) for a
+ *      product that is not classified, or the two "None required." alone
+ *      for a classified product whose hazard classes have no label elements
  *      (Type G, under its GHS and OSHA names too: "Self-reactive
  *      chemicals"); content chosen at 6 pt (that, without the OSHA sentence,
  *      "No hazard or precautionary statements required.", nothing), sized
@@ -167,7 +167,7 @@ const P_NONE = 'See SDS for precautionary statements and more information.';
 // Owner, 2026-12-17 (S9): no statements.
 const NONE_REQ = 'None required.';
 const NONE_SHORT = 'No hazard or precautionary statements required.';
-const NOT_CLASSIFIED = 'Not classified as hazardous under OSHA HazCom 2024 (29 CFR 1910.1200).';
+const NOT_CLASSIFIED = 'Not classified as hazardous under OSHA 29 CFR 1910.1200.';
 const MIN_PT = 6.0;
 const STEP = 0.25;
 const NOTE_MIN_PT = 1.0;
@@ -1184,7 +1184,7 @@ check($text($r) === P_NONE, 'S4d fields too small: "See SDS for precautionary st
 check($all['OL800WX']['none']['runs'] === [] && $all['legacy-big']['none']['runs'] === [],
     'no statements at all on a label with a signal word and pictograms: nothing printed, no headings (S9: "None required" would contradict them)');
 // S9 (owner, 2026-12-17): the owner's wording, hand-written.
-$ncText = 'Hazard Statements: None required. Precautionary Statements: None required. Not classified as hazardous under OSHA HazCom 2024 (29 CFR 1910.1200).';
+$ncText = 'Hazard Statements: None required. Precautionary Statements: None required. Not classified as hazardous under OSHA 29 CFR 1910.1200.';
 $s9Bad = [];
 foreach (['OL575WR', 'OL800WX', 'OL2097WR', 'OL835', 'legacy-big', 'legacy-small', 'legacy-small-pl', 'SIDE', 'COLUMNS', 'ONLYP', 'REVERSEDGAP', 'STMTOLD'] as $layout) {
     $r = $all[$layout]['nohaz'];

@@ -119,10 +119,11 @@ class GHSStatements
      * GHS container labels (owner 2026-12-15: a code without words must not
      * vanish): subCodeHText(). Keyed by the code as GHS writes it: the case
      * of the letters is part of the code (H360FD "May damage ... May
-     * damage", H360Fd "May damage ... Suspected of damaging"). English
-     * only, and not looked up by hText(), so the SDS keeps its own handling
-     * of sub-codes (the base code's text, SDSGenerator #64) in every
-     * language.
+     * damage", H360Fd "May damage ... Suspected of damaging"). Not looked
+     * up by hText(), so the SDS keeps its own handling of sub-codes (the
+     * base code's text, SDSGenerator #64) in every language; the other
+     * languages' texts are in ghs_{lang}.php h_sub_statements (labels
+     * only).
      */
     private const H_SUB_STATEMENTS = [
         'H350i'  => 'May cause cancer by inhalation',
@@ -346,20 +347,25 @@ class GHSStatements
     }
 
     /**
-     * English text of a sub-coded H-statement (H_SUB_STATEMENTS): the code as
-     * given, else the one sub-code that reads the same upper-cased ('H350I'
-     * -> H350i; 'H360FD' is H360FD itself). '' for any other code.
+     * Text of a sub-coded H-statement: in English H_SUB_STATEMENTS, in
+     * another language the h_sub_statements of templates/translations/
+     * ghs_{lang}.php (the same codes; used by the Mexico / South America
+     * label, review 2026-12-18; the SDS keeps its own handling). The code
+     * as given, else the one sub-code that reads the same upper-cased
+     * ('H350I' -> H350i; 'H360FD' is H360FD itself). '' for any other code,
+     * and in a language that has no text for it.
      */
-    public static function subCodeHText(string $code): string
+    public static function subCodeHText(string $code, string $lang = 'en'): string
     {
+        $texts = $lang === 'en' ? self::H_SUB_STATEMENTS : (self::loadTranslation($lang)['h_sub_statements'] ?? []);
         $code = trim($code);
-        if (isset(self::H_SUB_STATEMENTS[$code])) {
-            return self::H_SUB_STATEMENTS[$code];
+        if (isset($texts[$code])) {
+            return (string) $texts[$code];
         }
         $upper = strtoupper($code);
         $match = '';
-        foreach (self::H_SUB_STATEMENTS as $sub => $text) {
-            if (strtoupper($sub) === $upper) {
+        foreach ($texts as $sub => $text) {
+            if (strtoupper((string) $sub) === $upper) {
                 if ($match !== '') {
                     return '';
                 }

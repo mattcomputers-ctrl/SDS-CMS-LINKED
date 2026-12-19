@@ -26,13 +26,26 @@
  *      engines (the labels' size and the minimum), never at TCPDF 7's 4 pt
  *      floor, inside the label's inner width and above the supplier line;
  *      each pictogram embedded once at no more than 300 dpi, sheet under
- *      60 KB; the six pictograms print.
+ *      60 KB; the six pictograms print (each image read back from the PDF:
+ *      a default pictogram has its red border and black symbol; one
+ *      uploaded on /admin/pictograms, as on the production server, is that
+ *      upload, PictogramHelper::pdfImage(), which the labels print; a
+ *      missing or blank one fails).
  *   f. Reports: footer page numbers read "1 / N" (TCPDF 7's English
  *      defaults print "page 1 / N"); Ross detail rows with wrapped
  *      descriptions stay inside their row.
  *   g. Fonts and files: K_PATH_FONTS is resources/fonts/tcpdf on TCPDF 7, and
  *      a render works with /tmp as the working directory (cron, bulk publish
- *      workers), pictograms included (K_ALLOWED_PATHS).
+ *      workers), pictograms included (K_ALLOWED_PATHS), with no PHP
+ *      warning; the six Section 2 pictograms print (red border and black
+ *      symbol; a missing one fails).
+ *
+ * Uploaded pictograms: the SDS prints an upload's own file
+ * (PictogramHelper::getPngPath(), as it always has; PictogramUploadTest.php
+ * checks that), so every check but e. reads the uploads from an empty folder
+ * (PictogramHelper::useUploadDir()) and checks the default pictograms,
+ * whatever is on /admin/pictograms on the server it runs on; e. checks the
+ * labels with the real uploads.
  *
  * TCPDF 7 only checks are listed as "skip" on TCPDF 6 (the fix does not
  * apply there: TCPDF 6 keeps its output); every other check runs on both.
@@ -58,6 +71,7 @@ require_once $basePath . '/tests/Support/SdsFixture.php';
 use SDS\Services\LabelPDFService;
 use SDS\Services\PDFService;
 use SDS\Services\PdfTextMetrics;
+use SDS\Services\PictogramHelper;
 use SDS\Services\ReportPDFService;
 use SDS\Services\SDSTcpdf;
 use SDS\Services\TranslationService;
@@ -100,6 +114,17 @@ function skip(string $label, string $why): void
 
 $tcpdf7 = PdfTextMetrics::isTcpdf7();
 echo 'Engine: ' . ($tcpdf7 ? 'TCPDF 7 (tc-lib-pdf facade)' : 'TCPDF 6') . "\n\n";
+
+// No uploaded pictograms but in e.: uploads are read from an empty folder,
+// so the SDS checks run against the default pictograms whatever has been
+// uploaded on /admin/pictograms (public/uploads/pictograms is not touched).
+$noUploads = sys_get_temp_dir() . '/tcpdf7-layout-no-uploads-' . getmypid();
+@mkdir($noUploads, 0777, true);
+PictogramHelper::useUploadDir($noUploads);
+register_shutdown_function(static function () use ($noUploads): void {
+    PictogramHelper::useUploadDir(null);
+    @rmdir($noUploads);
+});
 
 // ---------------------------------------------------------------------
 //  Helpers
@@ -390,6 +415,7 @@ foreach ([
 
 // ---------------------------------------------------------------------
 echo "\ne. GHS labels (legacy big / small sheets)\n";
+PictogramHelper::useUploadDir(null);   // the labels with the real uploads, if any
 $specs = [   // LabelPDFService::LABELS + renderLabel() padding and pictogram size
     'small' => ['w' => 63.5, 'h' => 39.6875, 'cols' => 3, 'rows' => 6, 'ml' => 9.525, 'mt' => 12.7, 'hs' => 3.175, 'vs' => 3.175, 'pad' => 1.0, 'picto' => 5.0],
     'big'   => ['w' => 95.25, 'h' => 61.9125, 'cols' => 2, 'rows' => 4, 'ml' => 11.1125, 'mt' => 11.1125, 'hs' => 3.175, 'vs' => 3.175, 'pad' => 1.5, 'picto' => 7.0],
@@ -427,6 +453,80 @@ $redAndBlack = static function (?string $png): bool {
     // The red diamond border and the black symbol of a GHS pictogram.
     return $red >= 0.03 * $seen && $dark >= 0.01 * $seen;
 };
+// RGB of an image (GD-readable bytes) shrunk to 16 x 16 on white.
+$thumb = static function (string $data): ?array {
+    $im = @imagecreatefromstring($data);
+    if ($im === false) {
+        return null;
+    }
+    $t = imagecreatetruecolor(16, 16);
+    imagefill($t, 0, 0, (int) imagecolorallocate($t, 255, 255, 255));
+    imagecopyresampled($t, $im, 0, 0, 0, 0, 16, 16, imagesx($im), imagesy($im));
+    $v = [];
+    for ($y = 0; $y < 16; $y++) {
+        for ($x = 0; $x < 16; $x++) {
+            $c = imagecolorat($t, $x, $y);
+            array_push($v, ($c >> 16) & 0xFF, ($c >> 8) & 0xFF, $c & 0xFF);
+        }
+    }
+    return $v;
+};
+/**
+ * Whether the image object $png (PdfText::imagePng()) printed as pictogram
+ * $code: the upload the labels print for it when one is on
+ * /admin/pictograms (PictogramHelper::pdfImage(); the same picture, within
+ * the resampling: mean difference under 16 of 255 at 16 x 16, and not
+ * blank), else the default GHS pictogram (red border, black symbol; also
+ * for an upload pdfImage() cannot print, too large or damaged, for which it
+ * gives the default and logs why). An upload is never taken for a GHS
+ * pictogram: it may be any picture.
+ */
+$printsAs = static function (?string $png, string $code) use ($redAndBlack, $thumb): bool {
+    $src = PictogramHelper::pdfImage($code);
+    if (!PictogramHelper::hasCustomUpload($code) || (!str_starts_with($src, '@') && $src !== PictogramHelper::getPngPath($code))) {
+        return $redAndBlack($png);
+    }
+    $want = $thumb(str_starts_with($src, '@') ? substr($src, 1) : (string) @file_get_contents($src));
+    $got = $png === null ? null : $thumb($png);
+    if ($want === null || $got === null || min($got) > 235) {
+        return false;
+    }
+    $diff = 0;
+    foreach ($got as $i => $v) {
+        $diff += abs($v - $want[$i]);
+    }
+    return $diff / count($got) < 16;
+};
+/**
+ * The pictograms printed of $codes on placements $row (one label's images
+ * in drawing order, one per code that has an image): the number of
+ * placements whose image prints as their code ($printsAs).
+ * Counted per placement, not per image object: codes with the same upload
+ * (the same picture uploaded twice) share one image object, and each of
+ * them prints.
+ *
+ * @param list<array{obj:int}> $row
+ */
+$printedCount = static function (PdfText $doc, array $row, array $codes) use ($printsAs): int {
+    $codes = array_values(array_filter($codes, static fn(string $c): bool => PictogramHelper::pdfImage($c) !== ''));
+    $seen = [];
+    $n = 0;
+    foreach ($row as $i => $im) {
+        $code = $codes[$i] ?? '';
+        if ($code !== '') {
+            $n += (int) ($seen[$im['obj'] . '|' . $code] ??= $printsAs($doc->imagePng($im['obj']), $code));
+        }
+    }
+    return $n;
+};
+/**
+ * The number of image objects $codes print with: one per different image
+ * (PictogramHelper::pdfImage()); codes with the same upload share one.
+ */
+$imageCount = static fn(array $codes): int => count(array_unique(array_filter(array_map(
+    static fn(string $c): string => PictogramHelper::pdfImage($c),
+    $codes
+), static fn(string $src): bool => $src !== '')));
 foreach ($variants as $name => [$size, $data, $lot, $net, $sizeExpect]) {
     $s     = $specs[$size];
     $qty   = $s['cols'] * $s['rows'];
@@ -493,16 +593,15 @@ foreach ($variants as $name => [$size, $data, $lot, $net, $sizeExpect]) {
             $dpiOk = $dpiOk && abs($im['w'] - $s['picto']) < 0.01 && abs($im['h'] - $s['picto']) < 0.01 && $im['pw'] <= $maxPx && $im['ph'] <= $maxPx && isset($objects[$im['obj']]);
         }
     }
-    check(count($perLabel) === $qty && array_unique($perLabel) === [$pictos] && count($objects) === $pictos,
-        "{$name}: {$pictos} pictograms on every label, each embedded once ({$pictos} image objects)", ['per label' => array_unique($perLabel), 'objects' => count($objects)]);
+    $images = $imageCount($data['sections'][2]['pictograms']);
+    check(count($perLabel) === $qty && array_unique($perLabel) === [$pictos] && count($objects) === $images,
+        "{$name}: {$pictos} pictograms on every label, each embedded once ({$images} image objects)", ['per label' => array_unique($perLabel), 'objects' => count($objects)]);
     check($dpiOk, "{$name}: pictograms {$s['picto']} mm at <= 300 dpi (<= {$maxPx} px)", array_map(static fn(array $o): string => "{$o['pw']}x{$o['ph']}", $objects));
     check(strlen($bytes) < 60000, "{$name}: label sheet under 60 KB", strlen($bytes));
-    $printed = 0;
-    foreach (array_keys($objects) as $num) {
-        $printed += (int) $redAndBlack($doc->imagePng($num));
-    }
-    check($printed === $pictos, "{$name}: the {$pictos} pictograms print (red border and black symbol in every image)", $printed);
+    $printed = $printedCount($doc, $placed[0] ?? [], $data['sections'][2]['pictograms']);
+    check($printed === $pictos, "{$name}: the {$pictos} pictograms print (each image the default pictogram, red border and black symbol, or the upload)", $printed);
 }
+PictogramHelper::useUploadDir($noUploads);
 
 // ---------------------------------------------------------------------
 echo "\nf. Reports\n";
@@ -617,6 +716,11 @@ $cwd = (string) getcwd();
 $tmp = is_dir('/tmp') ? '/tmp' : sys_get_temp_dir();
 $sdsBytes = $lblBytes = '';
 $renderCwd = '';
+$renderWarnings = [];
+set_error_handler(static function (int $no, string $msg) use (&$renderWarnings): bool {
+    $renderWarnings[] = $msg;
+    return true;
+});
 try {
     chdir($tmp);
     $renderCwd = (string) getcwd();
@@ -626,7 +730,9 @@ try {
     check(false, "render with the working directory {$tmp} threw " . get_class($e) . ': ' . $e->getMessage());
 } finally {
     chdir($cwd);
+    restore_error_handler();
 }
+check($renderWarnings === [], 'the SDS and the label render without a PHP warning (libpng, GD, TCPDF)', array_slice($renderWarnings, 0, 3));
 check(realpath($renderCwd) === realpath($tmp) && realpath($tmp) !== realpath($basePath . '/public'), "rendered with {$tmp} as the working directory", $renderCwd);
 if ($sdsBytes !== '' && $lblBytes !== '') {
     $sDoc = PdfText::fromString($sdsBytes);
@@ -634,7 +740,9 @@ if ($sdsBytes !== '' && $lblBytes !== '') {
     sort($fonts);
     check(str_contains($sDoc->text(1), 'SAFETY DATA SHEET') && str_contains($sDoc->text(1), 'Hand Protection:') && $fonts === ['Helvetica', 'Helvetica-Bold', 'Helvetica-Oblique'],
         'SDS text set in the core Helvetica fonts', $fonts);
-    // Section 2 pictogram row: six 14 mm images on one line of page 1.
+    // Section 2 pictogram row: six 14 mm images on one line of page 1, each
+    // the default pictogram (no uploads read here); one missing is a row of
+    // five.
     $row = array_values(array_filter($sDoc->images(1), static fn(array $i): bool => abs($i['w'] - 14) < 0.01 && abs($i['h'] - 14) < 0.01));
     $printed = 0;
     foreach (array_unique(array_column($row, 'obj')) as $num) {

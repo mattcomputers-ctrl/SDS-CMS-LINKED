@@ -36,10 +36,10 @@ use SDS\Models\LabelTemplate;
  * error"): no pictograms, "No GHS pictograms required." in the pictogram
  * field (pictogramNoteLayout()); no statements, "Hazard Statements: None
  * required. Precautionary Statements: None required." and, for a product
- * that is not classified, "Not classified as hazardous under OSHA HazCom
- * 2024 (29 CFR 1910.1200)." (noStatementsLayout()). Never where the
- * product's classification carries label elements (lead decision,
- * 2026-12-17; pictogramNoteApplies(), noStatementsTail()).
+ * that is not classified, "Not classified as hazardous under OSHA 29 CFR
+ * 1910.1200." (noStatementsLayout(); owner, 2026-12-18: no "HazCom 2024").
+ * Never where the product's classification carries label elements (lead
+ * decision, 2026-12-17; pictogramNoteApplies(), noStatementsTail()).
  */
 class LabelPDFService
 {
@@ -100,10 +100,66 @@ class LabelPDFService
      */
     private const NONE_REQUIRED = 'None required.';
     private const NONE_SHORT = 'No hazard or precautionary statements required.';
-    private const NOT_CLASSIFIED = 'Not classified as hazardous under OSHA HazCom 2024 (29 CFR 1910.1200).';
+    private const NOT_CLASSIFIED = 'Not classified as hazardous under OSHA 29 CFR 1910.1200.';
 
     /** The pictogram field of a label with no pictograms; legacy sheets: where the pictograms go (owner, 2026-12-17). */
     private const NO_PICTOGRAMS = 'No GHS pictograms required.';
+
+    /**
+     * The fixed words of the statement area and the pictogram note in the
+     * language the label prints in: these English constants, except on the
+     * Mexico / South America label (generateSpanishFromTemplate():
+     * SpanishLabel::texts(), templates/translations/es.php). 'lang' is the
+     * language of the statement texts' fallback words (statementWords()).
+     *
+     * @var array<string,string>
+     */
+    private array $texts = [
+        'lang'           => 'en',
+        'h_heading'      => self::H_HEADING,
+        'p_heading'      => self::P_HEADING,
+        'h_note_more'    => self::H_NOTE_MORE,
+        'h_note_none'    => self::H_NOTE_NONE,
+        'p_note_more'    => self::P_NOTE_MORE,
+        'p_note_none'    => self::P_NOTE_NONE,
+        'none_required'  => self::NONE_REQUIRED,
+        'none_short'     => self::NONE_SHORT,
+        'not_classified' => self::NOT_CLASSIFIED,
+        'no_pictograms'  => self::NO_PICTOGRAMS,
+    ];
+
+    /**
+     * Fields of the Mexico / South America label (owner, 2026-12-17/18;
+     * generateSpanishFromTemplate()), in percent of the label inside its
+     * 1 mm padding, as template fields are. Designed for the OL835 label
+     * (6" x 1.5": 150.4 x 36.1 mm inside): the header (PRODUCTO, IMPORTADOR,
+     * HECHO EN, CLAVE DEL PRODUCTO, LOTE, FECHA DE FABRICACIÓN, CONTENIDO EN
+     * KGS) on the left, full height; the signal word and the pictograms in a
+     * column in the middle, the pictograms down to the foot of the label;
+     * the statements on the right, full height (the room the Prop 65
+     * warning and the supplier block take on the English label). A thin
+     * rule in each gap. No colour block (owner, 2026-12-18: "Leave out the
+     * color box on the spanish label"; its room, 86-100% of the middle
+     * column, went to the pictograms). Its own layout, not a template row:
+     * the OL835 template row and every other template are left as they are.
+     */
+    private const SPANISH_LAYOUT = [
+        'header'      => ['x' => 0,  'y' => 0,  'width' => 36, 'height' => 100],
+        'signal_word' => ['x' => 37, 'y' => 0,  'width' => 15, 'height' => 12],
+        'pictograms'  => ['x' => 37, 'y' => 13, 'width' => 15, 'height' => 87],
+        'statements'  => ['x' => 53, 'y' => 0,  'width' => 47, 'height' => 100],
+    ];
+
+    /** x (percent) of the thin vertical rules between the Spanish label's columns. */
+    private const SPANISH_RULES = [36.5, 52.5];
+
+    /**
+     * Largest pictogram (mm) on the Spanish label: 10 mm as on template
+     * labels (renderPictogramsField()) until the colour block left the
+     * label (2026-12-18); 11 mm since, two of which still fit side by side
+     * in the middle column of OL835 (22.6 mm).
+     */
+    private const SPANISH_PICTOGRAM_MAX = 11.0;
 
     /**
      * Advance widths (1/1000 em) of Helvetica and Helvetica-Bold for the
@@ -388,6 +444,483 @@ class LabelPDFService
         }
 
         return $pdf->Output('', 'S');
+    }
+
+    /**
+     * The Mexico / South America label (owner, 2026-12-17/18): all its words
+     * in Spanish, on the sheet of $template (OL835: size, columns, rows,
+     * margins and spacing read from the row, so a printer alignment change
+     * to OL835 carries over), with its own field layout (SPANISH_LAYOUT; the
+     * OL835 row's fields are not used and not changed). $quantity labels,
+     * the sheet filled as generateFromTemplate() fills it.
+     *
+     * $sdsData is the product's SDS data in Spanish (SDSGenerator::generate()
+     * / generateForResaleRawMaterial() with 'es'): the signal word, the
+     * pictograms and the hazard and precautionary statements exactly as the
+     * Spanish SDS's Section 2 prints them, laid out by the statement area
+     * rules of the English labels (statementLayout(): words only, as many
+     * as fit at 6 pt or more, "Consulte la HDS ..." for the rest; a code
+     * without words takes its Spanish text, localStatementWords()), with
+     * the Spanish headings and notes (SpanishLabel::texts()). No pictograms:
+     * "No se requieren pictogramas SGA."; no statements: "Indicaciones de
+     * Peligro: No se requieren. Consejos de Prudencia: No se requieren." and,
+     * not classified, the not-classified sentence (as the English labels,
+     * pictogramNoteApplies(), noStatementsTail()). No Prop 65 warning
+     * (California only), no product name, no supplier block: the importer
+     * is the company named on the label. No colour block either, whatever
+     * colour the page has picked (owner, 2026-12-18); the page hides its
+     * Color Block list while the Mexico / South America box is ticked.
+     *
+     * $header (all printed as given; the caller validated them):
+     *   product_type      PRODUCTO
+     *   importer_name     IMPORTADOR (first line)
+     *   importer_address  the importer's address, one printed line per line
+     *   product_code      CLAVE DEL PRODUCTO (without its pack size)
+     *   lot               LOTE
+     *   manufacture_date  FECHA DE FABRICACIÓN (DD/MM/AAAA)
+     *   net_kg            CONTENIDO EN KGS
+     * HECHO EN: EUA is fixed. The header fits its field from the template's
+     * default size down to 6 pt; an importer too long for that prints
+     * smaller on its own, the other header lines keeping 6 pt
+     * (spanishHeaderLayout()).
+     *
+     * @param array<string,string> $header
+     */
+    public function generateSpanishFromTemplate(array $sdsData, array $template, int $quantity, array $header): string
+    {
+        // The Spanish words for this label only: the service's own (English)
+        // words come back afterwards, also on an exception, so an English
+        // label from the same service prints English (review 2026-12-18).
+        $saved = $this->texts;
+        $es = SpanishLabel::texts();
+        foreach (array_keys($this->texts) as $k) {
+            $this->texts[$k] = $es[$k];
+        }
+        try {
+            return $this->renderSpanishSheets($sdsData, $template, $quantity, $header, $es);
+        } finally {
+            $this->texts = $saved;
+        }
+    }
+
+    /**
+     * generateSpanishFromTemplate() with the Spanish words in place: the
+     * sheets of $quantity labels.
+     *
+     * @param array<string,string> $header
+     * @param array<string,string> $es SpanishLabel::texts()
+     */
+    private function renderSpanishSheets(array $sdsData, array $template, int $quantity, array $header, array $es): string
+    {
+        $labelW = (float) $template['label_width'];
+        $labelH = (float) $template['label_height'];
+        $cols   = max(1, (int) $template['cols']);
+        $rows   = max(1, (int) $template['rows']);
+        $mLeft  = (float) $template['margin_left'];
+        $mTop   = (float) $template['margin_top'];
+        $hSpace = (float) $template['h_spacing'];
+        $vSpace = (float) $template['v_spacing'];
+        $defaultFont = (float) $template['default_font_size'];
+        $labelsPerSheet = $cols * $rows;
+
+        $section2 = $sdsData['sections'][2] ?? [];
+        $hazard   = $sdsData['hazard_result'] ?? [];
+
+        // The signal word as the Spanish SDS words it ("Peligro", "Atención");
+        // an English one (a sheet not generated in Spanish) is translated
+        // the same way (GHSStatements::signalWord()). Printed black, as on
+        // the English labels (owner, 2026-12-18: "DANGER shouldn't be in red.
+        // Let's just keep it in black so it's less scary.").
+        $signalWord = $section2['signal_word'] ?? $hazard['signal_word'] ?? null;
+        $signalWord = trim((string) GHSStatements::signalWord($signalWord === null ? null : (string) $signalWord, SpanishLabel::LANGUAGE));
+
+        $pictograms    = $section2['pictograms'] ?? $hazard['pictograms'] ?? [];
+        $hStatements   = self::labelHazardStatements($section2, $hazard);
+        $pStatements   = $section2['p_statements'] ?? $hazard['p_statements'] ?? [];
+        $noStatements  = self::noStatementsTail($section2, $hazard, $signalWord !== '' ? $signalWord : null, $pictograms);
+        if ($noStatements === self::NOT_CLASSIFIED) {
+            $noStatements = $this->texts['not_classified'];
+        }
+        $pictogramNote = self::pictogramNoteApplies($section2, $hazard, $pictograms);
+
+        $pdf = new \TCPDF('P', 'mm', 'LETTER', true, 'UTF-8', false);
+        $pdf->SetCreator('SDS System');
+        $pdf->SetTitle(str_replace(':code', (string) ($header['product_code'] ?? ''), $es['pdf_title']));
+        $pdf->setPrintHeader(false);
+        $pdf->setPrintFooter(false);
+        $pdf->SetMargins(0, 0, 0);
+        $pdf->SetAutoPageBreak(false, 0);
+
+        $paragraphs = self::spanishHeaderParagraphs($es, $header);
+        for ($i = 0; $i < $quantity; $i++) {
+            $posOnSheet = $i % $labelsPerSheet;
+            if ($posOnSheet === 0) {
+                $pdf->AddPage();
+            }
+            $x = $mLeft + ($posOnSheet % $cols) * ($labelW + $hSpace);
+            $y = $mTop + intdiv($posOnSheet, $cols) * ($labelH + $vSpace);
+            $this->renderSpanishLabel(
+                $pdf, $x, $y, $labelW, $labelH, $defaultFont, $paragraphs,
+                $signalWord, $pictograms, $hStatements, $pStatements,
+                $noStatements, $pictogramNote
+            );
+        }
+
+        return $pdf->Output('', 'S');
+    }
+
+    /**
+     * Where each field of the Spanish label goes on a label at $labelX,
+     * $labelY (mm): SPANISH_LAYOUT placed as template fields are placed
+     * (renderTemplateLabel(): percent of the label inside its 1 mm padding).
+     *
+     * @return array<string,array{x:float,y:float,w:float,h:float}>
+     */
+    public static function spanishFieldRects(float $labelX, float $labelY, float $labelW, float $labelH): array
+    {
+        $pad = 1.0;
+        $out = [];
+        foreach (self::SPANISH_LAYOUT as $field => $pos) {
+            $out[$field] = [
+                'x' => $labelX + $pad + ($pos['x'] / 100) * ($labelW - 2 * $pad),
+                'y' => $labelY + $pad + ($pos['y'] / 100) * ($labelH - 2 * $pad),
+                'w' => ($pos['width'] / 100) * ($labelW - 2 * $pad),
+                'h' => ($pos['height'] / 100) * ($labelH - 2 * $pad),
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * One Spanish label (generateSpanishFromTemplate()): the header, the
+     * statement area, the signal word, the pictograms (or the note that none
+     * are required) and the thin rules between the columns. No colour block
+     * (owner, 2026-12-18).
+     *
+     * @param list<list<array{0:string,1:string}>> $paragraphs spanishHeaderParagraphs()
+     */
+    private function renderSpanishLabel(
+        \TCPDF $pdf,
+        float $labelX, float $labelY, float $labelW, float $labelH, float $defaultFont,
+        array $paragraphs, string $signalWord, array $pictograms,
+        array $hStatements, array $pStatements, ?string $noStatements, bool $pictogramNote
+    ): void {
+        $pad = 1.0;
+        $f = self::spanishFieldRects($labelX, $labelY, $labelW, $labelH);
+
+        $hf = $f['header'];
+        $header = $this->spanishHeaderLayout($pdf, $paragraphs, $hf['w'], $hf['h'], $defaultFont);
+        foreach ($header['blocks'] as $block) {
+            if ($block['lines'] !== []) {
+                $this->drawLines($pdf, [['x' => $hf['x'], 'y' => $hf['y'] + $block['top'], 'w' => $hf['w'], 'h' => $hf['h'] - $block['top']]],
+                    ['size' => $block['size'], 'lines' => $block['lines']]);
+            }
+        }
+
+        $statementFrames = [$f['statements']];
+        $this->renderStatementArea($pdf, $statementFrames, $defaultFont, $hStatements, $pStatements, $noStatements);
+
+        if ($signalWord !== '') {
+            $sw = $f['signal_word'];
+            $word = mb_strtoupper($signalWord, 'UTF-8');
+            $size = $this->fitFontSize($pdf, $word, $sw['w'], $sw['h'], min($defaultFont + 2, 14), 'B');
+            $pdf->SetFont('helvetica', 'B', $size);
+            $pdf->SetTextColor(0, 0, 0);
+            $pdf->SetXY($sw['x'], $sw['y']);
+            $pdf->Cell($sw['w'], $sw['h'], $word, 0, 0, 'C', false, '', 0, false, 'T', 'C');
+        }
+
+        $pf = $f['pictograms'];
+        if ($pictogramNote) {
+            $noteSize = $this->pictogramNoteSize($pdf, $statementFrames, $defaultFont, $hStatements, $pStatements, $noStatements);
+            $note = $this->pictogramNoteLayout($pdf, $pf['w'], $pf['h'], $noteSize);
+            if ($note !== null) {
+                $this->drawLines($pdf, [$pf], $note, true, true);
+            }
+        } else {
+            $this->renderPictogramsFitted($pdf, $pf['x'], $pf['y'], $pf['w'], $pf['h'], $pictograms);
+        }
+
+        $pdf->SetLineWidth(0.2);
+        $pdf->SetDrawColor(0, 0, 0);
+        foreach (self::SPANISH_RULES as $xPct) {
+            $rx = $labelX + $pad + ($xPct / 100) * ($labelW - 2 * $pad);
+            $pdf->Line($rx, $labelY + $pad, $rx, $labelY + $labelH - $pad);
+        }
+    }
+
+    /**
+     * The header of the Spanish label as paragraphs of [style, text]
+     * segments, each starting a new line: the bold label word with a colon
+     * and its value; the importer's address lines each a paragraph of their
+     * own after the IMPORTADOR line.
+     *
+     * @param array<string,string> $es SpanishLabel::texts()
+     * @param array<string,string> $header see generateSpanishFromTemplate()
+     * @return list<list<array{0:string,1:string}>>
+     */
+    private static function spanishHeaderParagraphs(array $es, array $header): array
+    {
+        $item = static fn(string $label, string $value): array => [['B', $label . ':'], ['', $value]];
+        $paragraphs = [
+            $item($es['product'], (string) ($header['product_type'] ?? '')),
+            $item($es['importer'], (string) ($header['importer_name'] ?? '')),
+        ];
+        foreach (SpanishLabelLists::addressLines((string) ($header['importer_address'] ?? '')) as $line) {
+            $paragraphs[] = [['', $line]];
+        }
+        $paragraphs[] = $item($es['made_in'], $es['country_of_origin']);
+        $paragraphs[] = $item($es['product_code'], (string) ($header['product_code'] ?? ''));
+        $paragraphs[] = $item($es['lot'], (string) ($header['lot'] ?? ''));
+        $paragraphs[] = $item($es['manufacture_date'], (string) ($header['manufacture_date'] ?? ''));
+        $paragraphs[] = $item($es['net_contents_kg'], (string) ($header['net_kg'] ?? ''));
+        return $paragraphs;
+    }
+
+    /**
+     * The header laid out in a field $w x $h mm (lines as statementLines()
+     * makes them): every paragraph from a new line, a value that does not
+     * fit on its line wrapped onto the next. The largest size from
+     * $baseSize down to 6 pt (0.25 pt steps) at which it fits; when it does
+     * not fit at 6 pt, the address lines are joined to the importer's name
+     * with commas and the sizes tried again. When even that does not fit at
+     * 6 pt, only the importer (IMPORTADOR, its name and address) prints
+     * smaller, as the supplier block of the English labels does, and the
+     * other lines (PRODUCTO, HECHO EN, CLAVE DEL PRODUCTO, LOTE, FECHA DE
+     * FABRICACIÓN, CONTENIDO EN KGS) keep 6 pt (review 2026-12-18;
+     * spanishImporterSmaller(), logged). Only when that cannot fit either
+     * (a product type or code too long for the field) does all of it shrink
+     * below 6 pt. Memoised.
+     *
+     * The layout is in blocks drawn one under the other: 'top' (mm from
+     * the top of the field), 'size' (pt), 'lines' (numbered from 0 in the
+     * block); one block when the header prints at one size. 'size' is the
+     * smallest size printed.
+     *
+     * @param list<list<array{0:string,1:string}>> $paragraphs
+     * @return array{size:float,rule:string,blocks:list<array{top:float,size:float,lines:list<array>}>}
+     */
+    private function spanishHeaderLayout(\TCPDF $pdf, array $paragraphs, float $w, float $h, float $baseSize): array
+    {
+        $key = md5(serialize(['es-header', $paragraphs, round($w, 6), round($h, 6), $baseSize]));
+        if (isset($this->statementLayouts[$key])) {
+            return $this->statementLayouts[$key];
+        }
+        // Address lines are the paragraphs with no bold label word.
+        $joined = [];
+        foreach ($paragraphs as $para) {
+            if (count($para) === 1 && $para[0][0] === '' && $joined !== []) {
+                $last = count($joined) - 1;
+                $value = count($joined[$last]) - 1;
+                $joined[$last][$value][1] = rtrim($joined[$last][$value][1], ', ') . ', ' . $para[0][1];
+                continue;
+            }
+            $joined[] = $para;
+        }
+        $oneBlock = static fn(float $size, array $lines, string $rule): array => ['size' => $size, 'rule' => $rule, 'blocks' => [['top' => 0.0, 'size' => $size, 'lines' => $lines]]];
+        $attempts = [['header', $paragraphs]];
+        if ($joined !== $paragraphs) {
+            $attempts[] = ['header, address joined', $joined];
+        }
+        foreach ($attempts as [$rule, $paras]) {
+            foreach (self::statementSizes($baseSize, self::MIN_STATEMENT_FONT_SIZE) as $size) {
+                $lines = $this->paragraphLines($pdf, $paras, $w, $h, $size);
+                if ($lines !== null) {
+                    return $this->statementLayouts[$key] = $oneBlock($size, $lines, $rule);
+                }
+            }
+        }
+        $smaller = $this->spanishImporterSmaller($pdf, $paragraphs, $joined, $w, $h);
+        if ($smaller !== null) {
+            error_log(sprintf('GHS label (es): the importer does not fit the header (%.1f x %.1f mm) at 6 pt; its name and address printed at %.2f pt, the other lines at 6 pt.', $w, $h, $smaller['size']));
+            return $this->statementLayouts[$key] = $smaller;
+        }
+        foreach (self::statementSizes(self::MIN_STATEMENT_FONT_SIZE, self::NOTE_MIN_FONT_SIZE) as $size) {
+            $lines = $this->paragraphLines($pdf, $joined, $w, $h, $size);
+            if ($lines !== null) {
+                error_log(sprintf('GHS label (es): the header does not fit its field (%.1f x %.1f mm) at 6 pt even with the importer smaller; printed at %.2f pt.', $w, $h, $size));
+                return $this->statementLayouts[$key] = $oneBlock($size, $lines, 'header, address joined, below 6 pt');
+            }
+        }
+        error_log(sprintf('GHS label (es): the header does not fit its field (%.1f x %.1f mm) even at %.1f pt; not printed.', $w, $h, self::NOTE_MIN_FONT_SIZE));
+        return $this->statementLayouts[$key] = ['size' => self::NOTE_MIN_FONT_SIZE, 'rule' => 'header (does not fit)', 'blocks' => []];
+    }
+
+    /**
+     * The header with the importer below 6 pt (spanishHeaderLayout()): the
+     * paragraphs before IMPORTADOR (PRODUCTO) and after its address (HECHO
+     * EN to CONTENIDO EN KGS) at 6 pt, the importer (its name and address,
+     * as given or joined with commas) between them at the largest size
+     * under 6 pt, down to NOTE_MIN_FONT_SIZE, at which it fits the height
+     * left; the address as given before joined at the same size. Three
+     * blocks; null when the other lines leave no room or the importer does
+     * not fit even at the smallest size.
+     *
+     * @param list<list<array{0:string,1:string}>> $paragraphs spanishHeaderParagraphs()
+     * @param list<list<array{0:string,1:string}>> $joined the same with the address joined to the name
+     * @return array{size:float,rule:string,blocks:list<array{top:float,size:float,lines:list<array>}>}|null
+     */
+    private function spanishImporterSmaller(\TCPDF $pdf, array $paragraphs, array $joined, float $w, float $h): ?array
+    {
+        $min = self::MIN_STATEMENT_FONT_SIZE;
+        $pad = self::cellPadding($pdf);
+        $pitch = self::linePitch($pdf, $min);
+        // The importer block: the second paragraph (IMPORTADOR) and the
+        // address paragraphs after it (those with no bold word).
+        $split = static function (array $paras): array {
+            $end = 2;
+            while ($end < count($paras) && count($paras[$end]) === 1 && $paras[$end][0][0] === '') {
+                $end++;
+            }
+            return [array_slice($paras, 0, 1), array_slice($paras, 1, $end - 1), array_slice($paras, $end)];
+        };
+        [$before, $importer, $after] = $split($paragraphs);
+        $forms = [['header, importer below 6 pt', $importer]];
+        if ($joined !== $paragraphs) {
+            $forms[] = ['header, importer below 6 pt, address joined', $split($joined)[1]];
+        }
+        $tall = 1000.0;   // room for any paragraph: only the number of lines is wanted
+        $top = $this->paragraphLines($pdf, $before, $w, $tall, $min);
+        $bottom = $this->paragraphLines($pdf, $after, $w, $tall, $min);
+        if ($top === null || $bottom === null) {
+            return null;
+        }
+        $room = $h - (count($top) + count($bottom)) * $pitch;   // the importer's height, the field's padding included
+        if ($room <= $pad['T'] + $pad['B']) {
+            return null;
+        }
+        foreach (self::statementSizes($min, self::NOTE_MIN_FONT_SIZE) as $size) {
+            if ($size >= $min - 1e-9) {
+                continue;   // at 6 pt the importer fits only if the whole header does
+            }
+            foreach ($forms as [$rule, $paras]) {
+                $lines = $this->paragraphLines($pdf, $paras, $w, $room, $size);
+                if ($lines !== null) {
+                    $mid = count($top) * $pitch;
+                    return ['size' => $size, 'rule' => $rule, 'blocks' => [
+                        ['top' => 0.0, 'size' => $min, 'lines' => $top],
+                        ['top' => $mid, 'size' => $size, 'lines' => $lines],
+                        ['top' => $mid + count($lines) * self::linePitch($pdf, $size), 'size' => $min, 'lines' => $bottom],
+                    ]];
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The smallest size (pt) the header of the Spanish label prints at for
+     * $header (see generateSpanishFromTemplate()) on a label $labelW x
+     * $labelH mm from $baseSize down (spanishHeaderLayout()): below 6 pt
+     * when the importer does not fit at 6 pt (then it is the importer's
+     * size), 0 when the header does not fit at all. Measures only (no label
+     * is made). Used to warn when an importer or a product type is added
+     * that makes the importer print below 6 pt.
+     *
+     * @param array<string,string> $header
+     */
+    public static function spanishHeaderSize(array $header, float $labelW, float $labelH, float $baseSize): float
+    {
+        $svc = new self();
+        $pdf = new \TCPDF('P', 'mm', 'LETTER', true, 'UTF-8', false);
+        $f = self::spanishFieldRects(0.0, 0.0, $labelW, $labelH)['header'];
+        $layout = $svc->spanishHeaderLayout($pdf, self::spanishHeaderParagraphs(SpanishLabel::texts(), $header), $f['w'], $f['h'], $baseSize);
+        return $layout['blocks'] === [] ? 0.0 : (float) $layout['size'];
+    }
+
+    /**
+     * Lines of $paragraphs at $size pt in one field $w x $h mm, each
+     * paragraph from a new line (statementLines() for each), numbered down
+     * the field; null when they do not all fit its height (less the cell
+     * padding, FIT_EPSILON tolerated) or a character is wider than a line.
+     *
+     * @param list<list<array{0:string,1:string}>> $paragraphs
+     * @return list<array{frame:int,line:int,runs:list<array>}>|null
+     */
+    private function paragraphLines(\TCPDF $pdf, array $paragraphs, float $w, float $h, float $size): ?array
+    {
+        $pad = self::cellPadding($pdf);
+        $lineH = self::linePitch($pdf, $size);
+        $room = (int) floor(($h - $pad['T'] - $pad['B'] + self::FIT_EPSILON) / $lineH);
+        $out = [];
+        foreach ($paragraphs as $segments) {
+            // As tall as the lines left need: a paragraph that does not fit them is null.
+            $left = $room - count($out);
+            if ($left < 1) {
+                return null;
+            }
+            $lines = $this->statementLines($pdf, $segments, [[$w, $pad['T'] + $pad['B'] + $left * $lineH]], $size);
+            if ($lines === null) {
+                return null;
+            }
+            foreach ($lines as $line) {
+                $out[] = ['frame' => 0, 'line' => count($out), 'runs' => $line['runs']];
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * The pictograms of the Spanish label in a field $w x $h mm: as large as
+     * they fit (at most SPANISH_PICTOGRAM_MAX), the number per row that
+     * gives the largest size (fewer rows when two give the same), each row
+     * centred, the block centred in the field's height, 0.5 mm apart.
+     */
+    private function renderPictogramsFitted(\TCPDF $pdf, float $x, float $y, float $w, float $h, array $codes): void
+    {
+        $paths = $this->getAvailablePictograms($codes);
+        $n = count($paths);
+        if ($n === 0) {
+            return;
+        }
+        $gap = 0.5;
+        $best = 0.0;
+        $bestPerRow = 1;
+        $bestRows = $n;
+        for ($perRow = 1; $perRow <= $n; $perRow++) {
+            $rows = (int) ceil($n / $perRow);
+            $s = min(self::SPANISH_PICTOGRAM_MAX, ($w - ($perRow - 1) * $gap) / $perRow, ($h - ($rows - 1) * $gap) / $rows);
+            if ($s > $best + 1e-9 || (abs($s - $best) <= 1e-9 && $rows < $bestRows)) {
+                [$best, $bestPerRow, $bestRows] = [$s, $perRow, $rows];
+            }
+        }
+        if ($best < 1.0) {
+            return;
+        }
+        $curY = $y + max(0.0, ($h - ($bestRows * $best + ($bestRows - 1) * $gap)) / 2);
+        $idx = 0;
+        for ($row = 0; $row < $bestRows; $row++) {
+            $inRow = min($bestPerRow, $n - $idx);
+            $curX = $x + max(0.0, ($w - ($inRow * $best + ($inRow - 1) * $gap)) / 2);
+            for ($c = 0; $c < $inRow; $c++) {
+                $path = $paths[$idx++];
+                $pdf->Image($this->imageSource($path, $best, $best), $curX, $curY, $best, $best, '', '', '', true, self::IMAGE_DPI, '', false, false, 0);
+                $curX += $best + $gap;
+            }
+            $curY += $best + $gap;
+        }
+    }
+
+    /**
+     * The characters of $text a label cannot print (each once, in order):
+     * those outside the core font's WinAnsi encoding, which print as '?'
+     * (winAnsiText()). Latin-1 letters (á é í ó ú ñ ü ç ...) and the
+     * Windows-1252 punctuation (’ “ ” – — € ...) print.
+     *
+     * @return list<string>
+     */
+    public static function unprintableCharacters(string $text): array
+    {
+        if (!mb_check_encoding($text, 'UTF-8') || !preg_match_all('/[^\x{20}-\x{7E}\x{A0}-\x{FF}]/u', $text, $m)) {
+            return [];
+        }
+        $out = [];
+        foreach ($m[0] as $char) {
+            if (!isset(self::WIN_ANSI_HIGH[mb_ord($char, 'UTF-8')])) {
+                $out[$char] = true;
+            }
+        }
+        return array_map('strval', array_keys($out));
     }
 
     /**
@@ -820,7 +1353,7 @@ class LabelPDFService
         $headerH = $headerSize * 0.5;
         $pictoSize = $headerH * 1.8;
 
-        $prop65Png = PictogramHelper::getPngPath('PROP65');
+        $prop65Png = PictogramHelper::pdfImage('PROP65');
         $textOffsetX = 0.0;
         if ($prop65Png !== '') {
             $pdf->Image($this->imageSource($prop65Png, $pictoSize, $pictoSize), $ix, $iy, $pictoSize, $pictoSize, '', '', '', true, self::IMAGE_DPI, '', false, false, 0);
@@ -850,21 +1383,19 @@ class LabelPDFService
         $pdf->writeHTMLCell($textW, $textH, $textX, $iy, $htmlContent, 0, 0, false, true, 'L', true);
     }
 
+    /**
+     * The signal word, bold, in black (Danger too; owner, 2026-12-18:
+     * "DANGER shouldn't be in red. Let's just keep it in black so it's less
+     * scary.").
+     */
     private function renderSignalWord(\TCPDF $pdf, float $x, float $y, float $w, float $h, float $baseFontSize, string $signalWord): void
     {
         $sw = strtoupper($signalWord);
         $fontSize = $this->fitFontSize($pdf, $sw, $w, $h, min($baseFontSize + 2, 14), 'B');
         $pdf->SetFont('helvetica', 'B', $fontSize);
-
-        if ($sw === 'DANGER') {
-            $pdf->SetTextColor(255, 0, 0);
-        } else {
-            $pdf->SetTextColor(0, 0, 0);
-        }
-
+        $pdf->SetTextColor(0, 0, 0);
         $pdf->SetXY($x, $y);
         $pdf->Cell($w, $h, $sw, 0, 0, 'C', false, '', 0, false, 'T', 'C');
-        $pdf->SetTextColor(0, 0, 0);
     }
 
     private function renderPictogramsField(\TCPDF $pdf, float $x, float $y, float $w, float $h, array $pictogramCodes): void
@@ -1089,18 +1620,19 @@ class LabelPDFService
      */
     private function pictogramNoteLayout(\TCPDF $pdf, float $w, float $h, float $baseSize): ?array
     {
-        $key = sprintf('%.6f|%.6f|%.6f', $w, $h, $baseSize);
+        $key = sprintf('%.6f|%.6f|%.6f', $w, $h, $baseSize) . ($this->texts['lang'] === 'en' ? '' : '|' . $this->texts['lang']);
         if (array_key_exists($key, $this->pictogramNotes)) {
             return $this->pictogramNotes[$key];
         }
         $pad = self::cellPadding($pdf);
-        $widest = max(array_map(fn(string $word): float => $this->statementTextWidth($word, ''), explode(' ', self::NO_PICTOGRAMS)));
+        $note = $this->texts['no_pictograms'];
+        $widest = max(array_map(fn(string $word): float => $this->statementTextWidth($word, ''), explode(' ', $note)));
         $fitting = [];
         foreach (self::statementSizes($baseSize, self::MIN_STATEMENT_FONT_SIZE) as $size) {
             if ($widest * $size / 1000 / self::scaleFactor($pdf) > $w - $pad['L'] - $pad['R'] + 1e-9) {
                 continue;
             }
-            $lines = $this->statementLines($pdf, [['', self::NO_PICTOGRAMS]], [[$w, $h]], $size);
+            $lines = $this->statementLines($pdf, [['', $note]], [[$w, $h]], $size);
             if ($lines !== null && $lines !== []) {
                 $fitting[] = ['size' => $size, 'lines' => $lines];
             }
@@ -1575,14 +2107,9 @@ class LabelPDFService
         if ($signalWord) {
             $signalH = $isBig ? 5 : 3.5;
             $pdf->SetFont('helvetica', 'B', $signalSize);
-            if (strtoupper($signalWord) === 'DANGER') {
-                $pdf->SetTextColor(255, 0, 0);
-            } else {
-                $pdf->SetTextColor(0, 0, 0);
-            }
+            $pdf->SetTextColor(0, 0, 0);   // black, Danger too (owner, 2026-12-18)
             $pdf->SetXY($innerX, $curY);
             $pdf->Cell($innerW, $signalH, strtoupper($signalWord), 0, 0, 'C');
-            $pdf->SetTextColor(0, 0, 0);
             $curY += $signalH;
         }
 
@@ -1758,12 +2285,12 @@ class LabelPDFService
      */
     private function statementLayout(\TCPDF $pdf, array $hStatements, array $pStatements, array $dims, float $baseSize, ?string $noStatements = null): array
     {
-        $key = md5(serialize([$hStatements, $pStatements, array_map(static fn(array $d): array => [round($d[0], 6), round($d[1], 6)], $dims), $baseSize, $noStatements]));
+        $key = md5(serialize([$hStatements, $pStatements, array_map(static fn(array $d): array => [round($d[0], 6), round($d[1], 6)], $dims), $baseSize, $noStatements, $this->texts]));
         if (isset($this->statementLayouts[$key])) {
             return $this->statementLayouts[$key];
         }
-        [$h, $hMissing] = self::statementTexts($hStatements, 'H');
-        [$p, $pMissing] = self::statementTexts($pStatements, 'P');
+        [$h, $hMissing] = self::statementTexts($hStatements, 'H', $this->texts['lang']);
+        [$p, $pMissing] = self::statementTexts($pStatements, 'P', $this->texts['lang']);
         if ($hMissing !== [] || $pMissing !== []) {
             error_log('GHS label: no words for statement code(s) ' . implode(', ', array_merge($hMissing, $pMissing))
                 . '; counted as not printed, the label refers to the SDS.');
@@ -1787,7 +2314,7 @@ class LabelPDFService
     private function chooseStatementLayout(\TCPDF $pdf, array $h, bool $hMissing, array $p, bool $pMissing, array $dims, float $baseSize, ?string $noStatements = null): array
     {
         $fits = fn(array $segments): bool => $this->statementLines($pdf, $segments, $dims, self::MIN_STATEMENT_FONT_SIZE) !== null;
-        $hHead = ['B', self::H_HEADING];
+        $hHead = ['B', $this->texts['h_heading']];
 
         if ($h !== [] || $hMissing) {
             // a. Every hazard statement, by H code.
@@ -1807,17 +2334,17 @@ class LabelPDFService
             // every coded statement is cut before any of them.
             $bySeverity = self::uniqueTexts(HazardStatementRank::bySeverity($h));
             for ($n = $hMissing ? count($bySeverity) : count($bySeverity) - 1; $n >= 1; $n--) {
-                $segments = [$hHead, ['', self::sentences(array_slice($bySeverity, 0, $n)) . ' ' . self::H_NOTE_MORE]];
+                $segments = [$hHead, ['', self::sentences(array_slice($bySeverity, 0, $n)) . ' ' . $this->texts['h_note_more']]];
                 if ($fits($segments)) {
                     return $this->sizedStatementLayout($pdf, "b: {$n} H by severity + note", $segments, $dims, $baseSize);
                 }
             }
             // c. Not even one.
-            $segments = [$hHead, ['', self::H_NOTE_NONE]];
+            $segments = [$hHead, ['', $this->texts['h_note_none']]];
             if ($fits($segments)) {
                 return $this->sizedStatementLayout($pdf, 'c: H heading + note', $segments, $dims, $baseSize);
             }
-            return $this->noteLayout($pdf, 'c: H note alone', self::H_NOTE_NONE, $dims, $baseSize);
+            return $this->noteLayout($pdf, 'c: H note alone', $this->texts['h_note_none'], $dims, $baseSize);
         }
 
         // e. No statements at all.
@@ -1832,7 +2359,7 @@ class LabelPDFService
                 return $this->sizedStatementLayout($pdf, 'd: ' . $rule, $segments, $dims, $baseSize);
             }
         }
-        return $this->noteLayout($pdf, 'd: P note alone', self::P_NOTE_NONE, $dims, $baseSize);
+        return $this->noteLayout($pdf, 'd: P note alone', $this->texts['p_note_none'], $dims, $baseSize);
     }
 
     /**
@@ -1847,19 +2374,19 @@ class LabelPDFService
      */
     private function precautionaryOptions(array $p, bool $pMissing, array $lead): \Generator
     {
-        $pHead = ['B', self::P_HEADING];
+        $pHead = ['B', $this->texts['p_heading']];
         $given = self::uniqueTexts($p);
         if (!$pMissing && $given !== []) {
             yield ['all P', [...$lead, $pHead, ['', self::sentences($given)]]];
         }
         $priority = self::precautionaryPriority($given);
         for ($n = $pMissing ? count($priority) : count($priority) - 1; $n >= 1; $n--) {
-            yield ["{$n} P + note", [...$lead, $pHead, ['', self::sentences(array_slice($priority, 0, $n)) . ' ' . self::P_NOTE_MORE]]];
+            yield ["{$n} P + note", [...$lead, $pHead, ['', self::sentences(array_slice($priority, 0, $n)) . ' ' . $this->texts['p_note_more']]]];
         }
-        yield ['P heading + note', [...$lead, $pHead, ['', self::P_NOTE_NONE]]];
+        yield ['P heading + note', [...$lead, $pHead, ['', $this->texts['p_note_none']]]];
         if ($lead !== []) {
             $last = array_pop($lead);
-            yield ['P note without heading', [...$lead, [$last[0], $last[1] . ' ' . self::P_NOTE_NONE]]];
+            yield ['P note without heading', [...$lead, [$last[0], $last[1] . ' ' . $this->texts['p_note_none']]]];
         }
     }
 
@@ -1914,20 +2441,21 @@ class LabelPDFService
      */
     private function noStatementsLayout(\TCPDF $pdf, string $tail, array $dims, float $baseSize): array
     {
-        $heads = [['B', self::H_HEADING], ['', self::NONE_REQUIRED], ['B', self::P_HEADING]];
+        $none = $this->texts['none_required'];
+        $heads = [['B', $this->texts['h_heading']], ['', $none], ['B', $this->texts['p_heading']]];
         $options = [];
         if ($tail !== '') {
-            $options['e: none required, not classified'] = [...$heads, ['', self::NONE_REQUIRED . ' ' . $tail]];
+            $options['e: none required, not classified'] = [...$heads, ['', $none . ' ' . $tail]];
         }
-        $options['e: none required'] = [...$heads, ['', self::NONE_REQUIRED]];
-        $options['e: none required, short'] = [['', self::NONE_SHORT]];
+        $options['e: none required'] = [...$heads, ['', $none]];
+        $options['e: none required, short'] = [['', $this->texts['none_short']]];
         foreach ($options as $rule => $segments) {
             if ($this->statementLines($pdf, $segments, $dims, self::MIN_STATEMENT_FONT_SIZE) !== null) {
                 return $this->sizedStatementLayout($pdf, $rule, $segments, $dims, $baseSize);
             }
         }
         error_log('GHS label: the statement area (' . implode(', ', array_map(static fn(array $d): string => sprintf('%.1f x %.1f mm', $d[0], $d[1]), $dims))
-            . ') is too small for "' . self::NONE_SHORT . '" at 6 pt; nothing printed.');
+            . ') is too small for "' . $this->texts['none_short'] . '" at 6 pt; nothing printed.');
         return ['size' => self::MIN_STATEMENT_FONT_SIZE, 'lines' => [], 'rule' => 'e: none required (does not fit)', 'text' => ''];
     }
 
@@ -2166,14 +2694,16 @@ class LabelPDFService
      * codes on labels; the code is kept to order them), and the codes that
      * have no words: each text with its spaces tidied (tidyText()); a
      * statement without words (no text, or a text of only punctuation such
-     * as '.' or ':', hasWords()) takes the English text of its code
-     * (statementWords()), and with none counts as having no words. A
+     * as '.' or ':', hasWords()) takes the text of its code in the label's
+     * language (statementWords(); English, or Spanish on the Mexico / South
+     * America label), and with none counts as having no words. A
      * statement with neither a code nor words is left out.
      *
      * @param string $kind 'H' or 'P'
+     * @param string $lang 'en', or 'es' (SpanishLabel::LANGUAGE)
      * @return array{0:list<array{code:string,text:string}>,1:list<string>}
      */
-    private static function statementTexts(array $statements, string $kind): array
+    private static function statementTexts(array $statements, string $kind, string $lang = 'en'): array
     {
         $out = [];
         $missing = [];
@@ -2184,7 +2714,7 @@ class LabelPDFService
             $code = trim((string) ($stmt['code'] ?? ''));
             $text = self::tidyText((string) ($stmt['text'] ?? ''));
             if (!self::hasWords($text)) {
-                $text = $code === '' ? '' : self::tidyText(self::statementWords($code, $kind));
+                $text = $code === '' ? '' : self::tidyText($lang === 'en' ? self::statementWords($code, $kind) : self::localStatementWords($code, $kind, $lang));
                 $text = self::hasWords($text) ? $text : '';
             }
             if ($text !== '') {
@@ -2227,6 +2757,47 @@ class LabelPDFService
         }
         if (preg_match('/^([HP]\d{3})(?!\d)./i', $code, $m)) {
             return self::statementWords(strtoupper($m[1]), $kind);
+        }
+        return '';
+    }
+
+    /**
+     * statementWords() in language $lang (the Mexico / South America
+     * label: 'es'): the text the sheet in that language gives the code
+     * (GHSStatements::hText() / pText() with templates/translations/
+     * ghs_{lang}.php, which fall back to the English text as the SDS in
+     * that language does); a GHS sub-code (H350i, H360FD, H361fd ...) its
+     * text in that language (GHSStatements::subCodeHText(), ghs_{lang}.php
+     * h_sub_statements: H350i 'Puede provocar cáncer por inhalación', as
+     * the English label prints the English sub-code text; review
+     * 2026-12-18); a combined code that has none, the words of its parts as
+     * sentences; any other sub-code (H373xyz), the words of its base code.
+     * '' when there are none.
+     *
+     * @param string $kind 'H' or 'P'
+     */
+    private static function localStatementWords(string $code, string $kind, string $lang): string
+    {
+        $text = trim($kind === 'P' ? GHSStatements::pText($code, $lang) : GHSStatements::hText($code, $lang));
+        if ($text === '' && $kind === 'H') {
+            $text = trim(GHSStatements::subCodeHText($code, $lang));
+        }
+        if ($text !== '') {
+            return $text;
+        }
+        if (str_contains($code, '+')) {
+            $parts = [];
+            foreach (explode('+', $code) as $part) {
+                $words = trim($part) === '' ? '' : self::localStatementWords(trim($part), $kind, $lang);
+                if ($words === '') {
+                    return '';
+                }
+                $parts[] = rtrim($words, '.');
+            }
+            return implode('. ', $parts);
+        }
+        if (preg_match('/^([HP]\d{3})(?!\d)./i', $code, $m)) {
+            return self::localStatementWords(strtoupper($m[1]), $kind, $lang);
         }
         return '';
     }
@@ -2353,11 +2924,18 @@ class LabelPDFService
         return implode(' ', array_column($segments, 1));
     }
 
+    /**
+     * The images of $pictogramCodes as Image() takes them, in order, codes
+     * without one left out: PictogramHelper::pdfImage(), the admin's upload
+     * when there is one (owner, 2026-12-18), else the default file.
+     *
+     * @return list<string>
+     */
     private function getAvailablePictograms(array $pictogramCodes): array
     {
         $paths = [];
         foreach ($pictogramCodes as $code) {
-            $path = PictogramHelper::getPngPath($code);
+            $path = PictogramHelper::pdfImage($code);
             if ($path !== '') {
                 $paths[] = $path;
             }
@@ -2366,7 +2944,9 @@ class LabelPDFService
     }
 
     /**
-     * The image to pass to Image() for a picture printed $w x $h mm.
+     * The image to pass to Image() for a picture printed $w x $h mm. $path
+     * is a file, or '@' and PNG or JPEG data (an uploaded pictogram,
+     * PictogramHelper::pdfImage()).
      *
      * Image() is called with $resize = true at IMAGE_DPI: TCPDF 6 then embeds
      * each pictogram resampled to 300 dpi at its printed size (83 x 83 px for
@@ -2378,8 +2958,8 @@ class LabelPDFService
      * onto a white background, which is the label stock), and the PNG is
      * passed as '@' data: one resampled copy per file and size, so every label
      * on the sheet shares one image object. Without GD, or for a picture that
-     * is not larger than that, the path is passed as before. TCPDF 6 always
-     * gets the path, unchanged.
+     * is not larger than that, the path (or data) is passed as before. TCPDF
+     * 6 always gets it unchanged.
      */
     private function imageSource(string $path, float $w, float $h): string
     {
@@ -2389,13 +2969,14 @@ class LabelPDFService
         // Pixel size as TCPDF 6 computes it: user units (mm) at IMAGE_DPI.
         $pixW = (int) round($w * self::IMAGE_DPI / 25.4);
         $pixH = (int) round($h * self::IMAGE_DPI / 25.4);
-        $key = $path . '|' . $pixW . 'x' . $pixH;
+        $isData = str_starts_with($path, '@');
+        $key = ($isData ? '@' . md5($path) : $path) . '|' . $pixW . 'x' . $pixH;
         if (isset($this->resampledImages[$key])) {
             return $this->resampledImages[$key];
         }
 
         $source = $path;
-        $data = is_file($path) ? file_get_contents($path) : false;
+        $data = $isData ? substr($path, 1) : (is_file($path) ? file_get_contents($path) : false);
         $src = (is_string($data) && $data !== '' && getimagesizefromstring($data) !== false)
             ? imagecreatefromstring($data)
             : false;

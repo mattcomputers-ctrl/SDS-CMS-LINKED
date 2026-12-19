@@ -121,9 +121,31 @@ return [
         'H302+H312+H332' => 'Nocif en cas d\'ingestion, par contact cutané ou par inhalation',
     ],
 
+    // H-statement sub-codes (GHSStatements::subCodeHText(): the case of
+    // the letters is part of the code; labels only, the SDS keeps its own
+    // handling of sub-codes).
+    'h_sub_statements' => [
+        'H350i'  => 'Peut provoquer le cancer par inhalation',
+        'H360F'  => 'Peut nuire à la fertilité',
+        'H360D'  => 'Peut nuire au fœtus',
+        'H360FD' => 'Peut nuire à la fertilité. Peut nuire au fœtus',
+        'H360Fd' => 'Peut nuire à la fertilité. Susceptible de nuire au fœtus',
+        'H360Df' => 'Peut nuire au fœtus. Susceptible de nuire à la fertilité',
+        'H361f'  => 'Susceptible de nuire à la fertilité',
+        'H361d'  => 'Susceptible de nuire au fœtus',
+        'H361fd' => 'Susceptible de nuire à la fertilité. Susceptible de nuire au fœtus',
+    ],
+
     // ──────────────────────────────────────────────
     // P-statements  (Precautionary Statements)
     // ──────────────────────────────────────────────
+    // The GHS texts with a blank to fill in ("...") say what the English
+    // texts (GHSStatements) print, as on the Spanish SDS and label (owner,
+    // 2026-12-18: "All 3 SDSs + label"): P231, P320, P321, P378,
+    // P370+P378, P411, P411+P235, P413; P503 (no English text) as P502
+    // words it ("fabricant ou fournisseur"). P230 keeps its blank, as the
+    // English text does ("Keep wetted with..."). A sheet changes when it is
+    // next published.
     'p_statements' => [
 
         // --- General (P1xx) ---
@@ -142,7 +164,7 @@ return [
         'P222' => 'Ne pas laisser au contact de l\'air.',
         'P223' => 'Éviter tout contact avec l\'eau.',
         'P230' => 'Maintenir humidifié avec...',
-        'P231' => 'Manipuler et stocker sous gaz inerte/...',
+        'P231' => 'Manipuler et stocker le contenu sous gaz inerte.',
         'P232' => 'Protéger de l\'humidité.',
         'P233' => 'Maintenir le récipient fermé de manière étanche.',
         'P234' => 'Conserver uniquement dans le récipient d\'origine.',
@@ -186,8 +208,8 @@ return [
         'P313' => 'Consulter un médecin.',
         'P314' => 'Consulter un médecin en cas de malaise.',
         'P315' => 'Consulter immédiatement un médecin.',
-        'P320' => 'Un traitement spécifique est urgent (voir ... sur cette étiquette).',
-        'P321' => 'Traitement spécifique (voir ... sur cette étiquette).',
+        'P320' => 'Un traitement spécifique est urgent (voir les instructions complémentaires de premiers secours sur cette étiquette).',
+        'P321' => 'Traitement spécifique (voir les instructions complémentaires de premiers secours sur cette étiquette).',
         'P330' => 'Rincer la bouche.',
         'P331' => 'NE PAS provoquer le vomissement.',
         'P332' => 'En cas d\'irritation cutanée:',
@@ -217,7 +239,7 @@ return [
         'P375' => 'Combattre l\'incendie à distance à cause du risque d\'explosion.',
         'P376' => 'Obturer la fuite si cela peut se faire sans danger.',
         'P377' => 'Fuite de gaz enflammé: ne pas éteindre si la fuite ne peut pas être arrêtée sans danger.',
-        'P378' => 'Utiliser ... pour l\'extinction.',
+        'P378' => 'Utiliser du sable sec, de la poudre chimique sèche ou de la mousse résistant à l\'alcool pour l\'extinction.',
         'P380' => 'Évacuer la zone.',
         'P381' => 'En cas de fuite, éliminer toutes les sources d\'ignition.',
         'P390' => 'Absorber toute substance répandue pour éviter qu\'elle attaque les matériaux environnants.',
@@ -246,7 +268,7 @@ return [
         'P342+P311' => 'En cas de symptômes respiratoires: appeler un CENTRE ANTIPOISON/un médecin.',
         'P362+P364' => 'Enlever les vêtements contaminés et les laver avant réutilisation.',
         'P370+P376' => 'En cas d\'incendie: obturer la fuite si cela peut se faire sans danger.',
-        'P370+P378' => 'En cas d\'incendie: utiliser ... pour l\'extinction.',
+        'P370+P378' => 'En cas d\'incendie: utiliser du sable sec, de la poudre chimique sèche ou de la mousse résistant à l\'alcool pour l\'extinction.',
         'P370+P380' => 'En cas d\'incendie: évacuer la zone.',
         'P370+P380+P375' => 'En cas d\'incendie: évacuer la zone. Combattre l\'incendie à distance à cause du risque d\'explosion.',
         'P371+P380+P375' => 'En cas d\'incendie important et s\'il s\'agit de grandes quantités: évacuer la zone. Combattre l\'incendie à distance à cause du risque d\'explosion.',
@@ -260,9 +282,9 @@ return [
         'P406' => 'Stocker dans un récipient résistant à la corrosion avec doublure intérieure résistante.',
         'P407' => 'Maintenir un espace d\'air entre les piles de produits ou les palettes.',
         'P410' => 'Protéger du rayonnement solaire.',
-        'P411' => 'Stocker à une température ne dépassant pas ... °C/... °F.',
+        'P411' => 'Stocker à une température ne dépassant pas la valeur spécifiée.',
         'P412' => 'Ne pas exposer à une température supérieure à 50 °C/122 °F.',
-        'P413' => 'Stocker les quantités en vrac de plus de ... kg/... lbs à une température ne dépassant pas ... °C/... °F.',
+        'P413' => 'Stocker les quantités en vrac supérieures à la valeur spécifiée à une température ne dépassant pas la valeur spécifiée.',
         'P420' => 'Stocker à l\'écart des autres matières.',
         'P422' => 'Stocker le contenu sous gaz inerte.',
 
@@ -273,12 +295,12 @@ return [
         'P235+P410' => 'Tenir au frais. Protéger du rayonnement solaire.',
         'P410+P403' => 'Protéger du rayonnement solaire. Stocker dans un endroit bien ventilé.',
         'P410+P412' => 'Protéger du rayonnement solaire. Ne pas exposer à une température supérieure à 50 °C/122 °F.',
-        'P411+P235' => 'Stocker à une température ne dépassant pas ... °C/... °F. Tenir au frais.',
+        'P411+P235' => 'Stocker à une température ne dépassant pas la valeur spécifiée. Tenir au frais.',
 
         // --- Disposal (P5xx) ---
         'P501' => 'Éliminer le contenu/récipient conformément à la réglementation locale/régionale/nationale/internationale.',
         'P502' => 'Se reporter au fabricant ou au fournisseur pour des informations concernant la récupération ou le recyclage.',
-        'P503' => 'Se reporter au fabricant/fournisseur/... pour des informations concernant l\'élimination/la récupération/le recyclage.',
+        'P503' => 'Se reporter au fabricant ou au fournisseur pour des informations concernant l\'élimination, la récupération ou le recyclage.',
     ],
 
     // ──────────────────────────────────────────────

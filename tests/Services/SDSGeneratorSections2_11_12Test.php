@@ -18,6 +18,8 @@
  *     EPA footnote markers stripped) on persistence + bioaccumulation;
  *     mobility line default + override.
  *   - Section 15: OSHA status sentence follows is_classified; override wins.
+ *     Owner, 2026-12-18: both sentences cite OSHA 29 CFR 1910.1200 without
+ *     "HazCom 2024", in en / es / fr / de.
  *
  * Same Reflection bootstrap as SDSGeneratorSection4Test.php. Run:
  *   docker run --rm -v "<repo>:/app" -w /app sds-php:8.1-gd php tests/Services/SDSGeneratorSections2_11_12Test.php
@@ -288,7 +290,7 @@ check($icm->invoke(null, ['hazard_classes' => [['class' => 'Flammable Liquids', 
 check($icm->invoke(null, ['h_statements' => 'H226'] + $hz0) === true, 'isClassified: comma-string h_statements');
 
 $osm = $method('resolveOshaStatus');
-$notClassifiedEn = 'This product is not classified as hazardous under OSHA HazCom 2024 (29 CFR 1910.1200).';
+$notClassifiedEn = 'This product is not classified as hazardous under OSHA 29 CFR 1910.1200.';
 check($osm->invoke($gen, $hz0, []) === $notClassifiedEn, 'S15 unclassified -> not-classified sentence', $osm->invoke($gen, $hz0, []));
 check($osm->invoke($gen, $hz0, []) === $t->get('section15.osha_status_not_classified'), 'S15 unclassified sentence comes from the translation key');
 $hzF = $hz0;
@@ -297,6 +299,7 @@ $hzF['pictograms'] = ['GHS02'];
 $hzF['hazard_classes'] = [['class' => 'Flammable Liquids', 'category' => 'Category 3']];
 $hzF['h_statements'] = [['code' => 'H226', 'text' => 'Flammable liquid and vapour']];
 check($osm->invoke($gen, $hzF, []) === $t->get('section15.osha_status'), 'S15 classified -> existing classified sentence', $osm->invoke($gen, $hzF, []));
+check($osm->invoke($gen, $hzF, []) === 'This product is classified as hazardous under OSHA 29 CFR 1910.1200.', 'S15 classified -> the classified sentence', $osm->invoke($gen, $hzF, []));
 check(str_contains($osm->invoke($gen, $hzF, []), 'is classified as hazardous') && str_contains($osm->invoke($gen, $hz0, []), 'is not classified as hazardous'), 'S15 the two sentences differ on classified / not classified');
 check($osm->invoke($gen, $hz0, [15 => ['osha_status' => 'Manual OSHA text']]) === $t->get('section15.osha_status_not_classified'), 'S15 stored OSHA override ignored when unclassified (Q12)');
 check($osm->invoke($gen, $hzF, [15 => ['osha_status' => 'Manual OSHA text']]) === $t->get('section15.osha_status'), 'S15 stored OSHA override ignored when classified (Q12)');
@@ -305,14 +308,34 @@ check($osm->invoke($gen, $hzF, [15 => ['osha_status' => 'Manual OSHA text']]) ==
 check($s2m->invoke($gen, $hz0, [])['is_classified'] === false && $osm->invoke($gen, $hz0, []) === $t->get('section15.osha_status_not_classified'), 'S2/S15 parity: unclassified');
 check($s2m->invoke($gen, $hzI, [])['is_classified'] === true && $osm->invoke($gen, $hzI, []) === $t->get('section15.osha_status'), 'S2/S15 parity: classified (H315/H319 only)');
 
-foreach (['en', 'es', 'fr', 'de'] as $lang) {
+// Owner, 2026-12-18 ("Remove reference to HazCom 2024", "change the SDS too", "Yes, both
+// sentences"): each language's existing wording without "HazCom 2024 (" and ")".
+$oshaWant = [
+    'en' => ['This product is classified as hazardous under OSHA 29 CFR 1910.1200.', 'This product is not classified as hazardous under OSHA 29 CFR 1910.1200.'],
+    'es' => ['Este producto está clasificado como peligroso bajo OSHA 29 CFR 1910.1200.', 'Este producto no está clasificado como peligroso bajo OSHA 29 CFR 1910.1200.'],
+    'fr' => ['Ce produit est classé comme dangereux selon OSHA 29 CFR 1910.1200.', 'Ce produit n\'est pas classé comme dangereux selon OSHA 29 CFR 1910.1200.'],
+    'de' => ['Dieses Produkt ist gemäß OSHA 29 CFR 1910.1200 als gefährlich eingestuft.', 'Dieses Produkt ist gemäß OSHA 29 CFR 1910.1200 nicht als gefährlich eingestuft.'],
+];
+foreach ($oshaWant as $lang => [$wantClassified, $wantNotClassified]) {
     $trFile = require $basePath . '/templates/translations/' . $lang . '.php';
     $v = $trFile['section15']['osha_status_not_classified'] ?? null;
     check(is_string($v) && $v !== '' && str_contains($v, '29 CFR 1910.1200') && $v !== ($trFile['section15']['osha_status'] ?? ''), "{$lang} section15.osha_status_not_classified", $v);
-    foreach (['osha_status', 'osha_status_not_classified'] as $k) {
+    foreach (['osha_status' => $wantClassified, 'osha_status_not_classified' => $wantNotClassified] as $k => $want) {
         $v = (string) ($trFile['section15'][$k] ?? '');
-        check(str_contains($v, '29 CFR 1910.1200') && str_contains($v, 'HazCom 2024') && !str_contains($v, '2012'), "{$lang} section15.{$k} cites HazCom 2024 (29 CFR 1910.1200), not 2012", $v);
+        check($v === $want && !str_contains($v, 'HazCom') && !str_contains($v, '2012'), "{$lang} section15.{$k}: \"{$want}\" (no HazCom 2024)", $v);
     }
+    // What Section 15 prints in that language, classified and not classified.
+    $gl      = new \SDS\Services\SDSGenerator(new \SDS\Services\TranslationService($lang));
+    $printed = [$osm->invoke($gl, $hzF, []), $osm->invoke($gl, $hz0, [])];
+    check($printed === [$wantClassified, $wantNotClassified] && !str_contains(implode(' ', $printed), 'HazCom 2024'),
+        "{$lang} printed Section 15: the classified and the not-classified sentence, no 'HazCom 2024'", $printed);
+    $s15Bad = [];
+    array_walk_recursive($trFile['section15'], static function ($s, $k) use (&$s15Bad): void {
+        if (is_string($s) && str_contains($s, 'HazCom 2024')) {
+            $s15Bad[] = $k;
+        }
+    });
+    check($s15Bad === [], "{$lang} section15: no text says 'HazCom 2024'", $s15Bad);
 }
 
 // ---------------------------------------------------------------------

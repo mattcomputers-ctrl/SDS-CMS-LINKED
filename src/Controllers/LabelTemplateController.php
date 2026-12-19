@@ -105,6 +105,13 @@ class LabelTemplateController
 
         LabelTemplate::update((int) $id, $data);
         $_SESSION['_flash']['success'] = 'Label template updated.';
+        // The Mexico / South America label finds its template by the name
+        // OL835 (SpanishLabel::isTemplate(); review 2026-12-18).
+        if (\SDS\Services\SpanishLabel::isTemplate($template) && !\SDS\Services\SpanishLabel::isTemplate($data)) {
+            $_SESSION['_flash']['warning'] = 'This template is no longer named ' . \SDS\Services\SpanishLabel::TEMPLATE_NAME
+                . ': the Mexico / South America (Spanish) box on GHS Labels shows only for the template named ' . \SDS\Services\SpanishLabel::TEMPLATE_NAME
+                . '. Rename it back to keep that label.';
+        }
         redirect('/label-templates');
     }
 

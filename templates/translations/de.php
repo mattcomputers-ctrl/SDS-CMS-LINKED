@@ -509,8 +509,8 @@ return [
     ],
     'section15' => [
         'title'       => 'Rechtsvorschriften',
-        'osha_status' => 'Dieses Produkt ist gemäß OSHA HazCom 2024 (29 CFR 1910.1200) als gefährlich eingestuft.',
-        'osha_status_not_classified' => 'Dieses Produkt ist gemäß OSHA HazCom 2024 (29 CFR 1910.1200) nicht als gefährlich eingestuft.',
+        'osha_status' => 'Dieses Produkt ist gemäß OSHA 29 CFR 1910.1200 als gefährlich eingestuft.',
+        'osha_status_not_classified' => 'Dieses Produkt ist gemäß OSHA 29 CFR 1910.1200 nicht als gefährlich eingestuft.',
         'tsca_status' => 'Alle Bestandteile dieses Produkts sind im TSCA-Verzeichnis aufgeführt oder davon befreit.',
         'tsca_status_not_verified' => 'Der TSCA-Verzeichnisstatus wurde nicht für alle Bestandteile verifiziert.',
         'tsca_status_not_listed' => 'Ein oder mehrere Bestandteile dieses Produkts sind nicht im TSCA-Verzeichnis gelistet.',
@@ -805,5 +805,28 @@ return [
         'none'                  => 'Keine',
         'company_logo_alt'      => 'Firmenlogo',
         'prop65_pictogram_alt'  => 'Warnung',
+
+        // GHS labels in this language (Mexico / South America OL835 label,
+        // 2026-12-18; LabelPDFService::generateSpanishFromTemplate()): the
+        // header words and the label's own fixed sentences. Printed upper
+        // case as given; the statement headings are hazard_statements /
+        // precautionary_statements above.
+        'ghs_label_product'            => 'PRODUKT',
+        'ghs_label_importer'           => 'IMPORTEUR',
+        'ghs_label_made_in'            => 'HERGESTELLT IN',
+        'ghs_label_country_of_origin'  => 'USA',
+        'ghs_label_product_code'       => 'PRODUKTCODE',
+        'ghs_label_lot'                => 'CHARGE',
+        'ghs_label_manufacture_date'   => 'HERSTELLUNGSDATUM',
+        'ghs_label_net_contents_kg'    => 'NETTOINHALT IN KG',
+        'ghs_label_no_pictograms'      => 'Keine GHS-Piktogramme erforderlich.',
+        'ghs_label_none_required'      => 'Keine erforderlich.',
+        'ghs_label_none_short'         => 'Keine Gefahrenhinweise oder Sicherheitshinweise erforderlich.',
+        'ghs_label_not_classified'     => 'Nicht als gefährlich eingestuft nach GHS.',
+        'ghs_label_h_note_more'        => 'Weitere Gefahrenhinweise, Sicherheitshinweise und Informationen siehe SDB.',
+        'ghs_label_h_note_none'        => 'Gefahrenhinweise, Sicherheitshinweise und weitere Informationen siehe SDB.',
+        'ghs_label_p_note_more'        => 'Weitere Sicherheitshinweise siehe SDB.',
+        'ghs_label_p_note_none'        => 'Sicherheitshinweise und weitere Informationen siehe SDB.',
+        'ghs_label_pdf_title'          => 'GHS-Etikett - :code',
     ],
 ];

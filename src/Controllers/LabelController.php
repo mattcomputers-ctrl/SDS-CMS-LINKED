@@ -12,6 +12,8 @@ use SDS\Models\Manufacturer;
 use SDS\Services\AliasResolver;
 use SDS\Services\SDSGenerator;
 use SDS\Services\LabelPDFService;
+use SDS\Services\SpanishLabel;
+use SDS\Services\SpanishLabelLists;
 
 class LabelController
 {
@@ -110,6 +112,11 @@ class LabelController
             $aliasRefusal = self::resolveLabelTarget($selectedCode)['refused'] ?? null;
         }
 
+        // Mexico / South America labels (Spanish, OL835 only; owner,
+        // 2026-12-17/18): the box shows only while an OL835 template is
+        // picked; its lists need migration 076.
+        $esAvailable = SpanishLabelLists::available($db);
+
         view('labels/index', [
             'pageTitle'      => 'GHS Labels',
             'products'       => $products,
@@ -120,7 +127,41 @@ class LabelController
             'manufacturers'  => $manufacturers,
             'colorOptions'   => LabelPDFService::colorOptions(),
             'companyName'    => $companyName,
+            'esTemplateIds'  => array_values(array_map(static fn(array $t): int => (int) $t['id'], array_filter($templates, [SpanishLabel::class, 'isTemplate']))),
+            'esAvailable'    => $esAvailable,
+            'esImporters'    => $esAvailable ? SpanishLabelLists::importers($db) : [],
+            'esProductTypes' => $esAvailable ? SpanishLabelLists::productTypes($db) : [],
+            'esCanManage'    => can_edit('label_templates'),
+            'esWeightUnits'  => array_values(array_filter($netWeightUnits, [SpanishLabel::class, 'isWeightUnit'])),
         ]);
+    }
+
+    /**
+     * GET /labels/es-codes?finished_good_id=..|resale_code=..&label_source=..
+     * (JSON): the Product code (CLAVE DEL PRODUCTO) choices of the product
+     * picked at the top of the GHS Labels page, for the Mexico / South
+     * America box: our own code and the codes of its aliases, each without
+     * its pack size (spanishProductCodes()). The page asks again whenever
+     * the product changes. {ok, codes, message}; a customer code (alias) or
+     * an unknown code is refused as generate() refuses it.
+     */
+    public function esCodes(): void
+    {
+        header('Content-Type: application/json; charset=utf-8');
+        if (!can_read('labels')) {
+            http_response_code(403);
+            echo json_encode(['ok' => false, 'codes' => [], 'message' => 'You do not have permission to access GHS Labels.']);
+            exit;
+        }
+        session_release();
+        $target = self::spanishTarget((int) ($_GET['finished_good_id'] ?? 0), trim((string) ($_GET['resale_code'] ?? '')), (($_GET['label_source'] ?? '') === 'rm'));
+        if (isset($target['error']) || isset($target['refused'])) {
+            $message = isset($target['refused']) ? (string) $target['refused']['message'] : (string) $target['error'];
+            echo json_encode(['ok' => false, 'codes' => [], 'message' => $message], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        echo json_encode(['ok' => true, 'codes' => self::spanishProductCodes(Database::getInstance(), $target), 'message' => ''], JSON_UNESCAPED_UNICODE);
+        exit;
     }
 
     public function generate(): void
@@ -128,6 +169,12 @@ class LabelController
         if (!can_read('labels')) {
             $_SESSION['_flash']['error'] = 'You do not have permission to generate labels.';
             redirect('/');
+        }
+
+        // The Mexico / South America box (Spanish OL835 label): its own path.
+        // Unticked, nothing below changes.
+        if (($_POST['es_label'] ?? '') !== '') {
+            $this->generateSpanish();
         }
 
         $finishedGoodId  = (int) ($_POST['finished_good_id'] ?? 0);
@@ -257,6 +304,201 @@ class LabelController
             $_SESSION['_flash']['error'] = 'Label generation failed: ' . $e->getMessage();
             redirect('/labels');
         }
+    }
+
+    /**
+     * POST /labels/generate with the Mexico / South America box ticked
+     * (es_label): the Spanish OL835 label (owner, 2026-12-17/18;
+     * LabelPDFService::generateSpanishFromTemplate()). Same permission as
+     * the English label (read access to GHS Labels; the form carries the
+     * CSRF token as before, the label POST does not check it: it changes
+     * nothing). Everything is checked here, in the page's order, each
+     * refusal back on the page with its message:
+     *   - the product, as generate() resolves it (a customer code (alias) is
+     *     refused with the link to our own code, as before; a resale item
+     *     prints when its English label would, spanishTarget());
+     *   - the lot: 1 to 12 digits as always, and 9 or 10 digits starting with
+     *     a real YYMMDD date (SpanishLabel::lotError());
+     *   - the template: OL835 (SpanishLabel::isTemplate(); when no template
+     *     is named OL835 any more, the message says so);
+     *   - migration 076 (the lists);
+     *   - the product code: one of spanishProductCodes() for the product;
+     *   - the product type and the importer: on their lists;
+     *   - the net weight: a number in a weight unit (SpanishLabel::netWeightKg()).
+     * The Color Block is not read: the Spanish label has none (owner,
+     * 2026-12-18; the page does not post it while the box is ticked).
+     * The PDF is named {code}_label_{lot}_ES.pdf. Never returns.
+     */
+    private function generateSpanish(): never
+    {
+        $db = Database::getInstance();
+        $refuse = static function (string $message): never {
+            $_SESSION['_flash']['error'] = $message;
+            redirect('/labels');
+        };
+
+        $target = self::spanishTarget((int) ($_POST['finished_good_id'] ?? 0), trim((string) ($_POST['resale_code'] ?? '')), (($_POST['label_source'] ?? '') === 'rm'));
+        if (isset($target['refused'])) {
+            $_SESSION['label_alias_refused'] = $target['refused'];
+            redirect('/labels');
+        }
+        if (isset($target['error'])) {
+            $refuse($target['error']);
+        }
+
+        $lotNumber = trim((string) ($_POST['lot_number'] ?? ''));
+        if (!preg_match('/^\d{1,12}$/', $lotNumber)) {
+            $refuse('Lot number must be 1 to 12 digits.');
+        }
+        $lotError = SpanishLabel::lotError($lotNumber);
+        if ($lotError !== null) {
+            $refuse($lotError);
+        }
+
+        $templateId = (int) ($_POST['template_id'] ?? 0);
+        $template = $templateId > 0 ? LabelTemplate::findById($templateId) : null;
+        $template ??= LabelTemplate::getDefault();
+        if ($template === null || !SpanishLabel::isTemplate($template)) {
+            if (array_filter(LabelTemplate::all(), [SpanishLabel::class, 'isTemplate']) === []) {
+                $refuse('Mexico / South America labels print on the template named ' . SpanishLabel::TEMPLATE_NAME . ', and no label template has that name now. '
+                    . 'On Label Templates, rename the 6" x 1.5" template back to ' . SpanishLabel::TEMPLATE_NAME . ' (the label finds it by its name).');
+            }
+            $refuse('Mexico / South America labels print on the ' . SpanishLabel::TEMPLATE_NAME . ' template only. Pick ' . SpanishLabel::TEMPLATE_NAME
+                . ' as the label template, or untick Mexico / South America for an English label.');
+        }
+
+        if (!SpanishLabelLists::available($db)) {
+            $refuse('Mexico / South America labels need migration 076 (the importer and product type lists): run update.sh.');
+        }
+
+        $codes = self::spanishProductCodes($db, $target);
+        $posted = trim((string) ($_POST['es_product_code'] ?? ''));
+        $productCode = null;
+        foreach ($codes as $code) {
+            if (mb_strtoupper($code, 'UTF-8') === mb_strtoupper($posted, 'UTF-8')) {
+                $productCode = $code;
+                break;
+            }
+        }
+        if ($posted === '') {
+            $refuse('Pick the product code to print (Product code, CLAVE DEL PRODUCTO).');
+        }
+        if ($productCode === null) {
+            $refuse('"' . $posted . '" is not ' . ($codes[0] ?? $target['display_code']) . ' or one of its aliases. Pick the product code (CLAVE DEL PRODUCTO) from the list.');
+        }
+
+        $productType = SpanishLabelLists::productType($db, (int) ($_POST['es_product_type_id'] ?? 0));
+        if ($productType === null) {
+            $refuse('Pick a product type (PRODUCTO) from the list. To add one, use Manage lists next to it.');
+        }
+        $importer = SpanishLabelLists::importer($db, (int) ($_POST['es_importer_id'] ?? 0));
+        if ($importer === null) {
+            $refuse('Pick an importer (IMPORTADOR) from the list. To add one, use Manage lists next to it.');
+        }
+
+        $net = SpanishLabel::netWeightKg((string) ($_POST['net_weight_value'] ?? ''), (string) ($_POST['net_weight_unit'] ?? ''));
+        if ($net['error'] !== null) {
+            $refuse($net['error']);
+        }
+
+        $sheets = max(1, (int) ($_POST['sheets'] ?? 1));
+        $quantity = $sheets * max(1, (int) $template['cols']) * max(1, (int) $template['rows']);
+
+        try {
+            $sdsData = $target['sds_builder']();
+            $pdfContent = (new LabelPDFService())->generateSpanishFromTemplate($sdsData, $template, $quantity, [
+                'product_type'     => (string) $productType['name'],
+                'importer_name'    => (string) $importer['name'],
+                'importer_address' => (string) $importer['address'],
+                'product_code'     => $productCode,
+                'lot'              => $lotNumber,
+                'manufacture_date' => (string) SpanishLabel::lotDate($lotNumber),
+                'net_kg'           => (string) $net['kg'],
+            ]);
+            $filename = sanitize_filename($productCode) . '_label_' . $lotNumber . '_ES.pdf';
+            header('Content-Type: application/pdf');
+            header('Content-Disposition: inline; filename="' . $filename . '"');
+            header('Content-Length: ' . strlen($pdfContent));
+            echo $pdfContent;
+            exit;
+        } catch (\Throwable $e) {
+            $refuse('Label generation failed: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * The product picked at the top of the GHS Labels page, for the Mexico
+     * / South America label (the box, its Product code list and its POST):
+     * generate()'s two modes, with the sheet data in Spanish. A finished
+     * good by id (finished_good_id), else the code posted as resale_code
+     * (resolveLabelTarget(): our own finished good, else our own raw
+     * material; a customer code (alias) is refused: ['refused' =>
+     * aliasRefusal()]). ['error' => message] when there is no product. A
+     * raw material (a resale item) prints like our own products (owner,
+     * 2026-12-18: "Allow them"; HECHO EN: EUA and the FECHA DE FABRICACIÓN
+     * from the lot number as for every label), under the same gate as its
+     * English label (generate(): SDSReadinessService::
+     * resaleAutoPublishError(), the same message), from its resale sheet in
+     * Spanish (SDSGenerator::generateForResaleRawMaterial()). The target's
+     * sds_builder gives the Spanish sheet data; it also has 'base' and
+     * 'source' (the aliases that point at it, spanishProductCodes(): for a
+     * resale item its base code, the code before the first hyphen, and the
+     * raw material).
+     */
+    private static function spanishTarget(int $finishedGoodId, string $resaleCode, bool $rawMaterialOnly): array
+    {
+        if ($resaleCode !== '') {
+            $resolved = self::resolveLabelTarget($resaleCode, $rawMaterialOnly);
+            if ($resolved === null) {
+                return ['error' => 'Could not find a finished good or raw material with the code "' . $resaleCode . '".'];
+            }
+            if (isset($resolved['refused'])) {
+                return $resolved;
+            }
+            if (!empty($resolved['rm_id'])) {
+                $rmId = (int) $resolved['rm_id'];
+                $resaleBlock = \SDS\Services\SDSReadinessService::resaleAutoPublishError($rmId, Database::getInstance());
+                if ($resaleBlock !== null) {
+                    return ['error' => 'No label printed for ' . $resolved['display_code'] . '. ' . $resaleBlock];
+                }
+                $resolved['sds_builder'] = static fn(): array => (new SDSGenerator())->generateForResaleRawMaterial($rmId, SpanishLabel::LANGUAGE);
+                $resolved['base']   = AliasResolver::stripPack(trim($resaleCode));
+                $resolved['source'] = ['fg' => null, 'rm' => $rmId];
+                return $resolved;
+            }
+            $fgId = (int) $resolved['fg']['id'];
+            $resolved['sds_builder'] = static fn(): array => (new SDSGenerator())->generate($fgId, SpanishLabel::LANGUAGE);
+        } else {
+            $fg = $finishedGoodId > 0 ? FinishedGood::findById($finishedGoodId) : null;
+            if ($fg === null) {
+                return ['error' => 'Please select a valid product.'];
+            }
+            $resolved = [
+                'fg'           => $fg,
+                'display_code' => (string) $fg['product_code'],
+                'sds_builder'  => static fn(): array => (new SDSGenerator())->generate($finishedGoodId, SpanishLabel::LANGUAGE),
+            ];
+        }
+        $resolved['base']   = (string) $resolved['fg']['product_code'];
+        $resolved['source'] = ['fg' => (int) $resolved['fg']['id'], 'rm' => null];
+        return $resolved;
+    }
+
+    /**
+     * The Product code (CLAVE DEL PRODUCTO) choices of a spanishTarget():
+     * its own code without its pack size (R1055-84 -> R1055), then the
+     * codes of the aliases that point at it,
+     * each without its pack size, once, in order
+     * (SpanishLabel::productCodeOptions(), SpanishLabel::aliasCodes()).
+     *
+     * @return list<string>
+     */
+    private static function spanishProductCodes(Database $db, array $target): array
+    {
+        return SpanishLabel::productCodeOptions(
+            (string) $target['display_code'],
+            SpanishLabel::aliasCodes($db, (string) $target['base'], $target['source'])
+        );
     }
 
     /**

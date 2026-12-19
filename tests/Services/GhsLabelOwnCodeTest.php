@@ -118,7 +118,9 @@ echo "\nc. Every way to a label\n";
 $app = $src('src/Core/App.php');
 preg_match_all("/router->(get|post)\\('([^']+)',\\s*'LabelController@(\\w+)'\\)/", $app, $m, PREG_SET_ORDER);
 $routes = array_map(static fn(array $x): string => strtoupper($x[1]) . ' ' . $x[2] . ' ' . $x[3], $m);
-check($routes === ['GET /labels index', 'POST /labels/generate generate'], 'the only label routes: GET /labels and POST /labels/generate (no batch or API route)', $routes);
+// GET /labels/es-codes (2026-12-18) prints nothing: it lists the Mexico / South America box's
+// Product code choices; the Spanish label is printed by POST /labels/generate too.
+check($routes === ['GET /labels index', 'POST /labels/generate generate', 'GET /labels/es-codes esCodes'], 'the only label routes: GET /labels and POST /labels/generate (no batch or API route), and the Mexico / South America box\'s code list', $routes);
 $renderers = [];
 foreach (['src', 'scripts', 'cron', 'public'] as $dir) {
     $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($basePath . '/' . $dir, FilesystemIterator::SKIP_DOTS));

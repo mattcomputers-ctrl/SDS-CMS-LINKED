@@ -803,6 +803,14 @@ Owner, 2026-12-21: "When adding a private label sds item under a manufacturer, i
 10. - [ ] Prop 65 Lookup: search the item's custom code. It is listed as a private label item "made from raw material X", with that raw material's Prop 65 chemicals.
 11. - [ ] Live test (rolled back, safe on the live database): `sudo -u www-data php /var/www/sds-system/tests/Services/PrivateLabelRawMaterialLiveTest.php` ends "0 failures" (or prints SKIP). It publishes a few test private label SDSs for real, so it writes PDFs named ZZPLRM… to public/generated-pdfs and deletes them again; its last check says none is left. It also checks that no SDS was written under a raw material's own code.
 
+### 3.8ac Private label: Summary Spreadsheet (2026-12-21, no migration)
+
+Owner, 2026-12-21: "On the private label SDS page, when inside a manufacturer, can you provide a way to download to excel a list of the codes, their descriptions, and all the H codes (and statements) and P codes (and statements) associated with each product code, and all the Prop65 info for each product code. Call it "Summary Spreadsheet"." Do this after 3.8ab and before 3.9.
+
+1. - [ ] Private Label SDS → open a manufacturer → **Summary Spreadsheet**. The file `{Manufacturer}_Summary_{date}.xlsx` opens in Excel with no repair message. Row 1 (bold, stays in view when scrolling, with filter arrows): Product Code, Description, H Codes, Hazard Statements, P Codes, Precautionary Statements, Prop 65 Warning, Prop 65 Warning Text, Prop 65 Chemicals, SDS Version.
+2. - [ ] One row per active item, in the page's order. Compare one row with that item's English PDF: the code, description, H and P statements (one per line, "H315: Causes skin irritation") and the Prop 65 warning and chemicals match Sections 1, 2 and 15. A product that is not classified says "Not classified as a hazardous substance or mixture under GHS."; one without a Prop 65 warning says "No". SDS Version reads like "v3 (12/21/2026)". An item never published reads "Not published yet". Retired items are not listed.
+3. - [ ] Test (no database needed): `php /var/www/sds-system/tests/Services/PrivateLabelSummaryTest.php` ends "0 failures".
+
 ### 3.9 Finish
 
 - [ ] Settings → CMS Sync Schedule: "Auto bulk publish" ticked again.

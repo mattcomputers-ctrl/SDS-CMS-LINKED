@@ -380,6 +380,7 @@ class App
         $router->post('/private-label/manufacturer/{id}/items',           'PrivateLabelController@storeItem');
         $router->post('/private-label/manufacturer/{id}/republish-stale', 'PrivateLabelController@republishStale');
         $router->get('/private-label/manufacturer/{id}/download-all',    'PrivateLabelController@downloadAll');
+        $router->get('/private-label/manufacturer/{id}/summary-spreadsheet', 'PrivateLabelController@summarySpreadsheet');
         $router->get('/private-label/items/{id}/edit',                    'PrivateLabelController@editItem');
         $router->post('/private-label/items/{id}',                        'PrivateLabelController@updateItem');
         $router->post('/private-label/items/{id}/publish',                'PrivateLabelController@publishItem');

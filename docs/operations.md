@@ -1908,6 +1908,20 @@ Make sure that the pack extensions are not showing up on the SDSs." And:
   new version to that FG's active `auto_republish = 1` items. The
   `/sds-updates` "Republish Private Labels Only" button is a re-brand only
   (manufacturer address/logo change) — it never bumps the base SDS.
+- Manufacturer page downloads (active items only; retired ones left out):
+  **Download all SDSs (.zip)** (`PrivateLabelZip`: the latest PDF of every
+  item in every language) and **Summary Spreadsheet** (2026-12-21,
+  `PrivateLabelSummary` + `XlsxWriter`, `{Manufacturer}_Summary_{date}.xlsx`):
+  one row per item with its code, description, H codes and statements (the
+  lines Section 2 prints, OSHA combustible dust included), P codes and
+  statements, Prop 65 warning (Yes/No), warning text and listed
+  chemicals, and the SDS version. Each row is read from the item's latest
+  published English document (its snapshot), so it matches what that SDS
+  prints; an item with no published English document is listed as "Not
+  published yet". The .xlsx is written without a library (ZipArchive, the
+  `php8.4-zip` extension the .zip already needs); every cell is text, so
+  nothing in it is read as a formula. Both downloads are audited on the
+  manufacturer (`private_label_zip_download`, `private_label_summary_download`).
 - **Items made from a raw material** (migration 077; owner, 2026-12-21:
   "I only want to have generated SDSs for raw materials possible for
   aliases or private label SDSs. I'd never sell it under the base raw

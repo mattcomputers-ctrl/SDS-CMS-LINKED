@@ -28,6 +28,8 @@ use SDS\Services\SDSGenerator;
  *   /private-label                         manufacturers overview
  *   /private-label/manufacturer/{id}       items of one manufacturer -> latest PDF per language
  *   /private-label/manufacturer/{id}/download-all  those PDFs in one ZIP (active items, every language)
+ *   /private-label/manufacturer/{id}/summary-spreadsheet  Excel list of the active items: code, description,
+ *                                          H/P codes and statements, Prop 65 (latest English documents)
  *   /private-label/items/{id}/history      every version of one item
  *   /private-label/documents               flat cross-manufacturer audit view
  *   /private-label/product-info            JSON for the item form (aliases, publish-now state)
@@ -1135,6 +1137,68 @@ class PrivateLabelController
     }
 
     /**
+     * GET /private-label/manufacturer/{id}/summary-spreadsheet — "Summary
+     * Spreadsheet" (owner, 2026-12-21): an .xlsx with one row per active
+     * item: code, description, H codes and statements, P codes and
+     * statements, Prop 65 warning and chemicals, from its latest published
+     * English document (PrivateLabelSummary). Unpublished items are listed
+     * as "Not published yet".
+     */
+    public function summarySpreadsheet(string $id): void
+    {
+        $this->requireRead();
+
+        $mid          = (int) $id;
+        $manufacturer = Manufacturer::findById($mid);
+        if ($manufacturer === null) {
+            $_SESSION['_flash']['error'] = 'Manufacturer not found.';
+            redirect('/private-label');
+        }
+        $backUrl = '/private-label/manufacturer/' . $mid;
+        $name    = (string) $manufacturer['name'];
+
+        set_time_limit(0);
+
+        $rows = \SDS\Services\PrivateLabelSummary::rows(Database::getInstance(), $mid);
+        if ($rows === []) {
+            $_SESSION['_flash']['info'] = 'No active private label items for ' . $name . ' yet.';
+            redirect($backUrl);
+        }
+
+        $tmp = tempnam(sys_get_temp_dir(), 'pl_xlsx_');
+        try {
+            if ($tmp === false) {
+                throw new \RuntimeException('no temporary file');
+            }
+            \SDS\Services\XlsxWriter::write($tmp, 'Summary', \SDS\Services\PrivateLabelSummary::HEADERS, $rows, \SDS\Services\PrivateLabelSummary::WIDTHS);
+        } catch (\Throwable $e) {
+            if ($tmp !== false) {
+                @unlink($tmp);
+            }
+            $_SESSION['_flash']['error'] = 'Could not build the spreadsheet: ' . $e->getMessage() . '.';
+            redirect($backUrl);
+        }
+
+        AuditService::log('manufacturer', (string) $mid, 'private_label_summary_download', [
+            'manufacturer' => $name,
+            'items'        => count($rows),
+        ]);
+
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
+
+        $fileName = \SDS\Services\PrivateLabelSummary::fileName($name, $mid, date('Y-m-d'));
+        header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        header('Content-Disposition: attachment; filename="' . $fileName . '"');
+        header('Content-Length: ' . filesize($tmp));
+        header('Cache-Control: no-cache, must-revalidate');
+        readfile($tmp);
+        @unlink($tmp);
+        exit;
+    }
+
+    /**
      * GET /private-label/{id}/preview — renders the stored snapshot (what
      * the customer received). Falls back to live regeneration only when
      * no snapshot was stored.
@@ -1938,7 +2002,7 @@ class PrivateLabelController
      * The description printed on a private_label_sds row (frozen, with the
      * same legacy fallbacks as frozenCode()).
      */
-    private static function frozenDescription(array $pl): string
+    public static function frozenDescription(array $pl): string
     {
         if (isset($pl['product_description']) && $pl['product_description'] !== null && $pl['product_description'] !== '') {
             return (string) $pl['product_description'];

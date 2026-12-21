@@ -783,6 +783,10 @@ Owner, 2026-12-17: "There should be a check box for Mexico/South America." GHS L
 
 1. - [ ] A product that is not classified: its SDS preview, Section 2, says "Not classified as a hazardous substance or mixture under GHS." (Spanish, French and German previews say the same in their language). Nothing is republished for this; published SDSs keep the old sentence until they are next published.
 
+### 3.8aa Private label: download all SDSs as a .zip (2026-12-21, no migration)
+
+1. - [ ] Private Label SDS → open a manufacturer with published items → **Download all SDSs (.zip, n)**. The file is `{Manufacturer}_SDS_{date}.zip`; it holds n PDFs: the latest SDS of every active item in every language, named as the single downloads (`Acme_R1234_SDS.pdf`, `Acme_R1234_ESP_SDS.pdf`). Retired items are not in it. A manufacturer with nothing published shows the button greyed out.
+
 ### 3.9 Finish
 
 - [ ] Settings → CMS Sync Schedule: "Auto bulk publish" ticked again.

@@ -25,6 +25,7 @@ use SDS\Services\SDSGenerator;
  * Pages:
  *   /private-label                         manufacturers overview
  *   /private-label/manufacturer/{id}       items of one manufacturer -> latest PDF per language
+ *   /private-label/manufacturer/{id}/download-all  those PDFs in one ZIP (active items, every language)
  *   /private-label/items/{id}/history      every version of one item
  *   /private-label/documents               flat cross-manufacturer audit view
  *
@@ -343,9 +344,19 @@ class PrivateLabelController
             ? $rows
             : $this->buildRows(PrivateLabelItem::forManufacturer($mid, false, ''), $languages);
         $staleCount = 0;
+        $zipCount   = 0;   // PDFs in "Download all (.zip)": every active item, every language (PrivateLabelZip)
         foreach ($countRows as $r) {
-            if ((int) $r['item']['is_active'] === 1 && in_array($r['status']['code'], ['stale', 'never'], true)) {
+            if ((int) $r['item']['is_active'] !== 1) {
+                continue;
+            }
+            if (in_array($r['status']['code'], ['stale', 'never'], true)) {
                 $staleCount++;
+            }
+            foreach ($languages as $lang) {
+                $pl = $r['langs'][$lang] ?? null;
+                if ($pl !== null && (string) ($pl['status'] ?? '') === 'published' && (string) ($pl['pdf_path'] ?? '') !== '') {
+                    $zipCount++;
+                }
             }
         }
 
@@ -358,6 +369,7 @@ class PrivateLabelController
             'search'       => $search,
             'showRetired'  => $showRetired,
             'staleCount'   => $staleCount,
+            'zipCount'     => $zipCount,
         ]);
     }
 
@@ -934,6 +946,66 @@ class PrivateLabelController
     }
 
     /**
+     * GET /private-label/manufacturer/{id}/download-all — one ZIP with the
+     * latest PDF of every active item in every language, named as each
+     * single download is (PrivateLabelZip).
+     */
+    public function downloadAll(string $id): void
+    {
+        $this->requireRead();
+
+        $mid          = (int) $id;
+        $manufacturer = Manufacturer::findById($mid);
+        if ($manufacturer === null) {
+            $_SESSION['_flash']['error'] = 'Manufacturer not found.';
+            redirect('/private-label');
+        }
+        $backUrl = '/private-label/manufacturer/' . $mid;
+        $name    = (string) $manufacturer['name'];
+
+        set_time_limit(0);
+
+        $entries = \SDS\Services\PrivateLabelZip::entries(Database::getInstance(), $mid, $name, self::languages());
+        if ($entries === []) {
+            $_SESSION['_flash']['info'] = 'No published private label SDSs for ' . $name . ' yet.';
+            redirect($backUrl);
+        }
+
+        $tmp = tempnam(sys_get_temp_dir(), 'pl_zip_');
+        try {
+            if ($tmp === false) {
+                throw new \RuntimeException('no temporary file');
+            }
+            $count = \SDS\Services\PrivateLabelZip::write($entries, $tmp);
+        } catch (\Throwable $e) {
+            if ($tmp !== false) {
+                @unlink($tmp);
+            }
+            $_SESSION['_flash']['error'] = 'Could not build the ZIP: ' . $e->getMessage() . '.';
+            redirect($backUrl);
+        }
+
+        AuditService::log('manufacturer', (string) $mid, 'private_label_zip_download', [
+            'manufacturer' => $name,
+            'files'        => $count,
+        ]);
+
+        // Free the session lock: a large ZIP must not hold up the user's other tabs.
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
+
+        $zipName = \SDS\Services\PrivateLabelZip::zipName($name, $mid, date('Y-m-d'));
+        header('Content-Type: application/zip');
+        header('Content-Disposition: attachment; filename="' . $zipName . '"');
+        header('Content-Length: ' . filesize($tmp));
+        header('Cache-Control: no-cache, must-revalidate');
+        readfile($tmp);
+        @unlink($tmp);
+        exit;
+    }
+
+    /**
      * GET /private-label/{id}/preview — renders the stored snapshot (what
      * the customer received). Falls back to live regeneration only when
      * no snapshot was stored.
@@ -1413,7 +1485,7 @@ class PrivateLabelController
      * its pack size (pack extension list), then the FG product code. Expects
      * the row joined with alias_code and fg_product_code.
      */
-    private static function frozenCode(array $pl): string
+    public static function frozenCode(array $pl): string
     {
         if (isset($pl['product_code']) && $pl['product_code'] !== null && $pl['product_code'] !== '') {
             return (string) $pl['product_code'];

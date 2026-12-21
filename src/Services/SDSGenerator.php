@@ -1530,7 +1530,7 @@ class SDSGenerator
      * no is_classified key; for those the same test isClassified() applies to
      * the hazard result is applied to the payload's own signal_word,
      * pictograms, hazard_classes and h_statements, so a re-render never puts
-     * "Not a hazardous substance or mixture." above a classified product's
+     * "Not classified as a hazardous substance or mixture under GHS." above a classified product's
      * hazards. PDFService::renderSection2(), sds/preview.php and
      * AbbreviationService all read this one predicate.
      */

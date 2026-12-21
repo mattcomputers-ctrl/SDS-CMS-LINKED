@@ -14,7 +14,7 @@ return [
         'title'          => 'Hazard(s) Identification',
         'other_hazards'  => 'None known.',
         'other_hazards_uv' => 'Uncured product may polymerize when exposed to UV light, elevated temperatures or contaminants.', // A9: UV/LED families
-        'not_classified' => 'Not a hazardous substance or mixture.',
+        'not_classified' => 'Not classified as a hazardous substance or mixture under GHS.',
         // A12(c) combustible dust (raw_materials.combustible_dust = yes; Powder/Solid product)
         'combustible_dust_class'     => 'Combustible Dust',
         'combustible_dust_statement' => 'May form combustible dust concentrations in air.',

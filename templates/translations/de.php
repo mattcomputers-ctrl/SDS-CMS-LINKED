@@ -14,7 +14,7 @@ return [
         'title'          => 'Mögliche Gefahren',
         'other_hazards'  => 'Keine bekannt.',
         'other_hazards_uv' => 'Ungehärtetes Produkt kann bei Einwirkung von UV-Licht, erhöhten Temperaturen oder Verunreinigungen polymerisieren.',
-        'not_classified' => 'Kein gefährlicher Stoff oder gefährliches Gemisch.',
+        'not_classified' => 'Nicht als gefährlicher Stoff oder gefährliches Gemisch gemäß GHS eingestuft.',
         // A12(c) combustible dust (raw_materials.combustible_dust = yes; Powder/Solid product)
         'combustible_dust_class'     => 'Brennbarer Staub',
         'combustible_dust_statement' => 'Kann in der Luft brennbare Staubkonzentrationen bilden.',

@@ -145,12 +145,12 @@ $src = static function (string $rel) use ($basePath): string {
 $pdfSrc = $src('src/Services/PDFService.php');
 $preSrc = $src('src/Views/sds/preview.php');
 check($pdfSrc !== '' && $preSrc !== '', 'renderer sources readable');
-foreach (["'H-Codes'", "'None'", "'UV Acrylate Information'", "'Safety Data Sheet'", "'SDS - '", "'Draft (not yet published)'", "'Not a hazardous substance or mixture.'", "'Mobility in Soil'", "'Listed chemicals'", "'de minimis threshold'"] as $needle) {
+foreach (["'H-Codes'", "'None'", "'UV Acrylate Information'", "'Safety Data Sheet'", "'SDS - '", "'Draft (not yet published)'", "'Not a hazardous substance or mixture.'", "'Not classified as a hazardous substance or mixture under GHS.'", "'Mobility in Soil'", "'Listed chemicals'", "'de minimis threshold'"] as $needle) {
     check(strpos($pdfSrc, $needle) === false, "PDFService.php: no {$needle}");
 }
 check(preg_match('/(?<!mb_)strtoupper\(\$/', $pdfSrc) === 0, 'PDFService.php: no byte-wise strtoupper($...)');
 check(preg_match('/(?<!mb_)substr\(\$hapName/', $pdfSrc) === 0, 'PDFService.php: HAP name truncated with mb_substr');
-foreach (['>H-Codes<', '>None<', "'UV Acrylate Information'", 'alt="Company Logo"', 'alt="Warning"', "'Not a hazardous substance or mixture.'", "'Listed chemicals'"] as $needle) {
+foreach (['>H-Codes<', '>None<', "'UV Acrylate Information'", 'alt="Company Logo"', 'alt="Warning"', "'Not a hazardous substance or mixture.'", "'Not classified as a hazardous substance or mixture under GHS.'", "'Listed chemicals'"] as $needle) {
     check(strpos($preSrc, $needle) === false, "preview.php: no {$needle}");
 }
 // strtoupper($language) on the ASCII language code in the preview banner is fine.

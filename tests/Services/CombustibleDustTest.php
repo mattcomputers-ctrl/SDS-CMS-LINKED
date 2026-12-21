@@ -265,7 +265,7 @@ try {
         $onOneLine = $onOneLine || str_contains($l, 'Combustible Dust: May form combustible dust concentrations in air.');
     }
     check($onOneLine, 'PDF prints "Combustible Dust: May form combustible dust concentrations in air."', $printed);
-    check(str_contains($printed, 'Combustible Dust') && !str_contains($printed, 'Not a hazardous substance or mixture.'), 'PDF: no "Not a hazardous substance or mixture."', $printed);
+    check(str_contains($printed, 'Combustible Dust') && !str_contains($printed, 'Not classified as a hazardous substance or mixture under GHS.') && !str_contains($printed, 'Not a hazardous substance or mixture.'), 'PDF: no "Not classified as a hazardous substance or mixture under GHS."', $printed);
 } catch (\Throwable $e) {
     check(false, 'PDF render threw: ' . get_class($e) . ': ' . $e->getMessage());
 }

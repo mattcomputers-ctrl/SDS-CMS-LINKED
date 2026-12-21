@@ -508,7 +508,7 @@ class SDSReadinessService
      *
      * The CMS sync now creates a raw material for every Resale GL item, most
      * of them with no data yet. An empty composition renders a full sheet that
-     * says "Not a hazardous substance or mixture", so the AUTOMATIC paths
+     * says "Not classified as a hazardous substance or mixture under GHS", so the AUTOMATIC paths
      * (shipped-SDS export / send queue through AliasPublisher, bulk publish,
      * GHS labels) may build a resale sheet only when a person has reviewed the
      * raw material AND it either has constituent data or already has a resale

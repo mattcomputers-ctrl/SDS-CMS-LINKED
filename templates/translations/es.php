@@ -14,7 +14,7 @@ return [
         'title'          => 'Identificación de Peligros',
         'other_hazards'  => 'Ninguno conocido.',
         'other_hazards_uv' => 'El producto sin curar puede polimerizar al exponerse a la luz UV, a temperaturas elevadas o a contaminantes.',
-        'not_classified' => 'No es una sustancia o mezcla peligrosa.',
+        'not_classified' => 'No clasificado como sustancia o mezcla peligrosa según el SGA.',
         // A12(c) combustible dust (raw_materials.combustible_dust = yes; Powder/Solid product)
         'combustible_dust_class'     => 'Polvo combustible',
         'combustible_dust_statement' => 'Puede formar concentraciones de polvo combustible en el aire.',

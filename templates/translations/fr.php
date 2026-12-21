@@ -14,7 +14,7 @@ return [
         'title'          => 'Identification des Dangers',
         'other_hazards'  => 'Aucun connu.',
         'other_hazards_uv' => 'Le produit non réticulé peut polymériser lorsqu\'il est exposé à la lumière UV, à des températures élevées ou à des contaminants.',
-        'not_classified' => 'N\'est pas une substance ou un mélange dangereux.',
+        'not_classified' => 'Non classé comme substance ou mélange dangereux selon le SGH.',
         // A12(c) combustible dust (raw_materials.combustible_dust = yes; Powder/Solid product)
         'combustible_dust_class'     => 'Poussières combustibles',
         'combustible_dust_statement' => 'Peut former des concentrations de poussières combustibles dans l\'air.',

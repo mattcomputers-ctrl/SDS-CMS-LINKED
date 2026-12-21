@@ -692,13 +692,19 @@ final class NotificationService
         $types  = ['fg' => 'Finished good', 'resale' => 'Resale', 'pl' => 'Private label'];
         $all    = [];
         if (!empty($report['on'])) {
+            // 'pl' rows other than frozen (migration 077): private label documents made from a raw
+            // material. A blank company phone does not hold them, and they are never emailed.
             if ((int) ($report['phone_waiting'] ?? 0) > 0) {
                 foreach ($report['due'] ?? [] as $r) {
+                    if (($r['type'] ?? '') === 'pl') {
+                        continue;
+                    }
                     $all[] = $r + ['why' => 'Waiting: the company emergency phone is blank (Admin Settings).', 'customers' => self::AGE_CUSTOMERS_CURRENT];
                 }
             }
             foreach ($report['blocked'] ?? [] as $r) {
-                $all[] = $r + ['why' => (string) $r['reason'], 'customers' => empty($r['sends_held']) ? self::AGE_CUSTOMERS_CURRENT : self::AGE_CUSTOMERS_HELD];
+                $all[] = $r + ['why' => (string) $r['reason'], 'customers' => ($r['type'] ?? '') === 'pl' ? self::AGE_CUSTOMERS_PL
+                    : (empty($r['sends_held']) ? self::AGE_CUSTOMERS_CURRENT : self::AGE_CUSTOMERS_HELD)];
             }
             foreach ($report['retry'] ?? [] as $r) {
                 $failedTs = PublishClock::parseUtc((string) ($r['failed_at'] ?? ''));
@@ -706,7 +712,7 @@ final class NotificationService
                     ? 'Failed; tried again ' . BulkPublishController::AGE_RETRY_HOURS . ' hours after the failure: ' . $r['reason']
                     : 'Failed ' . date('m/d/Y H:i', $failedTs) . '; next try after '
                         . date('m/d/Y H:i', $failedTs + BulkPublishController::AGE_RETRY_HOURS * 3600) . ': ' . $r['reason'],
-                    'customers' => self::AGE_CUSTOMERS_CURRENT];
+                    'customers' => ($r['type'] ?? '') === 'pl' ? self::AGE_CUSTOMERS_PL : self::AGE_CUSTOMERS_CURRENT];
             }
             foreach ($report['frozen'] ?? [] as $r) {
                 $all[] = $r + ['why' => (string) $r['reason'], 'customers' => self::AGE_CUSTOMERS_PL];

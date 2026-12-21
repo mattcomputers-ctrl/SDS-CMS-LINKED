@@ -114,7 +114,9 @@ class BulkPublishController
      * that English lands first. DB-free.
      *
      *  - All items of one source (FG: base, alias and private-label items;
-     *    resale RM: base and alias items) stay in one batch, so the worker
+     *    resale RM: base and alias items; a raw material: the private-label
+     *    items made from it, migration 077, with its resale items when it
+     *    has any) stay in one batch, so the worker
      *    computes the source's data and gates once and reuses them for every
      *    language. Only a run with fewer sources than workers splits sources
      *    by language, so no worker sits idle.
@@ -136,7 +138,8 @@ class BulkPublishController
 
         $groups = [];
         foreach ($items as $item) {
-            $key = (($item['type'] ?? '') === 'resale') ? 'rm' . (int) $item['rm_id'] : 'fg' . (int) $item['id'];
+            // A private-label item made from a raw material (rm_id, migration 077) is keyed by its raw material.
+            $key = (($item['type'] ?? '') === 'resale' || !empty($item['rm_id'])) ? 'rm' . (int) $item['rm_id'] : 'fg' . (int) $item['id'];
             $groups[$key][] = $item;
         }
 
@@ -485,12 +488,15 @@ class BulkPublishController
      * pack extension (a finished good's product code, a resale item's base),
      * the internal base of an alias with either code, and the finished good
      * of an active private label item whose custom code it is (also followed
-     * by a pack extension: the longest custom code before a '-').
+     * by a pack extension: the longest custom code before a '-'), or, for an
+     * item made from a raw material (migration 077), that raw material
+     * ('rm_ids': its private label documents' 2-year republish; never the
+     * raw material's own resale SDS, which goes by its codes).
      *
      * @param iterable<string> $codes shipment item codes and item (alias) names
      * @param iterable<array{customer_code:?string, internal_code_base:?string}> $aliases
-     * @param iterable<array{custom_code:?string, finished_good_id:int|string}> $plItems active private label items
-     * @return array{codes: array<string,true>, fg_ids: array<int,true>}
+     * @param iterable<array{custom_code:?string, finished_good_id:int|string|null, raw_material_id?:int|string|null}> $plItems active private label items
+     * @return array{codes: array<string,true>, fg_ids: array<int,true>, rm_ids: array<int,true>}
      */
     public static function shippedScopeFrom(iterable $codes, iterable $aliases, iterable $plItems): array
     {
@@ -502,15 +508,21 @@ class BulkPublishController
                 $aliasBases[$k][$b] = true;
             }
         }
-        $plByCode = [];
+        $plByCode = [];   // custom code => ['fg' => [finished good id => true], 'rm' => [raw material id => true]]
         foreach ($plItems as $p) {
             $k = strtoupper(trim((string) ($p['custom_code'] ?? '')));
-            if ($k !== '') {
-                $plByCode[$k][(int) $p['finished_good_id']] = true;
+            if ($k === '') {
+                continue;
+            }
+            $rmId = (int) ($p['raw_material_id'] ?? 0);   // migration 077: an item made from a raw material
+            if ($rmId > 0) {
+                $plByCode[$k]['rm'][$rmId] = true;
+            } else {
+                $plByCode[$k]['fg'][(int) $p['finished_good_id']] = true;
             }
         }
 
-        $out = ['codes' => [], 'fg_ids' => []];
+        $out = ['codes' => [], 'fg_ids' => [], 'rm_ids' => []];
         foreach ($codes as $raw) {
             $up = strtoupper(trim((string) $raw));
             if ($up === '') {
@@ -525,13 +537,16 @@ class BulkPublishController
                     $out['codes'][(string) $base] = true;
                 }
             }
-            $plFgs = $plByCode[$up] ?? null;
+            $plHit = $plByCode[$up] ?? null;
             $pos   = strlen($up);
-            while ($plFgs === null && ($pos = strrpos(substr($up, 0, $pos), '-')) !== false && $pos > 0) {
-                $plFgs = $plByCode[rtrim(substr($up, 0, $pos))] ?? null;
+            while ($plHit === null && ($pos = strrpos(substr($up, 0, $pos), '-')) !== false && $pos > 0) {
+                $plHit = $plByCode[rtrim(substr($up, 0, $pos))] ?? null;
             }
-            foreach ($plFgs ?? [] as $fgId => $_) {
+            foreach ($plHit['fg'] ?? [] as $fgId => $_) {
                 $out['fg_ids'][(int) $fgId] = true;
+            }
+            foreach ($plHit['rm'] ?? [] as $rmId => $_) {
+                $out['rm_ids'][(int) $rmId] = true;
             }
         }
         return $out;
@@ -543,7 +558,7 @@ class BulkPublishController
      * shippedScopeFrom()). If shipments cannot be read, everything counts as
      * shipped ('all'), so no due sheet is skipped for it.
      *
-     * @return array{codes: array<string,true>, fg_ids: array<int,true>, all?: bool}
+     * @return array{codes: array<string,true>, fg_ids: array<int,true>, rm_ids: array<int,true>, all?: bool}
      */
     public static function shippedScope(Database $db, ?int $now = null): array
     {
@@ -557,22 +572,29 @@ class BulkPublishController
             $aliases = $db->fetchAll("SELECT customer_code, internal_code_base FROM aliases");
         } catch (\Throwable $e) {
             error_log('BulkPublishController::shippedScope: ' . $e->getMessage());
-            return ['codes' => [], 'fg_ids' => [], 'all' => true];
+            return ['codes' => [], 'fg_ids' => [], 'rm_ids' => [], 'all' => true];
         }
         try {
-            $pl = $db->fetchAll("SELECT custom_code, finished_good_id FROM private_label_items WHERE is_active = 1 AND custom_code IS NOT NULL AND custom_code <> ''");
+            // raw_material_id: migration 077 (named only once it exists; update.sh copies the code first)
+            $rmCol = \SDS\Models\PrivateLabelItem::hasRawMaterialColumn($db) ? ', raw_material_id' : '';
+            $pl = $db->fetchAll("SELECT custom_code, finished_good_id{$rmCol} FROM private_label_items WHERE is_active = 1 AND custom_code IS NOT NULL AND custom_code <> ''");
         } catch (\Throwable $e) {
             $pl = [];   // before migration 051
         }
         return self::shippedScopeFrom($codes, $aliases, $pl);
     }
 
-    /** Pure: a product code (or resale base) or finished good is in shippedScope(). */
-    public static function inShippedScope(array $scope, string $code, ?int $fgId = null): bool
+    /**
+     * Pure: a product code (or resale base), finished good or (the private
+     * label documents made from it, migration 077) raw material is in
+     * shippedScope().
+     */
+    public static function inShippedScope(array $scope, string $code, ?int $fgId = null, ?int $rmId = null): bool
     {
         return !empty($scope['all'])
             || isset($scope['codes'][strtoupper(trim($code))])
-            || ($fgId !== null && isset($scope['fg_ids'][$fgId]));
+            || ($fgId !== null && isset($scope['fg_ids'][$fgId]))
+            || ($rmId !== null && isset($scope['rm_ids'][$rmId]));
     }
 
     /**
@@ -700,16 +722,25 @@ class BulkPublishController
      * sheet per version (frozenFirstSheetsSql(), the highest version kept
      * here); with any over the age, the shipments and the items' details.
      *
-     * @param array<int,string> $candidates finished good id => product code
-     * @return list<array{pl_item_id:int, code:string, manufacturer:string, fg_id:int, product_code:string, version:int, first_published_at:string}>
+     * $kind 'rm' (migration 077): items made from a raw material instead,
+     * $candidates raw material id => its code before the first hyphen (in
+     * scope when that code, a pack size or an alias of it, or the custom
+     * code of a private label item made from it shipped); 'rm_id' is added
+     * and product_code is the raw material's code.
+     *
+     * @param array<int,string> $candidates finished good id => product code ($kind 'rm': raw material id => base code)
+     * @return list<array{pl_item_id:int, code:string, manufacturer:string, fg_id:int, product_code:string, version:int, first_published_at:string, rm_id?:int}>
      */
-    private static function frozenPrivateLabelsOverAge(Database $db, array &$ctx, array $candidates): array
+    private static function frozenPrivateLabelsOverAge(Database $db, array &$ctx, array $candidates, string $kind = 'fg'): array
     {
+        $isRm = $kind === 'rm';
         try {
-            $frozen = [];   // item id => finished good id
-            foreach ($db->fetchAll("SELECT id, finished_good_id FROM private_label_items WHERE is_active = 1 AND auto_republish = 0") as $r) {
-                if (isset($candidates[(int) $r['finished_good_id']])) {
-                    $frozen[(int) $r['id']] = (int) $r['finished_good_id'];
+            $frozen = [];   // item id => finished good id (raw material id for $kind 'rm')
+            $rmCol  = \SDS\Models\PrivateLabelItem::hasRawMaterialColumn($db) ? 'raw_material_id' : 'NULL AS raw_material_id';
+            foreach ($db->fetchAll("SELECT id, finished_good_id, {$rmCol} FROM private_label_items WHERE is_active = 1 AND auto_republish = 0") as $r) {
+                $baseId = (int) ($isRm ? $r['raw_material_id'] : $r['finished_good_id']);
+                if ($baseId > 0 && isset($candidates[$baseId])) {
+                    $frozen[(int) $r['id']] = $baseId;
                 }
             }
             if ($frozen === []) {
@@ -730,7 +761,8 @@ class BulkPublishController
                     continue;
                 }
                 $ctx['scope'] ??= self::shippedScope($db);
-                if (self::inShippedScope($ctx['scope'], (string) $candidates[$frozen[$id]], $frozen[$id])) {
+                if ($isRm ? self::inShippedScope($ctx['scope'], (string) $candidates[$frozen[$id]], null, $frozen[$id])
+                          : self::inShippedScope($ctx['scope'], (string) $candidates[$frozen[$id]], $frozen[$id])) {
                     $over[$id] = $l;
                 }
             }
@@ -739,12 +771,15 @@ class BulkPublishController
             }
             $rows = [];
             foreach (array_chunk(array_keys($over), 500) as $ids) {
+                // LEFT JOIN finished_goods + raw materials (migration 077): one row shape for both kinds.
                 array_push($rows, ...$db->fetchAll(
                     "SELECT i.*, fg.product_code AS fg_product_code, fg.description AS fg_description,
+                            rm.internal_code AS rm_internal_code, rm.supplier_product_name AS rm_description,
                             m.name AS manufacturer_name, a.customer_code AS alias_customer_code,
                             a.description AS alias_description, a.internal_code_base AS alias_internal_code_base
                      FROM private_label_items i
-                     INNER JOIN finished_goods fg ON fg.id = i.finished_good_id
+                     LEFT JOIN finished_goods fg ON fg.id = i.finished_good_id
+                     " . \SDS\Models\PrivateLabelItem::rawMaterialJoin('i', $db) . "
                      INNER JOIN manufacturers m ON m.id = i.manufacturer_id
                      LEFT JOIN aliases a ON a.id = i.alias_id
                      WHERE i.id IN (" . implode(',', array_fill(0, count($ids), '?')) . ")",
@@ -762,10 +797,10 @@ class BulkPublishController
                 'code'               => \SDS\Services\PrivateLabelPublisher::resolveIdentity($r)['code'],
                 'manufacturer'       => (string) $r['manufacturer_name'],
                 'fg_id'              => (int) $r['finished_good_id'],
-                'product_code'       => (string) $r['fg_product_code'],
+                'product_code'       => $isRm ? trim((string) $r['rm_internal_code']) : (string) $r['fg_product_code'],
                 'version'            => $over[$id]['version'],
                 'first_published_at' => $over[$id]['first_at'],
-            ];
+            ] + ($isRm ? ['rm_id' => (int) $r['raw_material_id']] : []);
         }
         usort($out, static fn (array $a, array $b): int => [$a['product_code'], $a['pl_item_id']] <=> [$b['product_code'], $b['pl_item_id']]);
         return $out;
@@ -793,22 +828,30 @@ class BulkPublishController
      * is still sent). 'phone_waiting': due sources a blank
      * company emergency phone keeps from publishing (buildWorkItems() skips them).
      *
-     * @return array{on: bool, cutoff: ?string, due_fg: int, due_resale: int, due: list<array>, blocked: list<array>,
+     * $rmPlPlan (migration 077): computeRawMaterialPrivateLabels(), the
+     * private label documents made from a raw material. Their rows have type
+     * 'pl' and the item id ('due_pl' counts the due ones); a blank company
+     * phone does not hold them (they print the manufacturer's number), so
+     * they are not in 'phone_waiting'.
+     *
+     * @return array{on: bool, cutoff: ?string, due_fg: int, due_resale: int, due_pl: int, due: list<array>, blocked: list<array>,
      *               retry: list<array>, frozen: list<array>, unshipped: int, phone_waiting: int}
      */
-    public static function ageReport(array $fgPlan, array $resalePlan, ?string $companyPhoneError): array
+    public static function ageReport(array $fgPlan, array $resalePlan, ?string $companyPhoneError, array $rmPlPlan = []): array
     {
         $fa  = $fgPlan['age'] ?? null;
         $ra  = $resalePlan['age'] ?? null;
+        $pa  = $rmPlPlan['age'] ?? null;
         $row = static function (array $e, string $type, array $extra = []): array {
             $isResale = $type === 'resale';
+            $isPl     = $type === 'pl';   // a private label document made from a raw material
             return [
                 'type'               => $type,
-                'id'                 => (int) ($isResale ? $e['rm_id'] : $e['id']),
+                'id'                 => (int) ($isResale ? $e['rm_id'] : ($isPl ? $e['pl_item_id'] : $e['id'])),
                 // A resale item is listed under the code its sheet prints
                 // (sds_pack_code() of its raw-material code, owner 2026-12-15),
                 // not its matching key, the code before the first hyphen.
-                'code'               => (string) ($isResale ? ($e['printed_code'] ?? $e['base_code']) : $e['product_code']),
+                'code'               => (string) ($isResale ? ($e['printed_code'] ?? $e['base_code']) : ($isPl ? $e['code'] : $e['product_code'])),
                 'version'            => (int) ($e['current_version'] ?? 0),
                 'first_published_at' => (string) ($e['first_published_at'] ?? ''),
                 'reason'             => (string) ($e['reason'] ?? ''),
@@ -816,10 +859,10 @@ class BulkPublishController
                 'sends_held'         => !empty($e['sends_held']),
             ] + $extra;
         };
-        $out = ['on' => $fa !== null || $ra !== null, 'cutoff' => $fa['cutoff'] ?? $ra['cutoff'] ?? null,
-                'due_fg' => count($fa['due'] ?? []), 'due_resale' => count($ra['due'] ?? []),
+        $out = ['on' => $fa !== null || $ra !== null || $pa !== null, 'cutoff' => $fa['cutoff'] ?? $ra['cutoff'] ?? $pa['cutoff'] ?? null,
+                'due_fg' => count($fa['due'] ?? []), 'due_resale' => count($ra['due'] ?? []), 'due_pl' => count($pa['due'] ?? []),
                 'due' => [], 'blocked' => [], 'retry' => [], 'frozen' => [],
-                'unshipped' => (int) ($fa['unshipped'] ?? 0) + (int) ($ra['unshipped'] ?? 0), 'phone_waiting' => 0];
+                'unshipped' => (int) ($fa['unshipped'] ?? 0) + (int) ($ra['unshipped'] ?? 0) + (int) ($pa['unshipped'] ?? 0), 'phone_waiting' => 0];
         foreach (['due', 'blocked', 'retry'] as $k) {
             foreach ($fa[$k] ?? [] as $e) {
                 $out[$k][] = $row($e, 'fg');
@@ -827,12 +870,15 @@ class BulkPublishController
             foreach ($ra[$k] ?? [] as $e) {
                 $out[$k][] = $row($e, 'resale');
             }
+            foreach ($pa[$k] ?? [] as $e) {
+                $out[$k][] = $row($e, 'pl', ['manufacturer' => (string) $e['manufacturer'], 'product_code' => (string) $e['product_code']]);
+            }
         }
-        foreach ($fa['frozen'] ?? [] as $p) {
+        foreach (array_merge($fa['frozen'] ?? [], $pa['frozen'] ?? []) as $p) {
             $out['frozen'][] = [
                 'type' => 'pl', 'id' => (int) $p['pl_item_id'], 'code' => (string) $p['code'], 'version' => (int) $p['version'],
                 'first_published_at' => (string) $p['first_published_at'], 'failed_at' => null, 'sends_held' => false,
-                'reason' => 'Frozen private label document of ' . $p['manufacturer'] . ', made from ' . $p['product_code']
+                'reason' => 'Frozen private label document of ' . $p['manufacturer'] . ', made from ' . (!empty($p['rm_id']) ? 'raw material ' : '') . $p['product_code']
                     . ' ("Automatically republish with the base product" is off): only its Republish button makes a new version.',
                 'manufacturer' => (string) $p['manufacturer'], 'product_code' => (string) $p['product_code'],
             ];
@@ -844,15 +890,17 @@ class BulkPublishController
     }
 
     /**
-     * The 2-year republish of the current state (both planners in full mode),
-     * for the 2am email: ageReport().
+     * The 2-year republish of the current state (both planners in full mode,
+     * and the private label documents made from a raw material), for the
+     * 2am email: ageReport().
      */
     public static function currentAgeReport(Database $db): array
     {
         return self::ageReport(
             self::computeEligibleFinishedGoods($db),
             self::computeEligibleResaleItems($db),
-            \SDS\Services\SDSReadinessService::companyEmergencyPhoneErrorFromDb($db)
+            \SDS\Services\SDSReadinessService::companyEmergencyPhoneErrorFromDb($db),
+            self::computeRawMaterialPrivateLabels($db)
         );
     }
 
@@ -872,16 +920,19 @@ class BulkPublishController
         $count  = static function (array $list, string $type): int {
             return count(array_filter($list, static fn (array $r): bool => $r['type'] === $type));
         };
-        if ($report['due_fg'] + $report['due_resale'] > 0) {
+        $duePl = (int) ($report['due_pl'] ?? 0);   // private label documents made from a raw material (migration 077)
+        if ($report['due_fg'] + $report['due_resale'] + $duePl > 0) {
             $lines[] = 'Due for 2-year republish: ' . $report['due_fg'] . ' finished goods, ' . $report['due_resale']
-                . ' resale items (current SDS first published on or before ' . $report['cutoff'] . ' UTC; included above)';
+                . ' resale items' . ($duePl > 0 ? ', ' . $duePl . ' private label documents made from raw materials' : '')
+                . ' (current SDS first published on or before ' . $report['cutoff'] . ' UTC; included above)';
         }
         if ($report['phone_waiting'] > 0) {
             $lines[] = '2-year republish waiting: the company emergency phone is blank (' . $report['phone_waiting'] . ' not published, private label documents included)';
         }
         if ($report['blocked'] !== []) {
+            $blockedPl = $count($report['blocked'], 'pl');
             $lines[] = 'Over ' . $period . ' old but blocked: ' . $count($report['blocked'], 'fg') . ' finished goods, '
-                . $count($report['blocked'], 'resale') . ' resale items';
+                . $count($report['blocked'], 'resale') . ' resale items' . ($blockedPl > 0 ? ', ' . $blockedPl . ' private label documents' : '');
         }
         if ($report['retry'] !== []) {
             $lines[] = '2-year republish retried later (failed in the last ' . self::AGE_RETRY_HOURS . ' h): ' . count($report['retry']);
@@ -1377,6 +1428,11 @@ class BulkPublishController
             );
             $plItemCount = (int) ($plStats['cnt'] ?? 0);
         }
+        // Private label documents made from a raw material (migration 077):
+        // their own planner, one document per item; a blank company phone
+        // does not hold them (they print the manufacturer's number).
+        $rmPlPlan     = self::computeRawMaterialPrivateLabels($db);
+        $plItemCount += count($rmPlPlan['eligible']);
 
         $incompleteCount   = $companyPhoneError !== null ? 0
             : count($eligibility['incomplete'] ?? []) + count($resaleEligibility['incomplete'] ?? []);
@@ -1385,7 +1441,7 @@ class BulkPublishController
         // the age but not republished, with why. The hourly run only publishes
         // with "Auto-run Bulk SDS Publish after every CMS sync" ticked.
         $ageMonths = self::maxSheetAgeMonths($db);
-        $age       = self::ageReport($eligibility, $resaleEligibility, $companyPhoneError);
+        $age       = self::ageReport($eligibility, $resaleEligibility, $companyPhoneError, $rmPlPlan);
         $autoRow   = $db->fetch("SELECT `value` FROM settings WHERE `key` = 'cms_sync.auto_bulk_publish'");
         $cmsRow    = $db->fetch("SELECT `value` FROM settings WHERE `key` = 'cms_sync.enabled'");
 
@@ -1396,6 +1452,9 @@ class BulkPublishController
             'blockedCount'        => count($blockedFgs),
             'aliasCount'          => $aliasCount,
             'plItemCount'         => $plItemCount,
+            'rmPlCount'           => count($rmPlPlan['eligible']),
+            'rmPlBlockedCount'    => count($rmPlPlan['blocked']),
+            'rmPlBlocked'         => array_slice($rmPlPlan['blocked'], 0, 200),
             'resaleCount'         => count($eligibleResale),
             'resaleBlockedCount'  => count($blockedResale),
             'resaleBlocked'       => array_slice($blockedResale, 0, 200),
@@ -1969,51 +2028,7 @@ class BulkPublishController
         }
         $placeholders = implode(',', array_fill(0, count($rmIds), '?'));
 
-        $rmMaxUpstream = [];
-        foreach ($db->fetchAll("SELECT id, updated_at FROM raw_materials WHERE id IN ({$placeholders})", $rmIds) as $r) {
-            $rmMaxUpstream[(int) $r['id']] = $r['updated_at'];
-        }
-        foreach ($db->fetchAll(
-            "SELECT raw_material_id, MAX(updated_at) AS max_upd
-             FROM raw_material_constituents
-             WHERE raw_material_id IN ({$placeholders})
-             GROUP BY raw_material_id",
-            $rmIds
-        ) as $r) {
-            $rmId = (int) $r['raw_material_id'];
-            if (!isset($rmMaxUpstream[$rmId]) || $r['max_upd'] > $rmMaxUpstream[$rmId]) {
-                $rmMaxUpstream[$rmId] = $r['max_upd'];
-            }
-        }
-        // Pull CPDs active on constituents of these RMs and compare.
-        foreach ($db->fetchAll(
-            "SELECT rmc.raw_material_id, MAX(cpd.updated_at) AS max_upd
-             FROM raw_material_constituents rmc
-             INNER JOIN competent_person_determinations cpd
-                 ON cpd.cas_number = rmc.cas_number AND cpd.is_active = 1
-             WHERE rmc.raw_material_id IN ({$placeholders})
-             GROUP BY rmc.raw_material_id",
-            $rmIds
-        ) as $r) {
-            $rmId = (int) $r['raw_material_id'];
-            if (!isset($rmMaxUpstream[$rmId]) || $r['max_upd'] > $rmMaxUpstream[$rmId]) {
-                $rmMaxUpstream[$rmId] = $r['max_upd'];
-            }
-        }
-
-        // #45 / #58: resale SDS text edits (migration 059; UTC) make the resale
-        // sheet stale without touching raw_materials.updated_at.
-        foreach ($db->fetchAll(
-            "SELECT raw_material_id, edited_at AS max_upd
-             FROM resale_sds_text_edits
-             WHERE raw_material_id IN ({$placeholders})",
-            $rmIds
-        ) as $r) {
-            $rmId = (int) $r['raw_material_id'];
-            if (!isset($rmMaxUpstream[$rmId]) || $r['max_upd'] > $rmMaxUpstream[$rmId]) {
-                $rmMaxUpstream[$rmId] = $r['max_upd'];
-            }
-        }
+        $rmMaxUpstream = self::rawMaterialUpstreamTimes($db, $rmIds);
 
         // Per RM and language (raw_material_id set, alias_id NULL): the last
         // published time and the highest version, for Rule 2 and the
@@ -2120,6 +2135,318 @@ class BulkPublishController
     }
 
     /**
+     * Rule 2's upstream time per raw material: the latest of its own
+     * updated_at, its constituents' updated_at, the updated_at of the active
+     * CAS determinations (competent_person_determinations) on its
+     * constituents' CAS numbers, and its resale SDS text edit (#45 / #58:
+     * resale_sds_text_edits.edited_at, migration 059). All UTC (PublishClock).
+     * Shared by computeEligibleResaleItems() (a resale sheet older than this
+     * is stale) and private-label items made from a raw material
+     * (PrivateLabelItem::rawMaterialDataChangedAt(), migration 077).
+     *
+     * @param  int[] $rmIds
+     * @return array<int,?string>  rm id => 'Y-m-d H:i:s' (ids with no raw_materials row are absent)
+     */
+    public static function rawMaterialUpstreamTimes(Database $db, array $rmIds): array
+    {
+        $rmIds = array_values(array_unique(array_filter(array_map('intval', $rmIds), static fn (int $i): bool => $i > 0)));
+        if ($rmIds === []) {
+            return [];
+        }
+        $placeholders = implode(',', array_fill(0, count($rmIds), '?'));
+
+        $rmMaxUpstream = [];
+        foreach ($db->fetchAll("SELECT id, updated_at FROM raw_materials WHERE id IN ({$placeholders})", $rmIds) as $r) {
+            $rmMaxUpstream[(int) $r['id']] = $r['updated_at'];
+        }
+        foreach ($db->fetchAll(
+            "SELECT raw_material_id, MAX(updated_at) AS max_upd
+             FROM raw_material_constituents
+             WHERE raw_material_id IN ({$placeholders})
+             GROUP BY raw_material_id",
+            $rmIds
+        ) as $r) {
+            $rmId = (int) $r['raw_material_id'];
+            if (!isset($rmMaxUpstream[$rmId]) || $r['max_upd'] > $rmMaxUpstream[$rmId]) {
+                $rmMaxUpstream[$rmId] = $r['max_upd'];
+            }
+        }
+        // Pull CPDs active on constituents of these RMs and compare.
+        foreach ($db->fetchAll(
+            "SELECT rmc.raw_material_id, MAX(cpd.updated_at) AS max_upd
+             FROM raw_material_constituents rmc
+             INNER JOIN competent_person_determinations cpd
+                 ON cpd.cas_number = rmc.cas_number AND cpd.is_active = 1
+             WHERE rmc.raw_material_id IN ({$placeholders})
+             GROUP BY rmc.raw_material_id",
+            $rmIds
+        ) as $r) {
+            $rmId = (int) $r['raw_material_id'];
+            if (!isset($rmMaxUpstream[$rmId]) || $r['max_upd'] > $rmMaxUpstream[$rmId]) {
+                $rmMaxUpstream[$rmId] = $r['max_upd'];
+            }
+        }
+
+        // #45 / #58: resale SDS text edits (migration 059; UTC) make the resale
+        // sheet stale without touching raw_materials.updated_at.
+        foreach ($db->fetchAll(
+            "SELECT raw_material_id, edited_at AS max_upd
+             FROM resale_sds_text_edits
+             WHERE raw_material_id IN ({$placeholders})",
+            $rmIds
+        ) as $r) {
+            $rmId = (int) $r['raw_material_id'];
+            if (!isset($rmMaxUpstream[$rmId]) || $r['max_upd'] > $rmMaxUpstream[$rmId]) {
+                $rmMaxUpstream[$rmId] = $r['max_upd'];
+            }
+        }
+
+        return $rmMaxUpstream;
+    }
+
+    /**
+     * Private label documents made from a raw material (migration 077; owner,
+     * 2026-12-21: "I only want to have generated SDSs for raw materials
+     * possible for aliases or private label SDSs. I'd never sell it under the
+     * base raw material code."). A planner of its own, not the resale
+     * candidates: such a document is built from the raw material's data
+     * (computeBaseForResaleRawMaterial(), what a resale SDS of it would print)
+     * and never needs, writes or follows an SDS under the raw material's code.
+     *
+     * Candidates: active private label items with raw_material_id set and
+     * "Automatically republish with the base product" on. Each is:
+     *   - blocked, listed with the reason and never tried (so nothing fails
+     *     every hour): PrivateLabelPublisher::rawMaterialAutoBlocks() (No SDS
+     *     required, the code of a finished good with a current formula, not
+     *     reviewed, no composition and never published by hand), then the
+     *     manufacturer's emergency phone and name and a shared alias that no
+     *     longer belongs to the raw material (publishOne() refuses those);
+     *   - due ('why'): 'never' published; 'stale': the raw material's
+     *     data changed after its current version was first published (Rule 2's
+     *     inputs and moment, rawMaterialUpstreamTimes(), compared as
+     *     PrivateLabelItem::status() does, so this page and the manufacturer
+     *     page agree); 'age': its current version was first published on or
+     *     before the 2-year cutoff and the raw material shipped in the last
+     *     AGE_SHIPPED_YEARS years (its code, a pack size, an alias or a private
+     *     label code made from it); 'missing': a configured language is
+     *     missing from its current version. A due item whose code failed in
+     *     bulk publish in the last AGE_RETRY_HOURS hours (the render gates
+     *     only the worker meets: trade-secret Prop 65, missing hazard data,
+     *     transport; a PDF) is held: 'blocked' with the failure ('age':
+     *     listed under 'retry'), tried again after that or as soon as the raw
+     *     material's data changes after the failure. Else 'eligible';
+     *   - else skipped (current).
+     * Every eligible item is published as a new version in every language
+     * (rawMaterialPrivateLabelWorkItems()). Frozen items (the box off) are
+     * never published; those over the age are listed ('age' 'frozen'), as
+     * for finished goods. A blank company emergency phone holds none of them:
+     * they print the manufacturer's number.
+     *
+     * @return array{eligible: list<array{pl_item_id:int, rm_id:int, code:string, manufacturer:string, product_code:string, why:string, item:array}>,
+     *               blocked: list<array{pl_item_id:int, rm_id:int, code:string, manufacturer:string, product_code:string, reason:string}>,
+     *               age?: array{cutoff:string, due:array, blocked:array, retry:array, unshipped:int, frozen:array}}
+     */
+    public static function computeRawMaterialPrivateLabels(Database $db): array
+    {
+        $plan = ['eligible' => [], 'blocked' => []];
+        if (!\SDS\Models\PrivateLabelItem::hasRawMaterialColumn($db)) {
+            return $plan;   // before migration 077
+        }
+        $ageCtx = self::ageContext(self::ageCutoff(time(), self::maxSheetAgeMonths($db)));
+        $items  = \SDS\Models\PrivateLabelItem::activeRawMaterialItems();
+        $auto   = array_values(array_filter($items, static fn (array $i): bool => (int) $i['auto_republish'] === 1));
+
+        $languages = App::config('sds.supported_languages', ['en', 'es', 'fr', 'de']);
+        $blocks    = $auto === [] ? [] : \SDS\Services\PrivateLabelPublisher::rawMaterialAutoBlocks($auto, $db);
+        $latest    = $auto === [] ? [] : \SDS\Models\PrivateLabelItem::latestByItem(array_column($auto, 'id'));
+        $upstream  = $auto === [] ? [] : \SDS\Models\PrivateLabelItem::rawMaterialDataChangedAt(array_column($auto, 'raw_material_id'), $db);
+        $mfgErrors = [];
+        $failures  = null;
+
+        foreach ($auto as $it) {
+            $itemId = (int) $it['id'];
+            $base   = \SDS\Models\PrivateLabelItem::baseProduct($it);
+            $entry  = [
+                'pl_item_id'   => $itemId,
+                'rm_id'        => $base['id'],
+                'code'         => \SDS\Services\PrivateLabelPublisher::resolveIdentity($it)['code'],
+                'manufacturer' => (string) ($it['manufacturer_name'] ?? ''),
+                'product_code' => $base['code'],
+            ];
+            $byLang  = array_intersect_key($latest[$itemId] ?? [], array_flip($languages));
+            $version = $byLang === [] ? 0 : max(array_map(static fn (array $r): int => (int) $r['version'], $byLang));
+            $firstAt = \SDS\Models\PrivateLabelItem::currentVersionFirstPublishedAt($byLang);
+            $ageInfo = ['first_published_at' => $firstAt, 'current_version' => $version];
+            $inScope = static function () use ($db, &$ageCtx, $base): bool {
+                $ageCtx['scope'] ??= self::shippedScope($db);
+                return self::inShippedScope($ageCtx['scope'], $base['match_code'], null, $base['id']);
+            };
+
+            $block = $blocks[$itemId] ?? self::rawMaterialPrivateLabelBlock($db, $it, $base, $mfgErrors);
+            if ($block !== null) {
+                $plan['blocked'][] = $entry + ['reason' => $block];
+                // Over the age and shipped: listed with the reason, not republished.
+                if (self::isAgeDue($firstAt, $ageCtx['cutoff'])) {
+                    if ($inScope()) {
+                        $ageCtx['blocked'][] = $entry + $ageInfo + ['reason' => 'Blocked: ' . $block, 'sends_held' => false];
+                    } else {
+                        $ageCtx['unshipped']++;
+                    }
+                }
+                continue;
+            }
+            $changed = $upstream[$base['id']] ?? null;
+            $why     = null;
+            if ($byLang === []) {
+                $why = 'never';
+            } elseif ($changed !== null && $firstAt !== null && (string) $changed > $firstAt) {   // UTC strings compared as stored (as Rule 2)
+                $why = 'stale';
+            } elseif (self::isAgeDue($firstAt, $ageCtx['cutoff']) && $inScope()) {
+                $why = 'age';
+            } else {
+                if (self::isAgeDue($firstAt, $ageCtx['cutoff'])) {
+                    $ageCtx['unshipped']++;
+                }
+                foreach ($languages as $lang) {
+                    if ((int) ($byLang[$lang]['version'] ?? 0) !== $version) {
+                        $why = 'missing';
+                        break;
+                    }
+                }
+            }
+            if ($why === null) {
+                continue;   // current
+            }
+            // A bulk publish of this code failed in the last AGE_RETRY_HOURS
+            // hours (a render gate: trade-secret Prop 65, missing hazard data,
+            // transport; or a PDF): held with the reason, tried again after
+            // that, or at once when the raw material's data changed since the
+            // failure (the fix may be in it). Never every hour.
+            $failures ??= self::recentPrivateLabelFailures($db);
+            $failure    = $failures[strtoupper(trim($entry['code']))] ?? null;
+            // failed_at is when the job ended and wrote its errors; the item may
+            // have failed hours before, so a change counts from the job's start.
+            if ($failure !== null && !($changed !== null && (string) $changed >= $failure['since'])) {
+                if ($why === 'age') {
+                    $ageCtx['retry'][] = $entry + $ageInfo + ['failed_at' => $failure['failed_at'], 'reason' => $failure['message']];
+                } else {
+                    $plan['blocked'][] = $entry + ['reason' => 'Bulk publish failed at ' . $failure['failed_at'] . ' UTC: ' . $failure['message']
+                        . ' (tried again ' . self::AGE_RETRY_HOURS . ' h after that, or sooner once ' . $base['code'] . '\'s data changes; Publish on the manufacturer page tries it now)'];
+                }
+                continue;
+            }
+            $plan['eligible'][] = $entry + ['item' => $it, 'why' => $why] + ($why === 'age' ? ['age_due' => true] + $ageInfo : []);
+        }
+
+        if ($ageCtx['cutoff'] !== null) {
+            // Frozen items over the age, of raw materials that can have a document (not No SDS required).
+            $rmCodes = [];
+            foreach ($items as $it) {
+                if ((int) $it['auto_republish'] !== 1 && (int) ($it['rm_sds_not_required'] ?? 0) !== 1) {
+                    $rmCodes[(int) $it['raw_material_id']] = \SDS\Services\AliasResolver::stripPack(trim((string) $it['rm_internal_code']));
+                }
+            }
+            if ($rmCodes !== []) {
+                $ageCtx['frozen'] = self::frozenPrivateLabelsOverAge($db, $ageCtx, $rmCodes, 'rm');
+            }
+            $plan['age'] = self::ageResult($ageCtx, $plan['eligible']);
+            $plan['age']['due'] = array_map(static fn (array $e): array => array_diff_key($e, ['item' => true]), $plan['age']['due']);
+        }
+        return $plan;
+    }
+
+    /**
+     * computeRawMaterialPrivateLabels(): the gates publishOne() applies to
+     * every private label document, checked before bulk publish tries one
+     * (a failure there would repeat every hour): the manufacturer's emergency
+     * phone and name, and a shared alias that still belongs to the raw
+     * material (PrivateLabelItem::aliasBelongsTo()). null when none refuses.
+     *
+     * @param array<int,?string> $mfgErrors manufacturer id => refusal, filled as read
+     */
+    private static function rawMaterialPrivateLabelBlock(Database $db, array $item, array $base, array &$mfgErrors): ?string
+    {
+        $mfgId = (int) ($item['manufacturer_id'] ?? 0);
+        if (!array_key_exists($mfgId, $mfgErrors)) {
+            $mfg = \SDS\Models\Manufacturer::findById($mfgId);
+            if ($mfg === null) {
+                $mfgErrors[$mfgId] = 'Manufacturer not found';
+            } else {
+                $info = \SDS\Models\Manufacturer::toCompanyInfo($mfg);
+                $mfgErrors[$mfgId] = \SDS\Services\SDSReadinessService::manufacturerEmergencyPhoneError($info)
+                    ?? \SDS\Services\SDSReadinessService::manufacturerNameError($info + ['id' => $mfgId]);
+            }
+        }
+        if ($mfgErrors[$mfgId] !== null) {
+            return $mfgErrors[$mfgId];
+        }
+        $aliasId = (int) ($item['alias_id'] ?? 0);
+        if ($aliasId > 0) {
+            $aliasBase = $item['alias_internal_code_base'] ?? null;
+            if ($aliasBase === null) {
+                return 'Shared alias #' . $aliasId . ' not found';
+            }
+            if (!\SDS\Models\PrivateLabelItem::aliasBelongsTo($base, (string) $aliasBase, $db)) {
+                return 'Shared alias ' . \SDS\Services\PackExtensions::strip((string) ($item['alias_customer_code'] ?? ''))
+                    . ' no longer belongs to ' . $base['code'];
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Bulk publish failures of private label documents (recorded with every
+     * language, "en,es,fr,de": PublishFailureLog) in the last AGE_RETRY_HOURS
+     * hours, the newest per upper-case code. [] before migration 069. Holds a
+     * due document made from a raw material, whatever made it due
+     * (computeRawMaterialPrivateLabels()), as a failed new version holds a
+     * due base sheet (ageHold()).
+     *
+     * @return array<string, array{failed_at: string, message: string}>
+     */
+    private static function recentPrivateLabelFailures(Database $db): array
+    {
+        if (!\SDS\Services\PublishFailureLog::available($db)) {
+            return [];
+        }
+        $out = [];
+        try {
+            foreach ($db->fetchAll(
+                "SELECT f.item_code, f.message, f.failed_at, COALESCE(j.started_at, f.failed_at) AS since
+                   FROM sds_publish_failures f LEFT JOIN bulk_publish_jobs j ON j.id = f.job_id
+                  WHERE f.failed_at > ? AND f.language LIKE '%,%' ORDER BY f.failed_at DESC",
+                [\SDS\Services\PublishClock::nowUtc(time() - self::AGE_RETRY_HOURS * 3600)]
+            ) as $r) {
+                $out[strtoupper(trim((string) $r['item_code']))] ??= ['failed_at' => (string) $r['failed_at'], 'since' => (string) ($r['since'] ?? $r['failed_at']), 'message' => (string) $r['message']];
+            }
+        } catch (\Throwable $e) {
+            error_log('BulkPublishController::recentPrivateLabelFailures: ' . $e->getMessage());
+        }
+        return $out;
+    }
+
+    /**
+     * The work items of computeRawMaterialPrivateLabels()['eligible'] (the
+     * runner adds them to buildWorkItems()'s list): one private label item
+     * each, every language, a new version (privateLabelWorkItem() with rm_id,
+     * id 0 and no base sheet version), 'age_due' for the 2-year republish and
+     * 'completion' for a missing language. planWorkerBatches() puts each with
+     * its raw material's items. DB-free.
+     *
+     * @return list<array>
+     */
+    public static function rawMaterialPrivateLabelWorkItems(array $eligible): array
+    {
+        $out = [];
+        foreach ($eligible as $e) {
+            $out[] = self::privateLabelWorkItem(['id' => 0, 'rm_id' => (int) $e['rm_id'], 'product_code' => (string) $e['product_code']], $e['item'], 0, null)
+                + (!empty($e['age_due']) ? ['age_due' => true] : [])
+                + (($e['why'] ?? '') === 'missing' ? ['completion' => true] : []);
+        }
+        return $out;
+    }
+
+    /**
      * Build the flat work-items list the parallel workers consume.
      *
      * For each eligible FG: one base work item per language plus one
@@ -2129,7 +2456,10 @@ class BulkPublishController
      * (audit #68).
      * For each eligible resale RM: one base work item under the RM's
      * own code plus one alias-branded work item per alias that points
-     * at it via the resale path.
+     * at it via the resale path. Private label items made from a raw
+     * material (migration 077) are not emitted here: they have a planner of
+     * their own (computeRawMaterialPrivateLabels(),
+     * rawMaterialPrivateLabelWorkItems()) and never follow a resale sheet.
      *
      * Version numbers are pre-computed per item so concurrent workers
      * don't race on MAX(version) lookups.
@@ -2454,6 +2784,9 @@ class BulkPublishController
      * One bulk work item for a private label item (audit #54), covering every
      * language. DB-free. The identity is resolved only for the worker's error
      * strings: PrivateLabelPublisher re-resolves it at publish time.
+     * $fg: the source, a finished good (id, product_code) or, for an item made
+     * from a raw material (migration 077), ['id' => 0, 'rm_id', 'product_code']:
+     * the item then carries rm_id (source_fg_version 0, no base sheet).
      */
     public static function privateLabelWorkItem(array $fg, array $pli, int $sourceFgVersion, ?string $plError): array
     {
@@ -2470,7 +2803,7 @@ class BulkPublishController
             'pl_code'           => $identity['code'],
             'pl_source'         => $identity['source'],
             'pl_error'          => $plError,
-        ];
+        ] + (!empty($fg['rm_id']) ? ['rm_id' => (int) $fg['rm_id']] : []);
     }
 
     /**

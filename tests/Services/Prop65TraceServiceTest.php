@@ -38,7 +38,10 @@
  *      a finished good's code (pick list), the base row of a resale extra
  *      row; 2026-12-17: a private label item named after a multi-hyphen
  *      alias (ZZ-9500-2G) prints ZZ-9500 and counts as shipped when the
- *      alias shipped (matched on ZZ, the code before the first hyphen).
+ *      alias shipped (matched on ZZ, the code before the first hyphen);
+ *      2026-12-21 (migration 077): a private label item made from a raw
+ *      material and printing its code counts as shipped when a code of that
+ *      raw material shipped, also when it is no resale item.
  * The DB-backed comparison against a fresh computeBase is a separate scratch
  * check (see docs/post-update-checklist.md 3.8r).
  *
@@ -796,6 +799,30 @@ check($svc6->resolveShipment('ZZ-9800-2G')['display'] === 'ZZ-9800' && $svc6->re
 $e1Aliases = array_column($items6['fg:20']['aliases'], 'code');
 check(in_array('ZZ-9500', $e1Aliases, true) && in_array('ZZ-9800', $e1Aliases, true) && !in_array('ZZ', $e1Aliases, true),
     'Prop 65 Lookup: the finished good lists each alias code without its pack size (ZZ-9500, ZZ-9800), not ZZ', $e1Aliases);
+
+// Private label item made from a raw material (migration 077) and printing its code: it counts as shipped
+// when a code of that raw material (any pack size) shipped, also when the raw material is no resale item.
+$w7 = $w2;
+$w7['pl'][10] = ['id' => 10, 'finished_good_id' => null, 'raw_material_id' => 7, 'alias_id' => null, 'custom_code' => null, 'custom_description' => null,
+    'manufacturer_name' => 'Acme', 'alias_customer_code' => null, 'alias_description' => null];
+$shipRm = static function (array $rows) use ($ref, $wp, $dbp, $shipDb, $w7): object {
+    $db = clone $shipDb;
+    $db->rows = $rows;
+    $svc = $ref->newInstanceWithoutConstructor();
+    $wp->setValue($svc, $w7);
+    $dbp->setValue($svc, $db);
+    return $svc;
+};
+$svc7  = $shipRm([['item_code' => 'RPLAIN', 'item_name' => null]]);
+$items7 = $svc7->items();
+check(($items7['pl:10']['identity'] ?? null) === 'base' && ($items7['pl:10']['made_from']['type'] ?? null) === 'rm' && !isset($w7['resaleItemOf'][7])
+    && $svc7->itemShipped($items7['pl:10']) && isset($svc7->shippedKeys()['rm_bases']['RPLAIN']),
+    'a private label item made from plain raw material RPLAIN (no resale item) printing its code: RPLAIN shipped, so it shipped', [$items7['pl:10'] ?? null, $svc7->shippedKeys()]);
+$svc8 = $shipRm([['item_code' => 'RS7-2', 'item_name' => 'CRSX-1']]);
+check(!$svc8->itemShipped($svc8->items()['pl:10']) && $svc8->itemShipped($svc8->items()['resale:1']),
+    '... another raw material\'s code shipped: it did not (the resale item of that line did, as before)');
+$svc9 = $shipRm([['item_code' => 'RPLAIN-55', 'item_name' => null]]);
+check($svc9->itemShipped($svc9->items()['pl:10']), '... a pack size of its code shipped (RPLAIN-55): it shipped');
 
 echo "\n{$checks} checks, {$failures} failures\n";
 exit($failures === 0 ? 0 : 1);

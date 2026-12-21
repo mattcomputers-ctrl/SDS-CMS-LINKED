@@ -1,6 +1,6 @@
 <?php include dirname(__DIR__) . '/layouts/main.php'; ?>
 
-<?php $hasFilter = $search !== '' || $manufacturerFilter > 0 || $fgFilter > 0 || $itemFilter > 0; ?>
+<?php $hasFilter = $search !== '' || $manufacturerFilter > 0 || $fgFilter > 0 || ($rmFilter ?? 0) > 0 || $itemFilter > 0; ?>
 
 <p><a href="/private-label">&larr; Back to manufacturers</a></p>
 
@@ -14,6 +14,7 @@
             <?php endforeach; ?>
         </select>
         <?php if ($fgFilter > 0): ?><input type="hidden" name="fg_id" value="<?= (int) $fgFilter ?>"><?php endif; ?>
+        <?php if (($rmFilter ?? 0) > 0): ?><input type="hidden" name="rm_id" value="<?= (int) $rmFilter ?>"><?php endif; ?>
         <?php if ($itemFilter > 0): ?><input type="hidden" name="item_id" value="<?= (int) $itemFilter ?>"><?php endif; ?>
         <button type="submit" class="btn btn-sm">Search</button>
         <?php if ($hasFilter): ?>
@@ -56,9 +57,11 @@
             <tr>
                 <td><strong><?= e($doc['display_code']) ?></strong></td>
                 <td><?= e($doc['display_description']) ?></td>
+                <?php $base = $doc['base']; ?>
                 <td>
-                    <a href="/sds/<?= (int) $doc['finished_good_id'] ?>"><?= e((string) ($doc['fg_product_code'] ?? '')) ?></a>
-                    <?php if (!empty($doc['fg_description'])): ?><br><small class="text-muted"><?= e($doc['fg_description']) ?></small><?php endif; ?>
+                    <a href="<?= e($base['link']) ?>"><?= e($base['code']) ?></a>
+                    <?php if ($base['kind'] === 'rm'): ?> <span class="badge badge-readonly" title="Built from the raw material's own data">Raw material</span><?php endif; ?>
+                    <?php if ($base['description'] !== ''): ?><br><small class="text-muted"><?= e($base['description']) ?></small><?php endif; ?>
                 </td>
                 <td><a href="/private-label/manufacturer/<?= (int) $doc['manufacturer_id'] ?>"><?= e((string) ($doc['manufacturer_name'] ?? '')) ?></a></td>
                 <td>
@@ -70,7 +73,7 @@
                 </td>
                 <td>
                     v<?= (int) $doc['version'] ?>
-                    <br><small class="text-muted"><?= isset($doc['source_fg_version']) && $doc['source_fg_version'] !== null ? 'from base v' . (int) $doc['source_fg_version'] : 'base version unknown' ?></small>
+                    <br><small class="text-muted"><?= $base['kind'] === 'rm' ? 'from raw material data' : (isset($doc['source_fg_version']) && $doc['source_fg_version'] !== null ? 'from base v' . (int) $doc['source_fg_version'] : 'base version unknown') ?></small>
                 </td>
                 <td><?= e(strtoupper((string) $doc['language'])) ?></td>
                 <td>

@@ -52,12 +52,13 @@ final class PrivateLabelZip
                     continue;
                 }
 
-                // One row at a time: snapshot_json is a whole SDS.
+                // One row at a time: snapshot_json is a whole SDS. LEFT JOIN: a
+                // raw-material item's rows (migration 077) have no finished good.
                 $row = $db->fetch(
                     "SELECT pl.product_code, pl.snapshot_json,
                             a.customer_code AS alias_code, fg.product_code AS fg_product_code
                      FROM private_label_sds pl
-                     JOIN finished_goods fg ON fg.id = pl.finished_good_id
+                     LEFT JOIN finished_goods fg ON fg.id = pl.finished_good_id
                      LEFT JOIN aliases a ON a.id = pl.alias_id
                      WHERE pl.id = ?",
                     [(int) $pl['id']]

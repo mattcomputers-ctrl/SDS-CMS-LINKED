@@ -14,7 +14,9 @@
  *   3. Items whose latest frozen product_code (private_label_sds.product_code
  *      at the item's highest version) differs from the code the NEXT publish
  *      would print (custom_code -> sds_pack_code(alias.customer_code)
- *      -> sds_pack_code(finished_goods.product_code); the pack extension
+ *      -> sds_pack_code(finished_goods.product_code), or of the raw
+ *      material's internal_code for an item made from one (migration 077):
+ *      PrivateLabelPublisher::resolveIdentity(); the pack extension
  *      list on Admin > Settings). Informational only. The manufacturer
  *      page shows the frozen code as a muted "printed as X" note but does
  *      NOT flag these items stale: staleness rule (b) is timestamp-based
@@ -167,12 +169,15 @@ try {
     echo "-------------------------------------------------------------\n";
 
     // One row per (item, language) at the item's highest version, joined
-    // to everything the live resolution needs.
+    // to everything the live resolution needs. The base product is a
+    // finished good or (migration 077) a raw material: LEFT JOINs, so items
+    // made from a raw material are checked too.
     $latestRows = $db->fetchAll(
         "SELECT pl.item_id, pl.language, pl.version, pl.product_code AS frozen_code,
                 i.manufacturer_id, m.name AS manufacturer_name, i.is_active,
+                i.finished_good_id, " . (\SDS\Models\PrivateLabelItem::hasRawMaterialColumn($db) ? 'i.raw_material_id' : 'NULL AS raw_material_id') . ",
                 i.custom_code, i.alias_id, a.customer_code AS alias_customer_code,
-                fg.product_code AS fg_product_code
+                fg.product_code AS fg_product_code, rm.internal_code AS rm_internal_code
            FROM private_label_sds pl
            JOIN (SELECT item_id, MAX(version) AS max_ver
                    FROM private_label_sds
@@ -180,31 +185,23 @@ try {
                   GROUP BY item_id) mx
              ON mx.item_id = pl.item_id AND mx.max_ver = pl.version
            JOIN private_label_items i  ON i.id  = pl.item_id
-           JOIN finished_goods      fg ON fg.id = i.finished_good_id
+           LEFT JOIN finished_goods fg ON fg.id = i.finished_good_id
+           " . \SDS\Models\PrivateLabelItem::rawMaterialJoin('i', $db) . "
            JOIN manufacturers       m  ON m.id  = i.manufacturer_id
            LEFT JOIN aliases        a  ON a.id  = i.alias_id
           ORDER BY pl.item_id, pl.language"
     );
 
     // Group by item and compare each language's frozen code with the live
-    // resolution (same precedence as PrivateLabelPublisher::resolveIdentity).
+    // resolution (PrivateLabelPublisher::resolveIdentity(), what the next
+    // publish prints).
     $byItem = [];
     foreach ($latestRows as $r) {
         $itemId = (int) $r['item_id'];
         if (!isset($byItem[$itemId])) {
-            $customCode = $r['custom_code'] !== null ? trim((string) $r['custom_code']) : '';
-            $aliasCode  = $r['alias_customer_code'] !== null ? trim((string) $r['alias_customer_code']) : '';
-
-            if ($customCode !== '') {
-                $liveCode   = $customCode;
-                $liveSource = 'custom';
-            } elseif ($r['alias_id'] !== null && $aliasCode !== '') {
-                $liveCode   = sds_pack_code($aliasCode);
-                $liveSource = 'shared_alias';
-            } else {
-                $liveCode   = sds_pack_code((string) $r['fg_product_code']);
-                $liveSource = 'base';
-            }
+            $live       = \SDS\Services\PrivateLabelPublisher::resolveIdentity($r);
+            $liveCode   = $live['code'];
+            $liveSource = $live['source'];
 
             $byItem[$itemId] = [
                 'manufacturer_id'   => (int) $r['manufacturer_id'],

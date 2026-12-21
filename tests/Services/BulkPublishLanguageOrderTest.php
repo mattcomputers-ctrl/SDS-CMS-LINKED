@@ -47,10 +47,10 @@ function check(bool $ok, string $label, $actual = null): void
     }
 }
 
-/** Source key used by the planner. */
+/** Source key used by the planner (a private-label item made from a raw material, migration 077: its raw material). */
 function src_key(array $it): string
 {
-    return (($it['type'] ?? '') === 'resale') ? 'rm' . $it['rm_id'] : 'fg' . $it['id'];
+    return (($it['type'] ?? '') === 'resale' || !empty($it['rm_id'])) ? 'rm' . $it['rm_id'] : 'fg' . $it['id'];
 }
 
 /** A unique id for an item, to compare item sets. */
@@ -366,7 +366,7 @@ check(str_contains($as, "\$examined = array_values(array_filter(array_column(\$s
     && str_contains($as, 'foreach (array_chunk($examined, 500) as $chunk) {'), 'a waiting line is not marked processed, so a later run sends it');
 check(!str_contains($runner, '$allProcessed') && str_contains($runner, 'bp_runPostJobSteps($bp_db);'), 'the runner still sends after its jobs (the language hold is per line, in the database)');
 $view = $src('src/Views/admin/bulk-publish.php');
-check(str_contains($view, '<?php if ($totalEligible === 0 && (int) ($incompleteCount ?? 0) === 0): ?>'), 'Publish All is offered when only missing languages are due');
+check(str_contains($view, '<?php if ($totalEligible === 0 && (int) ($incompleteCount ?? 0) === 0 && (int) ($rmPlCount ?? 0) === 0): ?>'), 'Publish All is offered when only missing languages (or private label documents made from raw materials, migration 077) are due');
 $checklist = $src('docs/post-update-checklist.md');
 check(str_contains($checklist, 'BulkPublishCompletionLiveTest'), 'the live-DB completion test is in the server checklist');
 

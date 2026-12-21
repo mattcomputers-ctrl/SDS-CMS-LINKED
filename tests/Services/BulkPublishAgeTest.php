@@ -348,7 +348,8 @@ check(BP::AGE_CHANGE_SUMMARY === 'Bulk publish (2-year republish)' && BP::AGE_PL
 check(\SDS\Services\HousekeepingService::AUDIT_PURGEABLE['sds_version'] === ['bulk_publish', 'bulk_publish_alias', 'bulk_publish_resale', 'bulk_publish_resale_alias', 'download'],
     'housekeeping still purges the bulk publish audit rows (2-year republishes included)');
 $pub = $src('src/Services/PrivateLabelPublisher.php');
-check(str_contains($pub, "string \$trigger,\n        array \$auditExtra = []\n    ): array {") && str_contains($pub, "] + \$auditExtra, \$userId);"), 'private label publisher: optional audit data (no other caller changes)');
+// Migration 077 (review fix, 2026-12-21): one more optional parameter after it, the read time of a raw material's data.
+check(substr_count($pub, "string \$trigger,\n        array \$auditExtra = [],\n        ?string \$dataReadAt = null\n    ): array {") === 2 && str_contains($pub, "] + \$auditExtra, \$userId);"), 'private label publisher: optional audit data (no other caller changes)');
 
 $runner = $src('cron/bulk-publish.php');
 check(str_contains($runner, 'BulkPublishController::ageLogLines(') && str_contains($runner, '", {$ageItems} for the 2-year republish"'), 'runner: age log lines and the work-item count');
@@ -357,7 +358,7 @@ $statsAt    = (int) strpos($runner, '$stats = [');
 $statsBlock = substr($runner, $statsAt, (int) strpos($runner, '];', $statsAt) - $statsAt);
 preg_match_all("/'([a-z_]+)'\s*=>/", $statsBlock, $statsKeys);
 check($statsKeys[1] === ['eligible_fg_count', 'eligible_resale_count', 'work_items_count', 'published_count', 'failed_count'], '... and $stats keeps its five keys', $statsKeys[1]);
-check(array_map('basename', glob($basePath . '/migrations/07[4-9]_*.sql') ?: []) === ['074_alias_code_base.sql', '075_no_sds_items.sql', '076_spanish_label_lists.sql'], 'no migration of its own (074 is the pack extension list, 075 the No SDS required items, 2026-12-17; 076 the Mexico / South America label lists, 2026-12-18)');
+check(array_map('basename', glob($basePath . '/migrations/07[4-9]_*.sql') ?: []) === ['074_alias_code_base.sql', '075_no_sds_items.sql', '076_spanish_label_lists.sql', '077_private_label_raw_materials.sql'], 'no migration of its own (074 is the pack extension list, 075 the No SDS required items, 2026-12-17; 076 the Mexico / South America label lists, 2026-12-18; 077 private label items made from a raw material, 2026-12-21)');
 
 $ns = $src('src/Services/NotificationService.php');
 check(str_contains($ns, "foreach (['rms', 'components', 'resale', 'age', 'needs', 'tsca', 'stot'] as \$k) {") && str_contains($ns, '$s[\'age\'] = self::ageSection(')

@@ -373,6 +373,7 @@ class App
         $router->get('/private-label/documents',                          'PrivateLabelController@documents');
         $router->get('/private-label/create',                             'PrivateLabelController@legacyCreate');
         $router->get('/private-label/aliases-for-fg',                     'PrivateLabelController@aliasesForFg');
+        $router->get('/private-label/product-info',                       'PrivateLabelController@productInfo');
         $router->get('/private-label/live-preview',                       'PrivateLabelController@livePreview');
         $router->get('/private-label/manufacturer/{id}',                  'PrivateLabelController@manufacturer');
         $router->get('/private-label/manufacturer/{id}/items/create',     'PrivateLabelController@createItem');

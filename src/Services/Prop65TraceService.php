@@ -36,7 +36,11 @@ use SDS\Models\RawMaterial;
  *
  * Items: active finished goods with a current formula (aliases shown with
  * them), resale items and active private label items (the chemistry and SDS
- * of their finished good). Resale items are bulk publish's resale candidates
+ * of their finished good; one made from a raw material, migration 077: that
+ * raw material's own chemistry, computeBaseForResaleRawMaterial(), source
+ * 'rm:<id>' as a resale item of it has, whether or not it is one, and left out
+ * while the raw material is marked No SDS required or has a finished good's
+ * code). Resale items are bulk publish's resale candidates
  * (each gets a resale SDS of its own): one row per pack-stripped base, the
  * base's representative (the alias representative, lowest id, when the base
  * has aliases, as AliasResolver; else the send path's pick for the base
@@ -980,12 +984,14 @@ final class Prop65TraceService
             $w['aliasesByBase'][self::codeKey((string) $r['internal_code_base'])][] = $id;
         }
 
-        // Private label items (active); custom codes indexed for the shipment / search resolver
+        // Private label items (active); custom codes indexed for the shipment / search resolver.
+        // raw_material_id: migration 077 (an item made from a raw material), named once it exists.
         $w['pl'] = [];
         $w['plByCode'] = [];
         try {
+            $plRm = \SDS\Models\PrivateLabelItem::hasRawMaterialColumn($db) ? 'i.raw_material_id' : 'NULL AS raw_material_id';
             foreach ($db->fetchAll(
-                "SELECT i.id, i.manufacturer_id, i.finished_good_id, i.alias_id, i.custom_code, i.custom_description,
+                "SELECT i.id, i.manufacturer_id, i.finished_good_id, {$plRm}, i.alias_id, i.custom_code, i.custom_description,
                         m.name AS manufacturer_name, a.customer_code AS alias_customer_code, a.description AS alias_description
                    FROM private_label_items i
                    JOIN manufacturers m ON m.id = i.manufacturer_id
@@ -1461,12 +1467,56 @@ final class Prop65TraceService
             }
         }
         foreach ($w['pl'] as $plId => $pl) {
+            $rmId = (int) ($pl['raw_material_id'] ?? 0);
+            if ($rmId > 0) {   // made from a raw material (migration 077): listed while it can be published
+                if ($this->plRawMaterialUsable($rmId)) {
+                    $items['pl:' . $plId] = $this->plItem($plId);
+                }
+                continue;
+            }
             $fgId = (int) $pl['finished_good_id'];
             if (isset($items['fg:' . $fgId])) {   // else the finished good is inactive or has no current formula: nothing publishes
                 $items['pl:' . $plId] = $this->plItem($plId);
             }
         }
         return $this->items = $items;
+    }
+
+    /**
+     * A private label item made from this raw material (migration 077) can be
+     * published: the raw material exists, is not marked No SDS required, and
+     * its code before the first hyphen is not a finished good with a current
+     * formula (the publish gates, PrivateLabelPublisher::rawMaterialBlock()).
+     */
+    private function plRawMaterialUsable(int $rmId): bool
+    {
+        $w  = $this->world();
+        $rm = $w['rm'][$rmId] ?? null;
+        if ($rm === null || (int) $rm['sds_not_required'] === 1) {
+            return false;
+        }
+        $fgId = $w['fgByCode'][self::upper(AliasResolver::stripPack((string) $rm['internal_code']))] ?? null;
+        return $fgId === null || !isset($w['chosen'][$fgId]);
+    }
+
+    /** Why a private label item made from this raw material is not evaluated (plRawMaterialUsable() is false), for messages. */
+    private function plRawMaterialUnusableText(int $rmId): string
+    {
+        $w  = $this->world();
+        $rm = $w['rm'][$rmId] ?? null;
+        if ($rm === null) {
+            return 'which no longer exists';
+        }
+        if ((int) $rm['sds_not_required'] === 1) {
+            return 'which is marked No SDS required';
+        }
+        return 'whose code is that of finished good ' . AliasResolver::stripPack((string) $rm['internal_code']) . ', which has a current formula';
+    }
+
+    /** What a private label item is made from, for labels: the finished good's code, or "raw material CODE" (migration 077). */
+    private static function madeFromText(array $item): string
+    {
+        return (($item['made_from']['type'] ?? 'fg') === 'rm' ? 'raw material ' : '') . $item['made_from']['code'];
     }
 
     /** The item of a finished good (also one left out of items(): inactive, or no current formula). */
@@ -1481,19 +1531,35 @@ final class Prop65TraceService
         ];
     }
 
-    /** The item of an active private label item (also one whose finished good is left out of items()). */
+    /**
+     * The item of an active private label item (also one whose finished good is left out of items()).
+     * One made from a raw material (migration 077) has that raw material's own chemistry, the
+     * source a resale item of it has ('rm:<id>', or the item a pack variant with the same data is
+     * folded into), whether or not the raw material is a resale item; made_from type 'rm'.
+     */
     private function plItem(int $plId): array
     {
         $w    = $this->world();
         $pl   = $w['pl'][$plId];
-        $fgId = (int) $pl['finished_good_id'];
-        $fg   = $w['fg'][$fgId] ?? ['code' => '#' . $fgId, 'description' => '', 'active' => false];
-        $id   = PrivateLabelPublisher::resolveIdentity($pl + ['fg_product_code' => $fg['code'], 'fg_description' => $fg['description']]);
+        $rmId = (int) ($pl['raw_material_id'] ?? 0);
+        if ($rmId > 0) {
+            $rm   = $w['rm'][$rmId] ?? ['internal_code' => '#' . $rmId, 'supplier_product_name' => ''];
+            $code = trim((string) $rm['internal_code']);
+            $id   = PrivateLabelPublisher::resolveIdentity($pl + ['rm_internal_code' => $code, 'rm_description' => (string) ($rm['supplier_product_name'] ?? '')]);
+            $made = ['type' => 'rm', 'id' => $rmId, 'code' => $code];
+            $src  = 'rm:' . ($w['resaleItemOf'][$rmId] ?? $rmId);
+        } else {
+            $fgId = (int) $pl['finished_good_id'];
+            $fg   = $w['fg'][$fgId] ?? ['code' => '#' . $fgId, 'description' => '', 'active' => false];
+            $id   = PrivateLabelPublisher::resolveIdentity($pl + ['fg_product_code' => $fg['code'], 'fg_description' => $fg['description']]);
+            $made = ['type' => 'fg', 'id' => $fgId, 'code' => $fg['code']];
+            $src  = 'fg:' . $fgId;
+        }
         return [
             'key' => 'pl:' . $plId, 'type' => 'pl', 'id' => $plId, 'code' => $id['code'], 'description' => $id['description'],
-            'aliases' => [], 'source' => 'fg:' . $fgId, 'link' => '/private-label/items/' . $plId . '/edit',
-            'manufacturer' => (string) $pl['manufacturer_name'], 'made_from' => ['id' => $fgId, 'code' => $fg['code']],
-            'identity' => $id['source'], 'inactive' => !$fg['active'],
+            'aliases' => [], 'source' => $src, 'link' => '/private-label/items/' . $plId . '/edit',
+            'manufacturer' => (string) $pl['manufacturer_name'], 'made_from' => $made,
+            'identity' => $id['source'], 'inactive' => $rmId > 0 ? false : !$fg['active'],
             // 'code' is what the sheet prints (UV00-9500 for alias UV00-9500-2G); whether the
             // alias shipped is matched on its alias group, itemShipped().
             'alias_key' => $id['source'] === 'shared_alias'
@@ -1535,6 +1601,7 @@ final class Prop65TraceService
         if ($kind === 'pl' && isset($w['pl'][$id]) && isset($w['chosen'][(int) $w['pl'][$id]['finished_good_id']])) {
             return $this->plItem($id);
         }
+        // Made from a raw material (migration 077) that is not listed (No SDS required, or a finished good's code): nothing to evaluate.
         return null;
     }
 
@@ -2564,9 +2631,11 @@ final class Prop65TraceService
         $pl   = $w['pl'][$plId];
         $plFg = (int) $pl['finished_good_id'];
         $item = $this->plItem($plId);
-        $who  = $item['manufacturer'] . ', made from ' . $item['made_from']['code'];
-        return ['item' => 'pl:' . $plId, 'source' => isset($w['chosen'][$plFg]) ? 'fg:' . $plFg : null,
-                'product' => $w['fg'][$plFg]['code'] ?? null, 'alias' => null, 'pl' => $plId,
+        $fromRm = $item['made_from']['type'] === 'rm';   // migration 077: the raw material's own chemistry
+        $who  = $item['manufacturer'] . ', made from ' . ($fromRm ? 'raw material ' : '') . $item['made_from']['code'];
+        return ['item' => 'pl:' . $plId,
+                'source' => $fromRm ? ($this->plRawMaterialUsable($item['made_from']['id']) ? $item['source'] : null) : (isset($w['chosen'][$plFg]) ? 'fg:' . $plFg : null),
+                'product' => $fromRm ? $item['made_from']['code'] : ($w['fg'][$plFg]['code'] ?? null), 'alias' => null, 'pl' => $plId,
                 'pl_ids' => $w['plByCode'][self::upper($pl['custom_code'] ?? '')] ?? [$plId],
                 'how' => 'private label code ' . $item['code'] . ' (' . $who . ')',
                 'display' => $labelled ? $item['code'] . ' (' . $who . ')' : $item['code']];
@@ -2681,9 +2750,12 @@ final class Prop65TraceService
      * resolves them): the item keys shipped (every private label item of a
      * custom code they share), and the alias groups shipped (aliasShipKey():
      * internal base and alias code without its pack size; a private label
-     * item named after an alias).
+     * item named after an alias). 'rm_bases': the codes before the first
+     * hyphen (codeKey()) of shipped codes that are raw materials' codes (a
+     * private label item made from a raw material and printing its code,
+     * migration 077: that raw material need not be a resale item).
      *
-     * @return array{items: array<string, true>, aliases: array<string, true>}
+     * @return array{items: array<string, true>, aliases: array<string, true>, rm_bases: array<string, true>}
      */
     public function shippedKeys(int $years = self::SHIPPED_YEARS): array
     {
@@ -2691,7 +2763,7 @@ final class Prop65TraceService
             return $this->shippedKeys;
         }
         $w     = $this->world();
-        $keys  = ['items' => [], 'aliases' => []];
+        $keys  = ['items' => [], 'aliases' => [], 'rm_bases' => []];
         $since = gmdate('Y-m-d', strtotime('-' . $years . ' years'));
         $seen  = [];
         foreach ($this->db->fetchAll(
@@ -2704,6 +2776,9 @@ final class Prop65TraceService
                     continue;
                 }
                 $seen[$up] = true;
+                if (isset($w['rmByBase'][self::codeKey($code)])) {
+                    $keys['rm_bases'][self::codeKey($code)] = true;
+                }
                 // every item the code counts as (a custom code several private label items share: each)
                 foreach ($this->shipmentTargets($code) as $res) {
                     if ($res['item'] !== null) {
@@ -2724,7 +2799,9 @@ final class Prop65TraceService
      * (its code, a pack variant of it, one of its aliases). A private label
      * item: its custom code (full code, pack extension allowed), the alias it
      * is named after (any pack size of that alias code, 'alias_key'), or
-     * (named after its finished good) the finished good.
+     * (named after its finished good) the finished good; made from a raw
+     * material and printing its code (migration 077): a code of that raw
+     * material's base shipped (any pack size, 'rm_bases'), or its resale item.
      */
     public function itemShipped(array $item, int $years = self::SHIPPED_YEARS): bool
     {
@@ -2734,7 +2811,11 @@ final class Prop65TraceService
             return match ($item['identity'] ?? 'custom') {
                 // the alias group (any pack size of its alias code): aliasShipKey()
                 'shared_alias' => $aliasKey !== '' && isset($keys['aliases'][$aliasKey]),
-                'base'         => isset($keys['items']['fg:' . $item['made_from']['id']]),
+                // made from a raw material (migration 077): its code (any pack size) shipped, or its resale item if it is one
+                'base'         => ($item['made_from']['type'] ?? 'fg') === 'rm'
+                    ? isset($keys['rm_bases'][self::codeKey((string) $item['made_from']['code'])])
+                        || isset($keys['items']['resale:' . ($this->world()['resaleItemOf'][(int) $item['made_from']['id']] ?? 0)])
+                    : isset($keys['items']['fg:' . $item['made_from']['id']]),
                 default        => isset($keys['items'][$item['key']]),
             };
         }
@@ -2839,7 +2920,7 @@ final class Prop65TraceService
             // item, as the send path; the private label item(s) are offered too.
             foreach ($w['plByCode'][self::upper((string) $w['pl'][$plPack]['custom_code'])] ?? [$plPack] as $plId) {
                 $it = $this->plItem($plId);
-                $add('pl:' . $plId, 'private label code ' . $it['code'] . ' (' . $it['manufacturer'] . ', made from ' . $it['made_from']['code'] . ')');
+                $add('pl:' . $plId, 'private label code ' . $it['code'] . ' (' . $it['manufacturer'] . ', made from ' . self::madeFromText($it) . ')');
             }
         }
         // An alias typed without its pack extension (AliasResolver::resolveByCustomerCode):
@@ -2871,7 +2952,7 @@ final class Prop65TraceService
         // extension too: every item sharing the custom code it resolved to)
         foreach (array_unique(array_merge($w['plByCode'][$up] ?? [], (array) $res['pl_ids'])) as $plId) {
             $it = $this->plItem($plId);
-            $add('pl:' . $plId, 'private label code ' . $it['code'] . ' (' . $it['manufacturer'] . ', made from ' . $it['made_from']['code'] . ')');
+            $add('pl:' . $plId, 'private label code ' . $it['code'] . ' (' . $it['manufacturer'] . ', made from ' . self::madeFromText($it) . ')');
         }
         // A raw material code
         $rmId = $w['rmByCode'][$up] ?? null;
@@ -2892,11 +2973,14 @@ final class Prop65TraceService
             $first = $w['rmByBase'][$base][0];
             $add('rawmaterial:' . $first, 'raw material ' . $w['rm'][$first]['internal_code']);
         }
-        // A private label item whose finished good also matched folds into it.
+        // A private label item whose finished good also matched folds into it; one made from a
+        // raw material (migration 077), into that raw material's resale item (the same chemistry).
         foreach (array_keys($out) as $t) {
             if (str_starts_with($t, 'pl:')) {
-                $fgId = (int) ($w['pl'][(int) substr($t, 3)]['finished_good_id'] ?? 0);
-                if (isset($out['fg:' . $fgId])) {
+                $pl   = $w['pl'][(int) substr($t, 3)] ?? [];
+                $rmId = (int) ($pl['raw_material_id'] ?? 0);
+                $fgId = (int) ($pl['finished_good_id'] ?? 0);
+                if ($rmId > 0 ? isset($w['resaleItemOf'][$rmId], $out['resale:' . $w['resaleItemOf'][$rmId]]) : isset($out['fg:' . $fgId])) {
                     unset($out[$t]);
                 }
             }
@@ -2922,7 +3006,7 @@ final class Prop65TraceService
         $it = $items[$target] ?? (in_array($kind, ['fg', 'pl'], true) ? $this->itemForTarget($target) : null);
         if ($it !== null) {
             return self::TYPE_LABELS[$it['type']] . ' ' . $it['code'] . ($it['description'] !== '' ? ' — ' . $it['description'] : '')
-                . ($it['type'] === 'pl' ? ' (' . $it['manufacturer'] . ', made from ' . $it['made_from']['code'] . ')' : '')
+                . ($it['type'] === 'pl' ? ' (' . $it['manufacturer'] . ', made from ' . self::madeFromText($it) . ')' : '')
                 . (!empty($it['inactive']) ? ' (inactive)' : '');
         }
         if ($kind === 'fg' && isset($w['fg'][$id])) {
@@ -2931,6 +3015,9 @@ final class Prop65TraceService
         }
         if ($kind === 'pl' && isset($w['pl'][$id])) {
             $pl = $this->plItem($id);
+            if ($pl['made_from']['type'] === 'rm') {   // migration 077
+                return 'Private label ' . $pl['code'] . ' (' . $pl['manufacturer'] . ', made from raw material ' . $pl['made_from']['code'] . ', ' . $this->plRawMaterialUnusableText($pl['made_from']['id']) . ')';
+            }
             return 'Private label ' . $pl['code'] . ' (' . $pl['manufacturer'] . ', made from ' . $pl['made_from']['code'] . ', which has no current formula)';
         }
         if ($kind === 'rawmaterial' && isset($w['rm'][$id])) {
@@ -2993,6 +3080,13 @@ final class Prop65TraceService
                         'message' => 'Finished good ' . $fg['code'] . (!$fg['active'] ? ' is inactive and' : '')
                             . ' has no current formula, so its Prop 65 chemicals cannot be evaluated (the Prop 65 Report lists its shipments under "could not be evaluated").',
                         'link' => '/finished-goods/' . $id . '/edit'];
+            }
+            if ($kind === 'pl' && isset($w['pl'][$id]) && $this->plItem($id)['made_from']['type'] === 'rm') {   // migration 077
+                $pl = $this->plItem($id);
+                return ['mode' => 'unresolved', 'query' => $q, 'how' => $how,
+                        'message' => 'Private label item ' . $pl['code'] . ' of ' . $pl['manufacturer'] . ' is made from raw material '
+                            . $pl['made_from']['code'] . ', ' . $this->plRawMaterialUnusableText($pl['made_from']['id']) . ', so its Prop 65 chemicals are not evaluated.',
+                        'link' => $pl['link']];
             }
             if ($kind === 'pl' && isset($w['pl'][$id])) {
                 $pl = $this->plItem($id);

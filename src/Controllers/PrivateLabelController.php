@@ -10,6 +10,8 @@ use SDS\Core\Database;
 use SDS\Models\FinishedGood;
 use SDS\Models\Manufacturer;
 use SDS\Models\PrivateLabelItem;
+use SDS\Models\RawMaterial;
+use SDS\Services\AliasResolver;
 use SDS\Services\AuditService;
 use SDS\Services\PrivateLabelPublisher;
 use SDS\Services\SDSGenerator;
@@ -28,10 +30,17 @@ use SDS\Services\SDSGenerator;
  *   /private-label/manufacturer/{id}/download-all  those PDFs in one ZIP (active items, every language)
  *   /private-label/items/{id}/history      every version of one item
  *   /private-label/documents               flat cross-manufacturer audit view
+ *   /private-label/product-info            JSON for the item form (aliases, publish-now state)
+ *
+ * An item's base product is a finished good or (migration 077, owner
+ * 2026-12-21) a raw material (PrivateLabelItem::baseProduct()). A raw
+ * material's documents are built from its own data; no SDS is ever made
+ * under the raw material's own code for them. The item form's Product box
+ * lists both ("fg:N" / "rm:N" option values, eligibleProducts()).
  *
  * Identity (what is printed on the document) is resolved by
  * PrivateLabelPublisher::resolveIdentity() — custom code, then shared
- * alias, then the base finished good — and frozen into each published
+ * alias, then the base product — and frozen into each published
  * row. All publishing goes through PrivateLabelPublisher::republishItems().
  *
  * Permissions: 'private_label' read = browse / download / preview;
@@ -46,6 +55,9 @@ class PrivateLabelController
         'fr' => 'French',
         'de' => 'German',
     ];
+
+    /** Help under "Publish SDS now" when the product cannot be published (no product chosen, or a finished good without a base SDS). */
+    private const PUBLISH_HELP_NONE = 'Publish the base SDS for this product first.';
 
     /* ------------------------------------------------------------------
      *  Overview pages
@@ -64,7 +76,8 @@ class PrivateLabelController
 
         // Per-manufacturer stale / never-published counts: gather every active
         // item once, then one status pass (one latestByItem query + one
-        // fgLatestBaseVersions query for the whole set).
+        // fgLatestBaseVersions query for the whole set, and one
+        // rawMaterialDataChangedAt() lookup for raw-material items).
         $allItems = [];
         foreach ($summaries as $s) {
             if ((int) ($s['active_count'] ?? 0) === 0) {
@@ -109,6 +122,7 @@ class PrivateLabelController
         $search             = trim($_GET['search'] ?? '');
         $manufacturerFilter = (int) ($_GET['manufacturer_id'] ?? 0);
         $fgFilter           = (int) ($_GET['fg_id'] ?? 0);
+        $rmFilter           = (int) ($_GET['rm_id'] ?? 0);
         $itemFilter         = (int) ($_GET['item_id'] ?? 0);
 
         $where  = [];
@@ -117,8 +131,9 @@ class PrivateLabelController
         if ($search !== '') {
             $like    = '%' . $search . '%';
             $where[] = '(pl.product_code LIKE ? OR pl.product_description LIKE ? OR fg.product_code LIKE ?'
-                     . ' OR fg.description LIKE ? OR a.customer_code LIKE ? OR m.name LIKE ?)';
-            array_push($params, $like, $like, $like, $like, $like, $like);
+                     . ' OR fg.description LIKE ? OR rm.internal_code LIKE ? OR rm.supplier_product_name LIKE ?'
+                     . ' OR a.customer_code LIKE ? OR m.name LIKE ?)';
+            array_push($params, $like, $like, $like, $like, $like, $like, $like, $like);
         }
         if ($manufacturerFilter > 0) {
             $where[]  = 'pl.manufacturer_id = ?';
@@ -128,6 +143,15 @@ class PrivateLabelController
             $where[]  = 'pl.finished_good_id = ?';
             $params[] = $fgFilter;
         }
+        if ($rmFilter > 0) {
+            // Before migration 077 no document is made from a raw material.
+            if (PrivateLabelItem::hasRawMaterialColumn($db)) {
+                $where[]  = 'pl.raw_material_id = ?';
+                $params[] = $rmFilter;
+            } else {
+                $where[] = '1 = 0';
+            }
+        }
         if ($itemFilter > 0) {
             $where[]  = 'pl.item_id = ?';
             $params[] = $itemFilter;
@@ -135,20 +159,23 @@ class PrivateLabelController
 
         $whereSQL = $where ? 'WHERE ' . implode(' AND ', $where) : '';
 
+        // The base product is a finished good or (migration 077) a raw material.
         $items = $db->fetchAll(
             "SELECT pl.*,
                     fg.product_code AS fg_product_code, fg.description AS fg_description,
+                    rm.internal_code AS rm_internal_code, rm.supplier_product_name AS rm_description,
                     m.name AS manufacturer_name,
                     a.customer_code AS alias_code, a.description AS alias_description,
                     u.display_name AS published_by_name
              FROM private_label_sds pl
-             JOIN finished_goods fg ON fg.id = pl.finished_good_id
+             LEFT JOIN finished_goods fg ON fg.id = pl.finished_good_id
+             " . PrivateLabelItem::rawMaterialJoin('pl', $db) . "
              JOIN manufacturers m ON m.id = pl.manufacturer_id
              LEFT JOIN aliases a ON a.id = pl.alias_id
              LEFT JOIN users u ON u.id = pl.published_by
              {$whereSQL}
              ORDER BY m.name ASC,
-                      COALESCE(pl.product_code, a.customer_code, fg.product_code) ASC,
+                      COALESCE(pl.product_code, a.customer_code, fg.product_code, rm.internal_code) ASC,
                       pl.item_id ASC, pl.version DESC, pl.language ASC",
             $params
         );
@@ -156,6 +183,7 @@ class PrivateLabelController
         foreach ($items as &$row) {
             $row['display_code']        = self::frozenCode($row);
             $row['display_description'] = self::frozenDescription($row);
+            $row['base']                = PrivateLabelItem::baseProduct($row);
         }
         unset($row);
 
@@ -166,6 +194,7 @@ class PrivateLabelController
             'search'             => $search,
             'manufacturerFilter' => $manufacturerFilter,
             'fgFilter'           => $fgFilter,
+            'rmFilter'           => $rmFilter,
             'itemFilter'         => $itemFilter,
         ]);
     }
@@ -186,6 +215,8 @@ class PrivateLabelController
      * GET /private-label/aliases-for-fg?fg_id=N — JSON [{id, code, description}]
      * of the shared aliases whose base code is the finished good's product
      * code, deduplicated by base code (pack extension stripped).
+     * Superseded by productInfo() (migration 077); kept for item forms
+     * still open in a browser from before the update.
      */
     public function aliasesForFg(): void
     {
@@ -202,11 +233,41 @@ class PrivateLabelController
     }
 
     /**
+     * GET /private-label/product-info?product=fg:N|rm:N[&prefer_alias_id=N]
+     * — JSON for the item form when a product is chosen: its shared aliases,
+     * whether "Publish SDS now" can publish it and the help text under that
+     * box (productInfoFor()).
+     */
+    public function productInfo(): void
+    {
+        header('Content-Type: application/json');
+
+        if (!can_read('private_label')) {
+            http_response_code(403);
+            echo json_encode(['error' => 'Permission denied']);
+            return;
+        }
+
+        $key    = PrivateLabelItem::parseProductKey((string) ($_GET['product'] ?? ''));
+        $prefer = (int) ($_GET['prefer_alias_id'] ?? 0);
+        $info   = $key !== null ? self::productInfoFor($key['kind'], $key['id'], $prefer > 0 ? $prefer : null) : null;
+        if ($info === null) {
+            http_response_code(404);
+            echo json_encode(['error' => 'Please select a valid product.']);
+            return;
+        }
+        echo json_encode($info, JSON_UNESCAPED_UNICODE);
+    }
+
+    /**
      * GET /private-label/live-preview — fresh SDS data with the private
      * label identity applied. Accepts item_id (saved item) OR the ad-hoc
-     * form fields (finished_good_id, manufacturer_id, identity_mode,
-     * alias_id / borrow_alias_id, custom_code, custom_description) plus
-     * lang (default: first configured language).
+     * form fields (product = fg:N | rm:N — finished_good_id=N from older
+     * forms —, manufacturer_id, identity_mode, alias_id / borrow_alias_id,
+     * custom_code, custom_description) plus lang (default: first configured
+     * language). A raw material's preview is built from its own data (what
+     * Publish prints) with the manufacturer's identity; why Publish would
+     * refuse it is listed among the preview's warnings.
      */
     public function livePreview(): void
     {
@@ -231,7 +292,7 @@ class PrivateLabelController
                 if ($manufacturer === null) {
                     throw new \RuntimeException('Manufacturer not found.');
                 }
-                $fgId    = (int) $item['finished_good_id'];
+                $base    = PrivateLabelItem::baseProduct($item);
                 $backUrl = '/private-label/manufacturer/' . (int) $item['manufacturer_id'];
 
                 // R4 — same refusal as PrivateLabelPublisher::publishOne() and
@@ -244,15 +305,14 @@ class PrivateLabelController
                     if ($aliasBase === null) {
                         throw new \RuntimeException('Shared alias #' . $aliasId . ' not found.');
                     }
-                    if (strcasecmp((string) $aliasBase, (string) $item['fg_product_code']) !== 0) {
+                    if (!PrivateLabelItem::aliasBelongsTo($base, (string) $aliasBase)) {
                         throw new \RuntimeException(
                             'Shared alias ' . \SDS\Services\PackExtensions::strip((string) ($item['alias_customer_code'] ?? ('#' . $aliasId)))
-                            . ' no longer belongs to ' . $item['fg_product_code'] . '.'
+                            . ' no longer belongs to ' . $base['code'] . '.'
                         );
                     }
                 }
             } else {
-                $fgId           = (int) ($_GET['finished_good_id'] ?? 0);
                 $manufacturerId = (int) ($_GET['manufacturer_id'] ?? 0);
 
                 $manufacturer = $manufacturerId > 0 ? Manufacturer::findById($manufacturerId) : null;
@@ -261,24 +321,48 @@ class PrivateLabelController
                 }
                 $backUrl = '/private-label/manufacturer/' . $manufacturerId;
 
-                $fg = $fgId > 0 ? FinishedGood::findById($fgId) : null;
-                if ($fg === null) {
-                    throw new \RuntimeException('Please select a valid finished good.');
+                // product=fg:N|rm:N; finished_good_id=N from a form opened before migration 077.
+                $key     = PrivateLabelItem::parseProductKey((string) ($_GET['product'] ?? $_GET['finished_good_id'] ?? ''));
+                $product = $key !== null ? PrivateLabelItem::productRow($key['kind'], $key['id']) : null;
+                if ($product === null) {
+                    throw new \RuntimeException('Please select a valid product.');
                 }
 
-                $item = $this->adHocItem($fg, $manufacturer, $_GET);
+                $item = $this->adHocItem($product, $manufacturer, $_GET);
+                $base = PrivateLabelItem::baseProduct($item);
             }
 
             $identity = PrivateLabelPublisher::resolveIdentity($item);
 
             $generator = new SDSGenerator();
-            $sdsData   = $generator->generate($fgId, $lang);
-            $sdsData   = SDSGenerator::createPrivateLabelVariant(
+            $blockNote = null;
+            if ($base['kind'] === 'rm') {
+                // Built from the raw material's own data, as Publish builds it
+                // (PrivateLabelPublisher: computeBaseForResaleRawMaterial() +
+                // generateFromBase()); refused like SDSController::previewResale()
+                // when it is marked No SDS required.
+                $rm = RawMaterial::findById($base['id']);
+                if ($rm === null) {
+                    throw new \RuntimeException('Raw material #' . $base['id'] . ' not found.');
+                }
+                if (RawMaterial::isSdsNotRequired($rm)) {
+                    throw new \RuntimeException(RawMaterial::sdsNotRequiredMessage((string) ($rm['internal_code'] ?? '')));
+                }
+                $sdsData   = $generator->generateForResaleRawMaterial($base['id'], $lang);
+                $blockNote = PrivateLabelPublisher::rawMaterialBlock($rm, Database::getInstance());
+            } else {
+                $sdsData = $generator->generate($base['id'], $lang);
+            }
+            $sdsData = SDSGenerator::createPrivateLabelVariant(
                 $sdsData,
                 $identity['code'],
                 $identity['description'],
                 Manufacturer::toCompanyInfo($manufacturer)
             );
+            if ($blockNote !== null) {
+                // Why Publish would refuse this item now (PrivateLabelPublisher::rawMaterialBlock()).
+                $sdsData['warnings'][] = 'Publish refuses this item now: ' . $blockNote;
+            }
         } catch (\Throwable $e) {
             $_SESSION['_flash']['error'] = 'Private label preview failed: ' . $e->getMessage();
             redirect($backUrl);
@@ -336,7 +420,7 @@ class PrivateLabelController
         $languages   = self::languages();
 
         $items = PrivateLabelItem::forManufacturer($mid, $showRetired, $search);
-        $rows  = $this->buildRows($items, $languages);
+        $rows  = $this->buildRows($items, $languages, true);
 
         // "Republish stale (n)" acts on every active item of the manufacturer
         // regardless of the search box, so n is counted on the unfiltered set.
@@ -391,30 +475,55 @@ class PrivateLabelController
             redirect('/private-label');
         }
 
-        $languages     = self::languages();
-        $finishedGoods = $this->eligibleFinishedGoods();
-
-        $fgIds            = array_map(static fn(array $f): int => (int) $f['id'], $finishedGoods);
+        $languages = self::languages();
+        $products  = $this->eligibleProducts();
+        // A finished good's "Publish SDS now" state is known as soon as it is
+        // picked (its latest base SDS version, on its option), as before
+        // migration 077; only a raw material's waits for productInfo().
+        $fgIds            = array_values(array_map(static fn (array $p): int => $p['id'], array_filter($products, static fn (array $p): bool => $p['kind'] === 'fg')));
         $fgLatestVersions = $fgIds !== [] ? PrivateLabelItem::fgLatestBaseVersions($fgIds) : [];
 
-        // Redirect-back after a validation error: preload the alias options
-        // for the finished good the user had picked.
-        $oldFgId        = (int) ($_SESSION['_flash']['_old_input']['finished_good_id'] ?? 0);
-        $initialAliases = $oldFgId > 0 ? self::aliasOptionsForFg($oldFgId) : [];
+        // Redirect-back after a validation error: the product the user had
+        // picked (product = fg:N | rm:N; finished_good_id from an older form),
+        // with its alias options and publish-now state preloaded (the alias
+        // the user had picked stays its base code's representative). The
+        // other products' aliases and publish state come per selection from
+        // productInfo().
+        $old         = $_SESSION['_flash']['_old_input'] ?? [];
+        $old         = is_array($old) ? $old : [];
+        $oldKey      = PrivateLabelItem::parseProductKey((string) ($old['product'] ?? $old['finished_good_id'] ?? ''));
+        $productKey  = '';
+        $productInfo = null;
+        if ($oldKey !== null) {
+            $k = $oldKey['kind'] . ':' . $oldKey['id'];
+            foreach ($products as $p) {
+                if ($p['key'] === $k) {
+                    $productKey = $k;
+                    break;
+                }
+            }
+        }
+        if ($productKey !== '') {
+            $oldAlias    = (int) (($old['identity_mode'] ?? '') === 'custom' ? ($old['borrow_alias_id'] ?? 0) : ($old['alias_id'] ?? 0));
+            $productInfo = self::productInfoFor($oldKey['kind'], $oldKey['id'], $oldAlias > 0 ? $oldAlias : null);
+        }
 
         view('private-label/item-form', [
-            'pageTitle'        => 'Add Private Label Item — ' . $manufacturer['name'],
-            'mode'             => 'create',
-            'item'             => null,
-            'manufacturer'     => $manufacturer,
-            'finishedGood'     => null,
-            'finishedGoods'    => $finishedGoods,
-            'languages'        => $languages,
-            'langNames'        => self::languageNames($languages),
+            'pageTitle'       => 'Add Private Label Item — ' . $manufacturer['name'],
+            'mode'            => 'create',
+            'item'            => null,
+            'manufacturer'    => $manufacturer,
+            'product'         => null,
+            'products'        => $products,
+            'productKey'      => $productKey,
+            'productInfo'     => $productInfo,
             'fgLatestVersions' => $fgLatestVersions,
-            'initialAliases'   => $initialAliases,
-            'identity'         => null,
-            'identityMode'     => 'base',
+            'publishHelpFg'   => self::fgPublishHelp(),
+            'publishHelpNone' => self::PUBLISH_HELP_NONE,
+            'languages'       => $languages,
+            'langNames'       => self::languageNames($languages),
+            'identity'        => null,
+            'identityMode'    => 'base',
         ]);
     }
 
@@ -436,18 +545,23 @@ class PrivateLabelController
         $formUrl = '/private-label/manufacturer/' . $mid . '/items/create';
         $listUrl = '/private-label/manufacturer/' . $mid;
 
-        $fgId = (int) ($_POST['finished_good_id'] ?? 0);
-        $fg   = $fgId > 0 ? FinishedGood::findById($fgId) : null;
-        if ($fg === null) {
-            $this->failBack('Please select a valid finished good.', $formUrl);
+        // product = fg:N | rm:N (migration 077); finished_good_id=N from a form opened before the update.
+        $key     = PrivateLabelItem::parseProductKey((string) ($_POST['product'] ?? $_POST['finished_good_id'] ?? ''));
+        $product = $key !== null ? PrivateLabelItem::productRow($key['kind'], $key['id']) : null;
+        if ($product === null) {
+            $this->failBack('Please select a valid product.', $formUrl);
         }
+        $isRm   = $product['kind'] === 'rm';
+        $baseId = (int) $product['id'];
+        $base   = PrivateLabelItem::baseProduct(PrivateLabelItem::joinedBaseKeys($product));
 
         $fields = $this->identityFields($_POST);
         $notes  = trim((string) ($_POST['notes'] ?? ''));
 
         $data = [
             'manufacturer_id'    => $mid,
-            'finished_good_id'   => $fgId,
+            'finished_good_id'   => $isRm ? null : $baseId,
+            'raw_material_id'    => $isRm ? $baseId : null,
             'identity_mode'      => $fields['identity_mode'],
             'alias_id'           => $fields['alias_id'],
             'custom_code'        => $fields['custom_code'],
@@ -460,7 +574,7 @@ class PrivateLabelController
 
         $newId = 0;
         try {
-            $error = PrivateLabelItem::validate($data, $fg);
+            $error = PrivateLabelItem::validate($data, $product);
             if ($error !== null) {
                 $this->failBack($error, $formUrl);
             }
@@ -474,11 +588,18 @@ class PrivateLabelController
             $this->failBack($e->getMessage(), $formUrl);
         }
 
+        // A finished-good item's audit data is as before migration 077; a
+        // raw-material item names its raw material instead.
         AuditService::log('private_label_item', (string) $newId, 'create', [
             'manufacturer_id'    => $mid,
             'manufacturer'       => $manufacturer['name'],
-            'finished_good_id'   => $fgId,
-            'fg_product_code'    => $fg['product_code'],
+            'finished_good_id'   => $isRm ? null : $baseId,
+        ] + ($isRm ? [
+            'raw_material_id'    => $baseId,
+            'rm_internal_code'   => $base['code'],
+        ] : [
+            'fg_product_code'    => $product['product_code'],
+        ]) + [
             'identity_mode'      => $fields['identity_mode'],
             'alias_id'           => $fields['alias_id'],
             'custom_code'        => $fields['custom_code'],
@@ -533,30 +654,30 @@ class PrivateLabelController
             redirect('/private-label');
         }
 
-        $fgId      = (int) $item['finished_good_id'];
+        // The base product (finished good or raw material) never changes on
+        // edit; its aliases and publish-now state as productInfo() gives them.
+        // The stored alias_id is preferred as its base code's representative.
+        $base      = PrivateLabelItem::baseProduct($item);
         $languages = self::languages();
 
         view('private-label/item-form', [
-            'pageTitle'        => 'Edit Private Label Item — ' . $manufacturer['name'],
-            'mode'             => 'edit',
-            'item'             => $item,
-            'manufacturer'     => $manufacturer,
-            'finishedGood'     => [
-                'id'           => $fgId,
-                'product_code' => $item['fg_product_code'] ?? '',
-                'description'  => $item['fg_description'] ?? '',
-                'is_active'    => (int) ($item['fg_is_active'] ?? 1),
-            ],
-            'finishedGoods'    => [],
-            'languages'        => $languages,
-            'langNames'        => self::languageNames($languages),
-            'fgLatestVersions' => PrivateLabelItem::fgLatestBaseVersions([$fgId]),
-            'initialAliases'   => self::aliasOptionsForFg(
-                $fgId,
+            'pageTitle'       => 'Edit Private Label Item — ' . $manufacturer['name'],
+            'mode'            => 'edit',
+            'item'            => $item,
+            'manufacturer'    => $manufacturer,
+            'product'         => $base,
+            'products'        => [],
+            'productKey'      => $base['kind'] . ':' . $base['id'],
+            'productInfo'     => self::productInfoFor(
+                $base['kind'],
+                $base['id'],
                 $item['alias_id'] !== null ? (int) $item['alias_id'] : null
             ),
-            'identity'         => PrivateLabelPublisher::resolveIdentity($item),
-            'identityMode'     => self::identityModeOf($item),
+            'publishHelpNone' => self::PUBLISH_HELP_NONE,
+            'languages'       => $languages,
+            'langNames'       => self::languageNames($languages),
+            'identity'        => PrivateLabelPublisher::resolveIdentity($item),
+            'identityMode'    => self::identityModeOf($item),
         ]);
     }
 
@@ -580,11 +701,12 @@ class PrivateLabelController
         $listUrl = '/private-label/manufacturer/' . $mid;
 
         // The base product is immutable on edit (history must not be
-        // re-pointed): any posted finished_good_id is ignored.
-        $fgId = (int) $item['finished_good_id'];
-        $fg   = FinishedGood::findById($fgId);
-        if ($fg === null) {
-            $this->failBack('The base finished good for this item no longer exists.', $formUrl);
+        // re-pointed): any posted product / finished_good_id is ignored.
+        $base    = PrivateLabelItem::baseProduct($item);
+        $isRm    = $base['kind'] === 'rm';
+        $product = PrivateLabelItem::productRow($base['kind'], $base['id']);
+        if ($product === null) {
+            $this->failBack('The base product for this item no longer exists.', $formUrl);
         }
 
         $fields = $this->identityFields($_POST);
@@ -600,13 +722,14 @@ class PrivateLabelController
 
         $data = $updateData + [
             'manufacturer_id'  => $mid,
-            'finished_good_id' => $fgId,
+            'finished_good_id' => $isRm ? null : $base['id'],
+            'raw_material_id'  => $isRm ? $base['id'] : null,
             'identity_mode'    => $fields['identity_mode'],
             'is_active'        => (int) $item['is_active'],
         ];
 
         try {
-            $error = PrivateLabelItem::validate($data, $fg, $itemId);
+            $error = PrivateLabelItem::validate($data, $product, $itemId);
             if ($error !== null) {
                 $this->failBack($error, $formUrl);
             }
@@ -624,7 +747,8 @@ class PrivateLabelController
         $diff = AuditService::diff($before, $updateData);
         AuditService::log('private_label_item', (string) $itemId, 'update', [
             'manufacturer_id'  => $mid,
-            'finished_good_id' => $fgId,
+            'finished_good_id' => $isRm ? null : $base['id'],
+        ] + ($isRm ? ['raw_material_id' => $base['id']] : []) + [
             'changes'          => $diff,
         ]);
 
@@ -727,7 +851,8 @@ class PrivateLabelController
 
         AuditService::log('private_label_item', (string) $itemId, $newActive === 1 ? 'restore' : 'retire', [
             'manufacturer_id'  => (int) $item['manufacturer_id'],
-            'finished_good_id' => (int) $item['finished_good_id'],
+            'finished_good_id' => $item['finished_good_id'] !== null ? (int) $item['finished_good_id'] : null,
+        ] + self::rawMaterialAudit($item) + [
             'code'             => $code,
         ]);
 
@@ -777,7 +902,8 @@ class PrivateLabelController
 
         AuditService::log('private_label_item', (string) $itemId, 'delete', [
             'manufacturer_id'    => (int) $item['manufacturer_id'],
-            'finished_good_id'   => (int) $item['finished_good_id'],
+            'finished_good_id'   => $item['finished_good_id'] !== null ? (int) $item['finished_good_id'] : null,
+        ] + self::rawMaterialAudit($item) + [
             'alias_id'           => $item['alias_id'] !== null ? (int) $item['alias_id'] : null,
             'custom_code'        => $item['custom_code'],
             'custom_description' => $item['custom_description'],
@@ -803,7 +929,7 @@ class PrivateLabelController
         }
 
         $languages = self::languages();
-        $rows      = $this->buildRows([$item], $languages);
+        $rows      = $this->buildRows([$item], $languages, true);
         $row       = $rows[$itemId];
 
         $versions = Database::getInstance()->fetchAll(
@@ -891,12 +1017,15 @@ class PrivateLabelController
         $this->requireRead();
 
         $db      = Database::getInstance();
+        // LEFT JOINs: the base product is a finished good or (migration 077) a raw material.
         $version = $db->fetch(
             "SELECT pl.*, fg.product_code AS fg_product_code, fg.description AS fg_description,
+                    rm.internal_code AS rm_internal_code, rm.supplier_product_name AS rm_description,
                     m.name AS manufacturer_name,
                     a.customer_code AS alias_code, a.description AS alias_description
              FROM private_label_sds pl
-             JOIN finished_goods fg ON fg.id = pl.finished_good_id
+             LEFT JOIN finished_goods fg ON fg.id = pl.finished_good_id
+             " . PrivateLabelItem::rawMaterialJoin('pl', $db) . "
              JOIN manufacturers m ON m.id = pl.manufacturer_id
              LEFT JOIN aliases a ON a.id = pl.alias_id
              WHERE pl.id = ?",
@@ -1015,12 +1144,15 @@ class PrivateLabelController
         $this->requireRead();
 
         $db      = Database::getInstance();
+        // LEFT JOINs: the base product is a finished good or (migration 077) a raw material.
         $version = $db->fetch(
             "SELECT pl.*, fg.product_code AS fg_product_code, fg.description AS fg_description,
+                    rm.internal_code AS rm_internal_code, rm.supplier_product_name AS rm_description,
                     m.name AS manufacturer_name,
                     a.customer_code AS alias_code, a.description AS alias_description
              FROM private_label_sds pl
-             JOIN finished_goods fg ON fg.id = pl.finished_good_id
+             LEFT JOIN finished_goods fg ON fg.id = pl.finished_good_id
+             " . PrivateLabelItem::rawMaterialJoin('pl', $db) . "
              JOIN manufacturers m ON m.id = pl.manufacturer_id
              LEFT JOIN aliases a ON a.id = pl.alias_id
              WHERE pl.id = ?",
@@ -1049,7 +1181,10 @@ class PrivateLabelController
         if ($sdsData === null) {
             try {
                 $generator = new SDSGenerator();
-                $sdsData   = $generator->generate((int) $version['finished_good_id'], $language);
+                // A raw material's private label is built from its own data (migration 077).
+                $sdsData   = (int) ($version['raw_material_id'] ?? 0) > 0
+                    ? $generator->generateForResaleRawMaterial((int) $version['raw_material_id'], $language)
+                    : $generator->generate((int) $version['finished_good_id'], $language);
 
                 $manufacturer = Manufacturer::findById((int) $version['manufacturer_id']);
                 $mfgInfo      = $manufacturer !== null ? Manufacturer::toCompanyInfo($manufacturer) : [];
@@ -1172,31 +1307,200 @@ class PrivateLabelController
     }
 
     /**
-     * Active finished goods that have a current formula (the only ones a
-     * private label item can be created for — validate() enforces the same).
+     * The item form's Product options (productOptions()):
+     *   - finished goods: active with a current formula (validate() enforces
+     *     the same);
+     *   - raw materials (migration 077; owner, 2026-12-21: "Every raw
+     *     material"): every row except those marked No SDS required, and those
+     *     whose code before the first hyphen is a finished good with a
+     *     current formula (their SDS comes from that finished good, which is
+     *     listed itself: PrivateLabelItem::shadowingFinishedGood()). Before
+     *     migration 077 only finished goods are listed.
+     *
+     * @return list<array{key:string,kind:string,id:int,code:string,printed_code:string,description:string,text:string}>
      */
-    private function eligibleFinishedGoods(): array
+    private function eligibleProducts(): array
     {
-        return Database::getInstance()->fetchAll(
+        $db  = Database::getInstance();
+        $fgs = $db->fetchAll(
             "SELECT fg.id, fg.product_code, fg.description
              FROM finished_goods fg
              WHERE fg.is_active = 1
                AND EXISTS (SELECT 1 FROM formulas f WHERE f.finished_good_id = fg.id AND f.is_current = 1)
              ORDER BY fg.product_code ASC"
         );
+
+        $rms = [];
+        if (PrivateLabelItem::hasRawMaterialColumn($db)) {
+            $isResale = RawMaterial::hasIsResaleColumn($db) ? 'rm.is_resale' : '0';
+            $rms      = $db->fetchAll(
+                "SELECT rm.id, rm.internal_code, rm.supplier_product_name, {$isResale} AS is_resale
+                 FROM raw_materials rm
+                 WHERE " . RawMaterial::sqlNeedsSds('rm') . "
+                   AND TRIM(COALESCE(rm.internal_code, '')) <> ''
+                   AND NOT EXISTS (
+                       SELECT 1 FROM finished_goods fg
+                       INNER JOIN formulas f ON f.finished_good_id = fg.id AND f.is_current = 1
+                       WHERE fg.product_code = SUBSTRING_INDEX(rm.internal_code, '-', 1)
+                   )"
+            );
+        }
+
+        return self::productOptions($fgs, $rms);
     }
 
     /**
-     * Shared aliases for a finished good, deduplicated by base code.
+     * DB-free: one Product list from finished-good rows (id, product_code,
+     * description) and raw-material rows (id, internal_code,
+     * supplier_product_name, is_resale). searchable-select.js shows only the
+     * option text (it flattens optgroups), so the text says the kind:
+     *   "R1055 — Blue ink (finished good)"
+     *   "DSS0100-20 — Soybean oil (raw material)"   (the full code: pack siblings differ)
+     *   "OIL7 — Castor oil (raw material, resale)"  (is_resale)
+     * " — description" is left out when the description is blank. Sorted by
+     * code (case-insensitive); a finished good first on equal codes.
      *
-     * $preferId (the item's stored alias_id on the edit form) is moved to
-     * the front of the list before deduplication so it becomes the single
-     * representative for its base code. Without this, a CMS sync that adds
-     * a pack size sorting before the stored row (e.g. CODE-1G after the
-     * item stored CODE-2G) would drop the stored id from the options, the
-     * form would force the operator to re-pick the visually identical
-     * representative, and that alias_id change would flag the item stale
-     * ("identity changed") although nothing printed changed.
+     * key:          "fg:N" / "rm:N" (the option value, PrivateLabelItem::parseProductKey())
+     * code:         the product's own code (FG product_code / full internal_code)
+     * printed_code: what the identity prints for it (sds_pack_code(code))
+     *
+     * @return list<array{key:string,kind:string,id:int,code:string,printed_code:string,description:string,text:string}>
+     */
+    public static function productOptions(array $fgs, array $rms): array
+    {
+        $out = [];
+        foreach ($fgs as $fg) {
+            $code  = (string) ($fg['product_code'] ?? '');
+            $desc  = (string) ($fg['description'] ?? '');
+            $out[] = [
+                'key'          => 'fg:' . (int) $fg['id'],
+                'kind'         => 'fg',
+                'id'           => (int) $fg['id'],
+                'code'         => $code,
+                'printed_code' => sds_pack_code($code),
+                'description'  => $desc,
+                'text'         => self::productText($code, $desc, 'finished good'),
+            ];
+        }
+        foreach ($rms as $rm) {
+            $code  = trim((string) ($rm['internal_code'] ?? ''));
+            $desc  = trim((string) ($rm['supplier_product_name'] ?? ''));
+            $out[] = [
+                'key'          => 'rm:' . (int) $rm['id'],
+                'kind'         => 'rm',
+                'id'           => (int) $rm['id'],
+                'code'         => $code,
+                'printed_code' => sds_pack_code($code),
+                'description'  => $desc,
+                'text'         => self::productText($code, $desc, (int) ($rm['is_resale'] ?? 0) === 1 ? 'raw material, resale' : 'raw material'),
+            ];
+        }
+
+        usort($out, static function (array $a, array $b): int {
+            // strcmp, not <=>: two numeric codes must not compare as numbers.
+            $byCode = strcmp(strtolower($a['code']), strtolower($b['code']));
+            if ($byCode !== 0) {
+                return $byCode;
+            }
+            return [$a['kind'] === 'fg' ? 0 : 1, $a['id']] <=> [$b['kind'] === 'fg' ? 0 : 1, $b['id']];
+        });
+        return $out;
+    }
+
+    /** "CODE — description (label)"; "CODE (label)" when the description is blank. */
+    private static function productText(string $code, string $description, string $label): string
+    {
+        return $code . (trim($description) !== '' ? ' — ' . $description : '') . ' (' . $label . ')';
+    }
+
+    /**
+     * Item form state for one product (productInfo() JSON; the
+     * server-rendered state of the create form after a validation error and
+     * of the edit form). null when the product does not exist.
+     *
+     *   kind, key, code (printed code), aliases (shared aliases it may print:
+     *   aliasOptionsForFg() / aliasOptionsForRm()), alias_note (why a raw
+     *   material offers none although its base code has aliases),
+     *   base_version (a finished good's latest published base SDS; null for a
+     *   raw material, which has none), publish_ok ("Publish SDS now" can
+     *   publish it), block (why not, for a raw material: PrivateLabelPublisher::
+     *   rawMaterialBlock(), the by-hand gates), help (the text under "Publish
+     *   SDS now").
+     *
+     * Finished good: publishable once it has a published base SDS, as before
+     * migration 077. Raw material: when the by-hand gates pass (No SDS
+     * required, shadowed by a finished good, reviewed); the render gates are
+     * only known when Publish generates the documents.
+     *
+     * @return array{kind:string,key:string,code:string,aliases:list<array{id:int,code:string,description:string}>,alias_note:?string,base_version:?int,publish_ok:bool,block:?string,help:string}|null
+     */
+    private static function productInfoFor(string $kind, int $id, ?int $preferAliasId): ?array
+    {
+        $langList = implode(', ', array_map('strtoupper', self::languages()));
+
+        if ($kind === 'fg') {
+            $fg = $id > 0 ? FinishedGood::findById($id) : null;
+            if ($fg === null) {
+                return null;
+            }
+            $latest = PrivateLabelItem::fgLatestBaseVersions([$id])[$id] ?? null;
+            return [
+                'kind'         => 'fg',
+                'key'          => 'fg:' . $id,
+                'code'         => sds_pack_code((string) $fg['product_code']),
+                'aliases'      => self::aliasOptionsForFg($id, $preferAliasId),
+                'alias_note'   => null,
+                'base_version' => $latest,
+                'publish_ok'   => $latest !== null,
+                'block'        => null,
+                'help'         => $latest !== null ? self::fgPublishHelp() : self::PUBLISH_HELP_NONE,
+            ];
+        }
+
+        if ($kind !== 'rm') {
+            return null;
+        }
+        $rm = $id > 0 ? RawMaterial::findById($id) : null;
+        if ($rm === null) {
+            return null;
+        }
+        $db   = Database::getInstance();
+        $code = trim((string) ($rm['internal_code'] ?? ''));
+
+        $block = PrivateLabelItem::hasRawMaterialColumn($db)
+            ? PrivateLabelPublisher::rawMaterialBlock($rm, $db)
+            : 'Raw materials can be chosen once the database update (migration 077) has been applied.';
+
+        return [
+            'kind'         => 'rm',
+            'key'          => 'rm:' . $id,
+            'code'         => sds_pack_code($code),
+            'aliases'      => self::aliasOptionsForRm($id, $preferAliasId),
+            'alias_note'   => self::rawMaterialAliasNote($rm, $db),
+            'base_version' => null,
+            'publish_ok'   => $block === null,
+            'block'        => $block,
+            'help'         => $block ?? ('Generates a PDF for each language (' . $langList . ') from the current data of raw material '
+                . ($code !== '' ? $code : '#' . $id) . '. Publishing it makes no SDS under the raw material\'s own code.'),
+        ];
+    }
+
+    /** "Publish SDS now" help for a finished good with a published base SDS (the text before migration 077). */
+    private static function fgPublishHelp(): string
+    {
+        return 'Generates a PDF for each language (' . implode(', ', array_map('strtoupper', self::languages())) . ') from the latest published base SDS.';
+    }
+
+    /** Audit data naming a raw-material item's raw material ([] for a finished-good item: its audit data is as before migration 077). */
+    private static function rawMaterialAudit(array $item): array
+    {
+        $rmId = (int) ($item['raw_material_id'] ?? 0);
+        return $rmId > 0 ? ['raw_material_id' => $rmId] : [];
+    }
+
+    /**
+     * Shared aliases for a finished good, deduplicated by base code
+     * (aliasOptionsForBase() of its product code).
      *
      * @return list<array{id:int, code:string, description:string}>
      */
@@ -1209,13 +1513,83 @@ class PrivateLabelController
         if ($fg === null) {
             return [];
         }
+        return self::aliasOptionsForBase((string) $fg['product_code'], $preferId);
+    }
 
+    /**
+     * Shared aliases a raw-material item may print (migration 077): those
+     * of its code before the first hyphen, and only when they resolve to
+     * this very raw material (PrivateLabelItem::aliasBelongsTo(): no
+     * finished good with a current formula has that code, and this is the
+     * lowest id for it). Otherwise none: a pack sibling's private label
+     * never prints an alias that belongs to another product
+     * (rawMaterialAliasNote() says whose they are).
+     *
+     * @return list<array{id:int, code:string, description:string}>
+     */
+    private static function aliasOptionsForRm(int $rmId, ?int $preferId = null): array
+    {
+        $rm = $rmId > 0 ? RawMaterial::findById($rmId) : null;
+        if ($rm === null) {
+            return [];
+        }
+        $base = PrivateLabelItem::baseProduct(PrivateLabelItem::joinedBaseKeys($rm + ['kind' => 'rm']));
+        if ($base['match_code'] === '' || !PrivateLabelItem::aliasBelongsTo($base, $base['match_code'])) {
+            return [];
+        }
+        return self::aliasOptionsForBase($base['match_code'], $preferId);
+    }
+
+    /**
+     * Why a raw material offers no shared alias although aliases exist for
+     * its code before the first hyphen: they resolve to another product
+     * (AliasResolver::sourceForBase()). null when it offers its aliases or
+     * none exist.
+     */
+    private static function rawMaterialAliasNote(array $rm, Database $db): ?string
+    {
+        $code = trim((string) ($rm['internal_code'] ?? ''));
+        $base = AliasResolver::stripPack($code);
+        if ($base === '' || $db->fetch("SELECT id FROM aliases WHERE internal_code_base = ? LIMIT 1", [$base]) === null) {
+            return null;
+        }
+        $src = AliasResolver::sourceForBase($base, $db);
+        if ($src === null || ($src['fg'] === null && (int) $src['rm'] === (int) ($rm['id'] ?? 0))) {
+            return null;
+        }
+        if ($src['fg'] !== null) {
+            $fg    = FinishedGood::findById((int) $src['fg']);
+            $owner = 'finished good ' . (string) ($fg['product_code'] ?? $base);
+        } else {
+            $other = RawMaterial::findById((int) $src['rm']);
+            $owner = 'raw material ' . (string) ($other['internal_code'] ?? ('#' . (int) $src['rm']));
+        }
+        return "Aliases of {$base} belong to {$owner}, so none can be printed for this raw material.";
+    }
+
+    /**
+     * Shared aliases whose internal_code_base is $base, deduplicated by base
+     * code.
+     *
+     * $preferId (the item's stored alias_id on the edit form) is moved to
+     * the front of the list before deduplication so it becomes the single
+     * representative for its base code. Without this, a CMS sync that adds
+     * a pack size sorting before the stored row (e.g. CODE-1G after the
+     * item stored CODE-2G) would drop the stored id from the options, the
+     * form would force the operator to re-pick the visually identical
+     * representative, and that alias_id change would flag the item stale
+     * ("identity changed") although nothing printed changed.
+     *
+     * @return list<array{id:int, code:string, description:string}>
+     */
+    private static function aliasOptionsForBase(string $base, ?int $preferId = null): array
+    {
         $rows = Database::getInstance()->fetchAll(
             "SELECT id, customer_code, description
              FROM aliases
              WHERE internal_code_base = ?
              ORDER BY customer_code ASC",
-            [$fg['product_code']]
+            [$base]
         );
 
         if ($preferId !== null && $preferId > 0) {
@@ -1300,10 +1674,14 @@ class PrivateLabelController
     /**
      * Build a pseudo "joined row" from ad-hoc form fields so the live
      * preview resolves identity exactly like a saved item would.
+     *
+     * @param array $product  PrivateLabelItem::productRow(): a finished_goods or raw_materials row plus 'kind'
      */
-    private function adHocItem(array $fg, array $manufacturer, array $in): array
+    private function adHocItem(array $product, array $manufacturer, array $in): array
     {
         $fields = $this->identityFields($in);
+        $keys   = PrivateLabelItem::joinedBaseKeys($product);
+        $base   = PrivateLabelItem::baseProduct($keys);
 
         $alias = null;
         if ($fields['alias_id'] !== null) {
@@ -1311,24 +1689,21 @@ class PrivateLabelController
                 "SELECT id, customer_code, description, internal_code_base FROM aliases WHERE id = ?",
                 [$fields['alias_id']]
             );
-            if ($alias === null || strcasecmp((string) $alias['internal_code_base'], (string) $fg['product_code']) !== 0) {
-                throw new \RuntimeException('The selected shared alias does not belong to ' . $fg['product_code'] . '.');
+            if ($alias === null || !PrivateLabelItem::aliasBelongsTo($base, (string) $alias['internal_code_base'])) {
+                throw new \RuntimeException('The selected shared alias does not belong to ' . $base['code'] . '.');
             }
         }
 
         return [
             'id'                       => 0,
             'manufacturer_id'          => (int) $manufacturer['id'],
-            'finished_good_id'         => (int) $fg['id'],
             'alias_id'                 => $alias !== null ? (int) $alias['id'] : null,
             'custom_code'              => $fields['custom_code'],
             'custom_description'       => $fields['custom_description'],
             'is_active'                => 1,
             'auto_republish'           => 1,
             'notes'                    => null,
-            'fg_product_code'          => $fg['product_code'],
-            'fg_description'           => $fg['description'] ?? '',
-            'fg_is_active'             => (int) ($fg['is_active'] ?? 1),
+        ] + $keys + [
             'manufacturer_name'        => $manufacturer['name'],
             'manufacturer_updated_at'  => $manufacturer['updated_at'] ?? null,
             'manufacturer_logo_path'   => $manufacturer['logo_path'] ?? null,
@@ -1341,11 +1716,25 @@ class PrivateLabelController
     /**
      * Decorate joined item rows with resolved identity, latest-version data
      * and staleness status. One latestByItem query + one
-     * fgLatestBaseVersions query for the whole set.
+     * fgLatestBaseVersions query for the whole set; for raw-material items
+     * (migration 077) one rawMaterialDataChangedAt() lookup (their staleness
+     * input: they have no base sheet) and one query for raw materials
+     * shadowed by a finished good.
+     *
+     * Row keys: item, identity, status, base (PrivateLabelItem::baseProduct()
+     * + shadowed_by: the finished good with a current formula whose code the
+     * raw material has, else null), latest_*, base_latest_version (a finished
+     * good's latest published base SDS; always null for a raw material),
+     * langs, preview_id, has_history, bulk_block.
+     *
+     * $withBulkBlocks: also say why bulk publish skips an active, automatic
+     * raw-material item (PrivateLabelPublisher::rawMaterialAutoBlocks(), the
+     * automatic gates) in bulk_block (else null). Off for the overview's
+     * counts.
      *
      * @return array<int, array>  keyed by item id, in input order
      */
-    private function buildRows(array $items, array $languages): array
+    private function buildRows(array $items, array $languages, bool $withBulkBlocks = false): array
     {
         if ($items === []) {
             return [];
@@ -1353,24 +1742,44 @@ class PrivateLabelController
 
         $itemIds = [];
         $fgIds   = [];
+        $rmIds   = [];
+        $rmBases = [];
+        $autoRm  = [];
         foreach ($items as $it) {
-            $itemIds[]                        = (int) $it['id'];
-            $fgIds[(int) $it['finished_good_id']] = true;
+            $itemIds[] = (int) $it['id'];
+            $base      = PrivateLabelItem::baseProduct($it);
+            if ($base['kind'] === 'rm') {
+                $rmIds[$base['id']] = true;
+                $rmBases[strtolower($base['match_code'])] = $base['match_code'];
+                if ((int) ($it['is_active'] ?? 0) === 1 && (int) ($it['auto_republish'] ?? 0) === 1) {
+                    $autoRm[] = $it;
+                }
+            } else {
+                $fgIds[$base['id']] = true;
+            }
         }
 
-        $latest   = PrivateLabelItem::latestByItem($itemIds);
-        $fgLatest = PrivateLabelItem::fgLatestBaseVersions(array_keys($fgIds));
+        $db        = Database::getInstance();
+        $latest    = PrivateLabelItem::latestByItem($itemIds);
+        $fgLatest  = PrivateLabelItem::fgLatestBaseVersions(array_keys($fgIds));
+        $rmChanged = $rmIds !== [] ? PrivateLabelItem::rawMaterialDataChangedAt(array_keys($rmIds), $db) : [];
+        $shadowBy  = self::shadowingFinishedGoods(array_values($rmBases), $db);
+        $bulkBlock = $withBulkBlocks && $autoRm !== [] ? PrivateLabelPublisher::rawMaterialAutoBlocks($autoRm, $db) : [];
 
         $rows = [];
         foreach ($items as $it) {
             $id    = (int) $it['id'];
-            $fgId  = (int) $it['finished_good_id'];
+            $base  = PrivateLabelItem::baseProduct($it);
+            $isRm  = $base['kind'] === 'rm';
             $langs = $latest[$id] ?? [];
 
-            $fgLatestVersion = isset($fgLatest[$fgId]) ? (int) $fgLatest[$fgId] : null;
+            $fgLatestVersion = !$isRm && isset($fgLatest[$base['id']]) ? (int) $fgLatest[$base['id']] : null;
+            $base['shadowed_by'] = $isRm ? ($shadowBy[strtolower($base['match_code'])] ?? null) : null;
 
             $identity = PrivateLabelPublisher::resolveIdentity($it);
-            $status   = PrivateLabelItem::status($it, $langs, $fgLatestVersion, $languages);
+            $status   = $isRm
+                ? PrivateLabelItem::status($it, $langs, null, $languages, $rmChanged[$base['id']] ?? null)
+                : PrivateLabelItem::status($it, $langs, $fgLatestVersion, $languages);
 
             // V = max version across languages; date / source / frozen code
             // are taken from the rows at V.
@@ -1434,14 +1843,43 @@ class PrivateLabelController
                 'latest_source_fg_version' => $vSource,
                 'latest_code'              => $vCode,
                 'latest_description'       => $vDesc,
-                'fg_latest_version'        => $fgLatestVersion,
+                'base'                     => $base,
+                'base_latest_version'      => $fgLatestVersion,
                 'langs'                    => $langs,
                 'preview_id'               => $previewId,
                 'has_history'              => $langs !== [],
+                'bulk_block'               => $bulkBlock[$id] ?? null,
             ];
         }
 
         return $rows;
+    }
+
+    /**
+     * Which of these codes (raw-material codes before the first hyphen) are
+     * finished goods with a current formula (PrivateLabelItem::
+     * shadowingFinishedGood() for many at once).
+     *
+     * @param  string[] $bases
+     * @return array<string,string>  strtolower(base) => finished good product_code
+     */
+    private static function shadowingFinishedGoods(array $bases, Database $db): array
+    {
+        $bases = array_values(array_unique(array_filter(array_map('strval', $bases), static fn (string $b): bool => $b !== '')));
+        if ($bases === []) {
+            return [];
+        }
+        $out = [];
+        foreach ($db->fetchAll(
+            "SELECT DISTINCT fg.product_code
+               FROM finished_goods fg
+              INNER JOIN formulas f ON f.finished_good_id = fg.id AND f.is_current = 1
+              WHERE fg.product_code IN (" . implode(',', array_fill(0, count($bases), '?')) . ")",
+            $bases
+        ) as $r) {
+            $out[strtolower((string) $r['product_code'])] = (string) $r['product_code'];
+        }
+        return $out;
     }
 
     /**

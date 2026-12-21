@@ -23,7 +23,17 @@ $itemAliasId   = ($item !== null && $item['alias_id'] !== null) ? (int) $item['a
 $sharedAliasId = $hasOld ? (int) ($old['alias_id'] ?? 0)        : ($identityMode === 'shared_alias' ? $itemAliasId : 0);
 $borrowAliasId = $hasOld ? (int) ($old['borrow_alias_id'] ?? 0) : ($identityMode === 'custom' ? $itemAliasId : 0);
 
-$selectedFgId      = $isEdit ? (int) $finishedGood['id'] : (int) old('finished_good_id', '');
+// The product, "fg:N" / "rm:N" (PrivateLabelItem::parseProductKey()): on
+// edit the stored base product (it never changes), on create the one the
+// user had picked when the form comes back after a validation error ('' =
+// none). $productInfo: PrivateLabelController::productInfoFor() for it
+// (aliases, publish-now state); the JS asks /private-label/product-info
+// for every other choice.
+$selectedKey    = (string) ($productKey ?? '');
+$info           = ($selectedKey !== '' && is_array($productInfo ?? null)) ? $productInfo : null;
+$initialAliases = $info['aliases'] ?? [];
+$selectedKind   = $isEdit ? (string) $product['kind'] : (string) ($info['kind'] ?? '');
+
 $customCode        = old('custom_code', (string) ($item['custom_code'] ?? ''));
 $customDescription = old('custom_description', (string) ($item['custom_description'] ?? ''));
 $notes             = old('notes', (string) ($item['notes'] ?? ''));
@@ -33,22 +43,25 @@ $autoRepublish = $hasOld ? !empty($old['auto_republish']) : ($item !== null ? (i
 
 // Operator intent for "Publish SDS now" (default ON on create, OFF on edit;
 // redirect-back keeps what was submitted). Kept separate from the rendered
-// state so the JS can tick the box as soon as a finished good with a
-// published base SDS is chosen — on a fresh create no FG is selected yet,
+// state so the JS can tick the box as soon as a product that can be
+// published is chosen — on a fresh create no product is selected yet,
 // so the box starts disabled and the intent would otherwise be lost.
 $publishNowWanted = $hasOld ? !empty($old['publish_now']) : !$isEdit;
 
-$fgLatestJson = json_encode((object) $fgLatestVersions) ?: '{}';
-$hasBase      = $selectedFgId > 0 && !empty($fgLatestVersions[$selectedFgId]);
-$publishNow   = $publishNowWanted && $hasBase;   // rendered state: never checked while disabled
+$canPublish = $info !== null && !empty($info['publish_ok']);
+$publishNow = $publishNowWanted && $canPublish;   // rendered state: never checked while disabled
 
 $langList       = implode(', ', array_map('strtoupper', $languages));
-$publishHelpOk  = 'Generates a PDF for each language (' . $langList . ') from the latest published base SDS.';
-$publishHelpNo  = 'Publish the base SDS for this product first.';
+$publishHelp    = $info !== null ? (string) ($info['help'] ?? $publishHelpNone) : $publishHelpNone;
+$aliasEmptyText = 'No shared aliases for this product.';
+$aliasNote      = trim((string) ($info['alias_note'] ?? ''));
+$autoHelpFg     = 'Create a new version of this document whenever the base product\'s SDS is republished (manual, SDS Update Required, or bulk publish). Unchecked = frozen: only the Republish button regenerates it.';
+$autoHelpRm     = 'Create a new version of this document whenever the raw material\'s data changes (the raw material, its composition, CAS determinations on it, its SDS text edits): bulk publish does it. Unchecked = frozen: only the Republish button regenerates it.';
 $sourceLabels   = ['custom' => 'custom code', 'shared_alias' => 'shared alias', 'base' => 'base product'];
 $initialPrint   = $identity !== null
-    ? $identity['code'] . ' — ' . $identity['description'] . ' (' . ($sourceLabels[$identity['source']] ?? $identity['source']) . ')'
-    : 'select a finished good';
+    ? $identity['code'] . ((string) $identity['description'] !== '' ? ' — ' . $identity['description'] : '')
+        . ' (' . ($sourceLabels[$identity['source']] ?? $identity['source']) . ')'
+    : 'select a product';
 $radioLabelStyle = 'display: flex; align-items: flex-start; gap: 0.45rem; cursor: pointer; font-weight: normal; margin-bottom: 0.35rem;';
 ?>
 
@@ -67,31 +80,36 @@ $radioLabelStyle = 'display: flex; align-items: flex-start; gap: 0.45rem; cursor
             <small class="text-muted">&mdash; this manufacturer's name, address, and contact details appear in Section 1 of the document.</small>
         </p>
 
-        <h3>Base product</h3>
+        <h3>Product</h3>
         <div class="form-group">
-            <label for="finished_good_id">Finished good <span class="text-danger">*</span></label>
+            <label for="product">Product <span class="text-danger">*</span></label>
             <?php if ($isEdit): ?>
-                <input type="hidden" name="finished_good_id" id="finished_good_id"
-                       value="<?= (int) $finishedGood['id'] ?>"
-                       data-code="<?= e(sds_pack_code((string) $finishedGood['product_code'])) ?>"
-                       data-description="<?= e((string) ($finishedGood['description'] ?? '')) ?>">
-                <input type="text" value="<?= e($finishedGood['product_code'] . ' — ' . (string) ($finishedGood['description'] ?? '')) ?>" readonly>
+                <input type="hidden" name="product" id="product"
+                       value="<?= e($selectedKey) ?>"
+                       data-kind="<?= e((string) $product['kind']) ?>"
+                       data-code="<?= e((string) $product['printed_code']) ?>"
+                       data-description="<?= e((string) $product['description']) ?>">
+                <input type="text" value="<?= e((string) $product['code'] . ((string) $product['description'] !== '' ? ' — ' . $product['description'] : '') . ' (' . $product['label'] . ')') ?>" readonly>
                 <small class="text-muted">Changing the base product = create a new item; history stays with this one.</small>
             <?php else: ?>
                 <?php /* No `required` here: searchable-select.js hides this <select> (display:none), and
                          browsers silently abort submission on an invalid unfocusable control before
                          the submit event fires. The submit handler below alerts instead, and
-                         PrivateLabelItem::validate() enforces the finished good server-side. */ ?>
-                <select name="finished_good_id" id="finished_good_id" class="searchable-select">
-                    <option value="">— Select a finished good —</option>
-                    <?php foreach ($finishedGoods as $fg): ?>
-                        <option value="<?= (int) $fg['id'] ?>"
-                                data-code="<?= e(sds_pack_code((string) $fg['product_code'])) ?>"
-                                data-description="<?= e((string) ($fg['description'] ?? '')) ?>"
-                                <?= $selectedFgId === (int) $fg['id'] ? 'selected' : '' ?>><?= e($fg['product_code']) ?> — <?= e((string) ($fg['description'] ?? '')) ?></option>
+                         PrivateLabelItem::validate() enforces the product server-side.
+                         The placeholder must start with dashes then "Select" (searchable-select.js
+                         skips such an empty option in the list). */ ?>
+                <select name="product" id="product" class="searchable-select">
+                    <option value="">— Select a product —</option>
+                    <?php foreach ($products as $p): ?>
+                        <option value="<?= e($p['key']) ?>"
+                                data-kind="<?= e($p['kind']) ?>"
+                                data-code="<?= e($p['printed_code']) ?>"
+                                data-description="<?= e($p['description']) ?>"
+                                <?php if ($p['kind'] === 'fg'): ?>data-base-version="<?= (int) (($fgLatestVersions ?? [])[$p['id']] ?? 0) ?>"<?php endif; ?>
+                                <?= $selectedKey === $p['key'] ? 'selected' : '' ?>><?= e($p['text']) ?></option>
                     <?php endforeach; ?>
                 </select>
-                <small class="text-muted">Active finished goods with a current formula. Type to search by code or description.</small>
+                <small class="text-muted">Finished goods (active, with a current formula) and raw materials (all except those marked No SDS required, and those whose code is a finished good with a current formula). Type to search by code or description.</small>
             <?php endif; ?>
         </div>
 
@@ -100,7 +118,7 @@ $radioLabelStyle = 'display: flex; align-items: flex-start; gap: 0.45rem; cursor
             <label style="<?= $radioLabelStyle ?>">
                 <input type="radio" name="identity_mode" value="base" <?= $currentMode === 'base' ? 'checked' : '' ?>>
                 <span><strong>Base product code and description</strong><br>
-                    <small class="text-muted">Prints the finished good's own code and description with this manufacturer's details.</small></span>
+                    <small class="text-muted">Prints the product's own code and description with this manufacturer's details.</small></span>
             </label>
         </div>
 
@@ -120,7 +138,7 @@ $radioLabelStyle = 'display: flex; align-items: flex-start; gap: 0.45rem; cursor
                                 <?= $sharedAliasId === (int) $a['id'] ? 'selected' : '' ?>><?= e($a['code']) ?> — <?= e($a['description']) ?></option>
                     <?php endforeach; ?>
                 </select>
-                <small class="text-muted" id="sharedAliasEmpty" style="display: <?= ($selectedFgId > 0 && $initialAliases === []) ? 'inline' : 'none' ?>;">No aliases exist for this finished good.</small>
+                <small class="text-muted" id="sharedAliasEmpty" style="display: <?= ($selectedKey !== '' && $initialAliases === []) ? 'inline' : 'none' ?>;"><?= e($aliasNote !== '' ? $aliasNote : $aliasEmptyText) ?></small>
             </div>
         </div>
 
@@ -140,7 +158,7 @@ $radioLabelStyle = 'display: flex; align-items: flex-start; gap: 0.45rem; cursor
                     <div class="form-group">
                         <label for="borrow_alias_id">Borrow description from shared alias (optional)</label>
                         <select name="borrow_alias_id" id="borrow_alias_id">
-                            <option value="">— None (use the base product description) —</option>
+                            <option value="">— None (use the product description) —</option>
                             <?php foreach ($initialAliases as $a): ?>
                                 <option value="<?= (int) $a['id'] ?>"
                                         data-code="<?= e($a['code']) ?>"
@@ -148,7 +166,7 @@ $radioLabelStyle = 'display: flex; align-items: flex-start; gap: 0.45rem; cursor
                                         <?= $borrowAliasId === (int) $a['id'] ? 'selected' : '' ?>><?= e($a['code']) ?> — <?= e($a['description']) ?></option>
                             <?php endforeach; ?>
                         </select>
-                        <small class="text-muted" id="borrowAliasEmpty" style="display: <?= ($selectedFgId > 0 && $initialAliases === []) ? 'inline' : 'none' ?>;">No aliases exist for this finished good.</small>
+                        <small class="text-muted" id="borrowAliasEmpty" style="display: <?= ($selectedKey !== '' && $initialAliases === []) ? 'inline' : 'none' ?>;"><?= e($aliasNote !== '' ? $aliasNote : $aliasEmptyText) ?></small>
                     </div>
                 </div>
             </div>
@@ -170,14 +188,14 @@ $radioLabelStyle = 'display: flex; align-items: flex-start; gap: 0.45rem; cursor
                 <input type="checkbox" name="auto_republish" value="1" <?= $autoRepublish ? 'checked' : '' ?>>
                 <span>Automatically republish with the base product</span>
             </label>
-            <br><small class="text-muted">Create a new version of this document whenever the base product's SDS is republished (manual, SDS Update Required, or bulk publish). Unchecked = frozen: only the Republish button regenerates it.</small>
+            <br><small class="text-muted" id="autoRepublishHelp"><?= e($selectedKind === 'rm' ? $autoHelpRm : $autoHelpFg) ?></small>
         </div>
         <div class="form-group">
             <label style="display: inline-flex; align-items: center; gap: 0.4rem; cursor: pointer; font-weight: normal;">
-                <input type="checkbox" name="publish_now" id="publish_now" value="1" <?= $publishNow ? 'checked' : '' ?> <?= $hasBase ? '' : 'disabled' ?>>
+                <input type="checkbox" name="publish_now" id="publish_now" value="1" <?= $publishNow ? 'checked' : '' ?> <?= $canPublish ? '' : 'disabled' ?>>
                 <span>Publish SDS now after saving</span>
             </label>
-            <br><small class="text-muted" id="publishNowHelp"><?= e($hasBase ? $publishHelpOk : $publishHelpNo) ?></small>
+            <br><small class="text-muted" id="publishNowHelp"><?= e($publishHelp) ?></small>
         </div>
 
         <div class="form-group">
@@ -202,34 +220,46 @@ $radioLabelStyle = 'display: flex; align-items: flex-start; gap: 0.45rem; cursor
 
 <script>
 document.addEventListener('DOMContentLoaded', function () {
-    var fgLatest       = <?= $fgLatestJson ?>;
-    var manufacturerId = <?= $mid ?>;
-    var publishHelpOk  = <?= json_encode($publishHelpOk) ?>;
-    var publishHelpNo  = <?= json_encode($publishHelpNo) ?>;
-    var sourceLabels   = { custom: 'custom code', shared_alias: 'shared alias', base: 'base product' };
+    var manufacturerId  = <?= $mid ?>;
+    var serverInfo      = <?= json_encode($info, JSON_UNESCAPED_UNICODE) ?>;
+    var publishHelpNone = <?= json_encode($publishHelpNone) ?>;
+    var publishHelpFg   = <?= json_encode((string) ($publishHelpFg ?? '')) ?>;
+    var aliasEmptyText  = <?= json_encode($aliasEmptyText) ?>;
+    var autoHelp        = { fg: <?= json_encode($autoHelpFg) ?>, rm: <?= json_encode($autoHelpRm) ?> };
+    var sourceLabels    = { custom: 'custom code', shared_alias: 'shared alias', base: 'base product' };
 
-    var form         = document.getElementById('plItemForm');
-    var fgSelect     = document.getElementById('finished_good_id');
-    var modeRadios   = document.querySelectorAll('input[name="identity_mode"]');
-    var sharedBox    = document.getElementById('sharedAliasFields');
-    var customBox    = document.getElementById('customFields');
-    var aliasSelect  = document.getElementById('alias_id');
-    var borrowSelect = document.getElementById('borrow_alias_id');
-    var aliasEmpty   = document.getElementById('sharedAliasEmpty');
-    var borrowEmpty  = document.getElementById('borrowAliasEmpty');
-    var customCode   = document.getElementById('custom_code');
-    var customDesc   = document.getElementById('custom_description');
-    var willPrint    = document.getElementById('willPrintText');
-    var publishNow   = document.getElementById('publish_now');
-    var publishHelp  = document.getElementById('publishNowHelp');
-    var previewBtn   = document.getElementById('livePreviewBtn');
-    var previewLang  = document.getElementById('preview_lang');
+    var form          = document.getElementById('plItemForm');
+    var productSelect = document.getElementById('product');
+    var modeRadios    = document.querySelectorAll('input[name="identity_mode"]');
+    var sharedBox     = document.getElementById('sharedAliasFields');
+    var customBox     = document.getElementById('customFields');
+    var aliasSelect   = document.getElementById('alias_id');
+    var borrowSelect  = document.getElementById('borrow_alias_id');
+    var aliasEmpty    = document.getElementById('sharedAliasEmpty');
+    var borrowEmpty   = document.getElementById('borrowAliasEmpty');
+    var customCode    = document.getElementById('custom_code');
+    var customDesc    = document.getElementById('custom_description');
+    var willPrint     = document.getElementById('willPrintText');
+    var publishNow    = document.getElementById('publish_now');
+    var publishHelp   = document.getElementById('publishNowHelp');
+    var autoHelpText  = document.getElementById('autoRepublishHelp');
+    var previewBtn    = document.getElementById('livePreviewBtn');
+    var previewLang   = document.getElementById('preview_lang');
 
     // Seeded from the server-side intent, not the rendered checkbox: on a
-    // fresh create the box renders disabled + unchecked (no FG selected yet)
-    // and updatePublishNow() restores this value once an FG with a
-    // published base SDS is picked.
+    // fresh create the box renders disabled + unchecked (no product selected
+    // yet) and setPublish() restores this value once a product that can be
+    // published is picked.
     var publishNowWanted = <?= json_encode($publishNowWanted) ?>;
+
+    // Only the answer to the latest product-info request is applied (the
+    // user may pick another product before the first answer arrives).
+    var infoRequest = 0;
+    // A product-info request is on its way (a raw material's "Publish SDS
+    // now" state is not known until it answers), and Save was pressed
+    // meanwhile with the box wanted: the form is sent once it answers.
+    var infoPending     = false;
+    var submitWhenReady = false;
 
     function currentMode() {
         for (var i = 0; i < modeRadios.length; i++) {
@@ -238,15 +268,33 @@ document.addEventListener('DOMContentLoaded', function () {
         return 'base';
     }
 
-    function fgInfo() {
-        var none = { id: '', code: '', description: '' };
-        if (!fgSelect) return none;
-        if (fgSelect.tagName === 'SELECT') {
-            var opt = fgSelect.options[fgSelect.selectedIndex];
-            if (!opt || !opt.value) return none;
-            return { id: opt.value, code: opt.getAttribute('data-code') || '', description: opt.getAttribute('data-description') || '' };
+    // The chosen product: key "fg:N" / "rm:N", kind, printed code, description;
+    // baseVersion: a finished good's latest base SDS version from its option
+    // (0 = none), null when the page does not say (raw material, edit form).
+    function selectedProduct() {
+        var none = { key: '', kind: '', code: '', description: '', baseVersion: null };
+        if (!productSelect) return none;
+        var el = productSelect;
+        if (productSelect.tagName === 'SELECT') {
+            el = productSelect.options[productSelect.selectedIndex];
         }
-        return { id: fgSelect.value, code: fgSelect.getAttribute('data-code') || '', description: fgSelect.getAttribute('data-description') || '' };
+        if (!el || !el.value) return none;
+        var bv = el.getAttribute('data-base-version');
+        return {
+            key: el.value,
+            kind: el.getAttribute('data-kind') || 'fg',
+            code: el.getAttribute('data-code') || '',
+            description: el.getAttribute('data-description') || '',
+            baseVersion: bv === null || bv === '' ? null : Number(bv)
+        };
+    }
+
+    // A finished good's publish state from its option, as before migration
+    // 077 (publishable once it has a published base SDS); null = ask the server.
+    function knownPublishInfo(p) {
+        if (!p || p.kind !== 'fg' || p.baseVersion === null || isNaN(p.baseVersion)) return null;
+        var ok = p.baseVersion > 0;
+        return { publish_ok: ok, help: ok ? publishHelpFg : publishHelpNone };
     }
 
     function selectedAlias(select) {
@@ -264,11 +312,11 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     // Same precedence as PrivateLabelPublisher::resolveIdentity():
-    //   code: custom_code -> alias code -> FG code
-    //   description: custom_description -> alias description -> FG description
+    //   code: custom_code -> alias code -> product code
+    //   description: custom_description -> alias description -> product description
     function resolveIdentity() {
-        var fg = fgInfo();
-        if (!fg.id) return null;
+        var p = selectedProduct();
+        if (!p.key) return null;
         var mode  = currentMode();
         var alias = mode === 'shared_alias' ? selectedAlias(aliasSelect) : (mode === 'custom' ? selectedAlias(borrowSelect) : null);
         var customCodeVal = mode === 'custom' && customCode ? (customCode.value || '').trim() : '';
@@ -280,9 +328,9 @@ document.addEventListener('DOMContentLoaded', function () {
         } else if (alias && alias.code) {
             code = alias.code; source = 'shared_alias';
         } else {
-            code = fg.code; source = 'base';
+            code = p.code; source = 'base';
         }
-        var description = customDescVal || (alias && alias.description) || fg.description || '';
+        var description = customDescVal || (alias && alias.description) || p.description || '';
 
         return {
             code: code,
@@ -297,9 +345,9 @@ document.addEventListener('DOMContentLoaded', function () {
     function updateWillPrint() {
         if (!willPrint) return;
         var r = resolveIdentity();
-        if (!r) { willPrint.textContent = 'select a finished good'; return; }
+        if (!r) { willPrint.textContent = 'select a product'; return; }
         if (r.incomplete) { willPrint.textContent = r.incomplete; return; }
-        willPrint.textContent = r.code + ' — ' + r.description + ' (' + (sourceLabels[r.source] || r.source) + ')';
+        willPrint.textContent = r.code + (r.description ? ' — ' + r.description : '') + ' (' + (sourceLabels[r.source] || r.source) + ')';
     }
 
     function applyMode() {
@@ -311,19 +359,24 @@ document.addEventListener('DOMContentLoaded', function () {
         updateWillPrint();
     }
 
-    function updatePublishNow() {
+    // "Publish SDS now" from a productInfoFor() answer (null: no product,
+    // or its state is not known yet): enabled only when it can publish.
+    function setPublish(info, helpText) {
         if (!publishNow) return;
-        var fg  = fgInfo();
-        var has = !!fg.id && fgLatest[String(fg.id)] != null && Number(fgLatest[String(fg.id)]) > 0;
-        publishNow.disabled = !has;
-        publishNow.checked  = has ? publishNowWanted : false;
-        if (publishHelp) publishHelp.textContent = has ? publishHelpOk : publishHelpNo;
+        var ok = !!(info && info.publish_ok);
+        publishNow.disabled = !ok;
+        publishNow.checked  = ok ? publishNowWanted : false;
+        if (publishHelp) publishHelp.textContent = helpText || (info && info.help) || publishHelpNone;
     }
 
-    function fillAliasSelects(list, keepShared, keepBorrow) {
+    function setAutoHelp(kind) {
+        if (autoHelpText) autoHelpText.textContent = kind === 'rm' ? autoHelp.rm : autoHelp.fg;
+    }
+
+    function fillAliasSelects(list, keepShared, keepBorrow, note) {
         var targets = [
             [aliasSelect,  keepShared, aliasEmpty,  '— Select a shared alias —'],
-            [borrowSelect, keepBorrow, borrowEmpty, '— None (use the base product description) —']
+            [borrowSelect, keepBorrow, borrowEmpty, '— None (use the product description) —']
         ];
         targets.forEach(function (cfg) {
             var sel = cfg[0];
@@ -343,31 +396,95 @@ document.addEventListener('DOMContentLoaded', function () {
                 if (keep && String(keep) === String(a.id)) o.selected = true;
                 sel.appendChild(o);
             });
-            if (cfg[2]) cfg[2].style.display = list.length ? 'none' : 'inline';
+            if (cfg[2]) {
+                cfg[2].textContent   = note || aliasEmptyText;
+                cfg[2].style.display = list.length ? 'none' : 'inline';
+            }
         });
     }
 
-    function loadAliases(fgId, keepShared, keepBorrow) {
-        if (!fgId) {
-            fillAliasSelects([], null, null);
-            if (aliasEmpty)  aliasEmpty.style.display  = 'none';
-            if (borrowEmpty) borrowEmpty.style.display = 'none';
+    function hideAliasEmpty() {
+        if (aliasEmpty)  aliasEmpty.style.display  = 'none';
+        if (borrowEmpty) borrowEmpty.style.display = 'none';
+    }
+
+    // The product-info request answered (ok: an answer was applied): send the
+    // form if Save was pressed while it was on its way and "Publish SDS now"
+    // can publish; else say why it was not sent.
+    function infoDone(ok) {
+        infoPending = false;
+        if (!submitWhenReady) return;
+        submitWhenReady = false;
+        if (!ok) {
+            alert('This product could not be checked, so the item was not saved. Reload the page and try again.');
+            return;
+        }
+        if (publishNow && !publishNow.disabled && publishNow.checked) {
+            if (typeof form.requestSubmit === 'function') form.requestSubmit(); else form.submit();
+            return;
+        }
+        alert('This product cannot be published now: ' + (publishHelp ? publishHelp.textContent : '') + '\nSave again to save the item without publishing it.');
+    }
+
+    // Aliases and publish-now state of a product: /private-label/product-info
+    // (PrivateLabelController::productInfoFor()). A finished good's publish
+    // state comes from its option at once (knownPublishInfo()).
+    function loadProduct(key, keepShared, keepBorrow) {
+        var req = ++infoRequest;
+        // Never leave the previous product's aliases or publish state in place.
+        fillAliasSelects([], null, null, null);
+        hideAliasEmpty();
+        submitWhenReady = false;
+        if (!key) {
+            infoPending = false;
+            setPublish(null);
             updateWillPrint();
             return;
         }
-        fetch('/private-label/aliases-for-fg?fg_id=' + encodeURIComponent(fgId), {
+        var known = knownPublishInfo(selectedProduct());
+        if (known) {
+            setPublish(known);
+        } else {
+            setPublish(null, 'Checking this product…');
+        }
+        infoPending = true;
+        updateWillPrint();
+
+        var url    = '/private-label/product-info?product=' + encodeURIComponent(key);
+        var prefer = keepShared || keepBorrow;
+        if (prefer) url += '&prefer_alias_id=' + encodeURIComponent(prefer);
+        fetch(url, {
             credentials: 'same-origin',
             headers: { 'Accept': 'application/json' }
         })
-            .then(function (r) { return r.ok ? r.json() : []; })
-            .then(function (list) {
-                fillAliasSelects(Array.isArray(list) ? list : [], keepShared, keepBorrow);
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (info) {
+                if (req !== infoRequest) return;
+                if (!info || typeof info !== 'object' || !Array.isArray(info.aliases)) {
+                    loadFailed(known);
+                    return;
+                }
+                fillAliasSelects(info.aliases, keepShared, keepBorrow, info.alias_note || null);
+                setPublish(info);
                 updateWillPrint();
+                infoDone(true);
             })
             .catch(function () {
-                fillAliasSelects([], null, null);
-                updateWillPrint();
+                if (req !== infoRequest) return;
+                loadFailed(known);
             });
+    }
+
+    // product-info failed: no aliases offered (as before migration 077); a
+    // finished good keeps the publish state of its option, a raw material
+    // cannot be published from this form.
+    function loadFailed(known) {
+        fillAliasSelects([], null, null, null);
+        if (!known) {
+            setPublish(null, 'Could not load this product (reload the page and try again).');
+        }
+        updateWillPrint();
+        infoDone(!!known);
     }
 
     // ── Wire up ──────────────────────────────────────────────────────
@@ -382,43 +499,53 @@ document.addEventListener('DOMContentLoaded', function () {
         publishNow.addEventListener('change', function () { publishNowWanted = publishNow.checked; });
     }
 
-    if (fgSelect && fgSelect.tagName === 'SELECT') {
-        fgSelect.addEventListener('change', function () {
-            loadAliases(fgSelect.value, null, null);
-            updatePublishNow();
-            updateWillPrint();
+    if (productSelect && productSelect.tagName === 'SELECT') {
+        productSelect.addEventListener('change', function () {
+            setAutoHelp(selectedProduct().kind);
+            loadProduct(productSelect.value, null, null);
         });
-        // Redirect-back without server-rendered alias options: fetch them now.
-        if (fgSelect.value && aliasSelect && aliasSelect.options.length <= 1) {
-            loadAliases(fgSelect.value, <?= json_encode($sharedAliasId > 0 ? (string) $sharedAliasId : null) ?>, <?= json_encode($borrowAliasId > 0 ? (string) $borrowAliasId : null) ?>);
+        // Redirect-back without a server-rendered product state: fetch it now.
+        if (productSelect.value && !serverInfo) {
+            loadProduct(productSelect.value, <?= json_encode($sharedAliasId > 0 ? (string) $sharedAliasId : null) ?>, <?= json_encode($borrowAliasId > 0 ? (string) $borrowAliasId : null) ?>);
         }
     }
 
     if (form) {
         form.addEventListener('submit', function (e) {
-            var fg = fgInfo();
-            if (!fg.id) {
+            var p = selectedProduct();
+            if (!p.key) {
                 e.preventDefault();
-                alert('Please select a finished good.');
+                alert('Please select a product.');
                 return;
             }
             var r = resolveIdentity();
             if (r && r.incomplete) {
                 e.preventDefault();
                 alert('Please ' + r.incomplete + '.');
+                return;
+            }
+            // "Publish SDS now" is wanted but whether this product can be
+            // published is still being checked (a raw material: its box is
+            // disabled meanwhile, so it would not be sent and the item would
+            // be saved without publishing): send the form once checked. A
+            // finished good's state is known at once (knownPublishInfo()).
+            if (infoPending && publishNowWanted && !knownPublishInfo(p)) {
+                e.preventDefault();
+                submitWhenReady = true;
+                if (publishHelp) publishHelp.textContent = 'Checking this product… the item is saved as soon as the check is done.';
             }
         });
     }
 
     if (previewBtn) {
         previewBtn.addEventListener('click', function () {
-            var fg = fgInfo();
-            if (!fg.id) {
-                alert('Please select a finished good before previewing.');
+            var p = selectedProduct();
+            if (!p.key) {
+                alert('Please select a product before previewing.');
                 return;
             }
             // Same incomplete-identity guard as the submit handler: without it
-            // the server silently falls back to the base FG identity and the
+            // the server silently falls back to the base product identity and the
             // preview shows a document this form state can never publish.
             var r = resolveIdentity();
             if (r && r.incomplete) {
@@ -427,7 +554,7 @@ document.addEventListener('DOMContentLoaded', function () {
             }
             var mode   = currentMode();
             var alias  = mode === 'shared_alias' ? selectedAlias(aliasSelect) : (mode === 'custom' ? selectedAlias(borrowSelect) : null);
-            var params = 'finished_good_id=' + encodeURIComponent(fg.id)
+            var params = 'product=' + encodeURIComponent(p.key)
                        + '&manufacturer_id=' + encodeURIComponent(manufacturerId)
                        + '&identity_mode=' + encodeURIComponent(mode)
                        + '&lang=' + encodeURIComponent(previewLang ? previewLang.value : '');
@@ -439,7 +566,9 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     applyMode();
-    updatePublishNow();
+    if (!productSelect || !productSelect.value || serverInfo) {
+        setPublish(serverInfo);
+    }
 });
 </script>
 

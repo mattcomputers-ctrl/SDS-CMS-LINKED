@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace SDS\Services;
 
 use SDS\Core\Database;
+use SDS\Models\PrivateLabelItem;
 use SDS\Models\RawMaterial;
 
 /**
@@ -30,7 +31,9 @@ use SDS\Models\RawMaterial;
  * products are never marked: target() refuses a finished good with a
  * current formula (its code, or its code before the first hyphen: E6391-50
  * has the key E6391) and one without a formula, and listKeys() leaves such
- * keys out when it reads the list (productKeySql()).
+ * keys out when it reads the list (productKeySql()). It also refuses an
+ * active private label custom code made from a raw material that needs an
+ * SDS (migration 077, KIND_PRIVATE_LABEL): that code ships a private label SDS.
  *
  * Everything here works before migration 075 has run (available()): the
  * list is then empty and nothing fails.
@@ -51,6 +54,7 @@ final class NoSdsItems
 
     /** target() kinds: what marking a code does. */
     public const KIND_FORMULA      = 'formula';        // a product with a current formula: refused
+    public const KIND_PRIVATE_LABEL = 'private_label'; // a private label code made from a raw material (migration 077): refused
     public const KIND_PRODUCT      = 'product';        // one of our products without a current formula: refused
     public const KIND_MARKED       = 'marked';         // already marked (raw material flag or list)
     public const KIND_RAW_MATERIAL = 'raw_material';   // sets the raw material's own flag
@@ -333,19 +337,29 @@ final class NoSdsItems
                 $formulaByKey[self::key($pc)][] = $pc;
             }
         }
-        // Active private label custom codes of such products (none before migration 051).
-        $plByCode = [];   // norm(custom_code) => list of product codes
+        // Active private label custom codes of such products (none before migration 051), and
+        // (migration 077) of raw materials that need an SDS: such a code ships a private label
+        // SDS made from the raw material, so it is refused too.
+        $plByCode   = [];   // norm(custom_code) => list of product codes
+        $plRmByCode = [];   // norm(custom_code) => list of raw material codes
         try {
+            $hasPlRm = PrivateLabelItem::hasRawMaterialColumn($db);
             foreach (array_chunk(array_values($allCands), 1000) as $chunk) {
                 foreach ($db->fetchAll(
-                    "SELECT i.custom_code, fg.product_code
+                    "SELECT i.custom_code, fg.product_code, rm.internal_code AS rm_code
                      FROM private_label_items i
-                     JOIN finished_goods fg ON fg.id = i.finished_good_id
-                     JOIN formulas f ON f.finished_good_id = fg.id AND f.is_current = 1
-                     WHERE i.is_active = 1 AND i.custom_code IN (" . self::marks($chunk) . ")",
+                     LEFT JOIN finished_goods fg ON fg.id = i.finished_good_id
+                     LEFT JOIN formulas f ON f.finished_good_id = fg.id AND f.is_current = 1
+                     " . PrivateLabelItem::rawMaterialJoin('i', $db) . "
+                     WHERE i.is_active = 1 AND i.custom_code IN (" . self::marks($chunk) . ")
+                       AND (f.id IS NOT NULL" . ($hasPlRm ? ' OR (rm.id IS NOT NULL AND ' . RawMaterial::sqlNeedsSds('rm') . ')' : '') . ")",
                     $chunk
                 ) as $r) {
-                    $plByCode[self::norm((string) $r['custom_code'])][] = (string) $r['product_code'];
+                    if ((string) ($r['product_code'] ?? '') !== '') {
+                        $plByCode[self::norm((string) $r['custom_code'])][] = (string) $r['product_code'];
+                    } elseif ((string) ($r['rm_code'] ?? '') !== '') {
+                        $plRmByCode[self::norm((string) $r['custom_code'])][] = (string) $r['rm_code'];
+                    }
                 }
             }
         } catch (\Throwable $e) {
@@ -402,9 +416,16 @@ final class NoSdsItems
                 }
             }
             usort($found, 'strcasecmp');
+            $plRm = [];
+            foreach ($cands as $c) {
+                foreach ($plRmByCode[self::norm($c)] ?? [] as $rc) {
+                    $plRm[] = $rc;
+                }
+            }
+            usort($plRm, 'strcasecmp');
             $product = $base !== '' ? ($productByBase[self::norm($base)] ?? null) : null;
             $rm = $stripped !== '' ? ($rmByBase[self::norm($stripped)] ?? null) : null;
-            $out[$given] = self::classify($code, $base, $found[0] ?? null, $rm, $bases, $product);
+            $out[$given] = self::classify($code, $base, $found[0] ?? null, $rm, $bases, $product, $plRm[0] ?? null);
         }
         return $out;
     }
@@ -416,6 +437,10 @@ final class NoSdsItems
      *                 current formula (its code or its code before the first
      *                 hyphen), or it is an active private label custom code
      *                 of one ($formula: that product's code);
+     *   private_label refused: it is an active private label custom code of
+     *                 a raw material that needs an SDS (migration 077;
+     *                 $plRawMaterial: that raw material's code): it ships a
+     *                 private label SDS made from the raw material;
      *   product       refused: its base is one of our products without a
      *                 current formula ($product) and no raw material shares
      *                 the base: the senders hold its shipments until bulk
@@ -428,14 +453,15 @@ final class NoSdsItems
      *
      * @param array{id:int|string, internal_code:string}|null $rm
      * @param array<string,true>                              $bases bases()
-     * @return array{kind:string, code:string, base:string, key:string, formula:?string, product:?string, rm_id:?int, rm_code:?string}
+     * @return array{kind:string, code:string, base:string, key:string, formula:?string, product:?string, rm_id:?int, rm_code:?string, pl_rm_code:?string}
      */
-    public static function classify(string $code, string $base, ?string $formula, ?array $rm, array $bases, ?string $product = null): array
+    public static function classify(string $code, string $base, ?string $formula, ?array $rm, array $bases, ?string $product = null, ?string $plRawMaterial = null): array
     {
         $key = self::key($base);
         $kind = match (true) {
             $key === ''                       => self::KIND_INVALID,
             $formula !== null                 => self::KIND_FORMULA,
+            $plRawMaterial !== null           => self::KIND_PRIVATE_LABEL,
             $product !== null && $rm === null => self::KIND_PRODUCT,
             isset($bases[$key])               => self::KIND_MARKED,
             $rm !== null                      => self::KIND_RAW_MATERIAL,
@@ -450,6 +476,7 @@ final class NoSdsItems
             'product' => $product,
             'rm_id'   => $rm !== null ? (int) $rm['id'] : null,
             'rm_code' => $rm !== null ? (string) $rm['internal_code'] : null,
+            'pl_rm_code' => $plRawMaterial,
         ];
     }
 

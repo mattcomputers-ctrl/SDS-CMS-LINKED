@@ -102,7 +102,8 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
 
     // Audit #2 / #68 — every standard, alias and resale SDS prints the company
     // emergency phone. With it blank, buildWorkItems() emits private-label items
-    // only (they print the manufacturer's number). The job is marked failed at
+    // only (they print the manufacturer's number; those made from a raw material
+    // too, migration 077). The job is marked failed at
     // the end, so the queue shows why the base sheets were not published.
     $phoneError = \SDS\Services\SDSReadinessService::companyEmergencyPhoneErrorFromDb($db);
     if ($phoneError !== null) {
@@ -112,9 +113,13 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
     // ── Eligibility ──────────────────────────────────────────────
     $eligibility       = BulkPublishController::computeEligibleFinishedGoods($db);
     $resaleEligibility = BulkPublishController::computeEligibleResaleItems($db);
+    // Private label documents made from a raw material (migration 077): a
+    // planner of their own; no SDS is ever published under the raw material's code for them.
+    $rmPlPlan          = BulkPublishController::computeRawMaterialPrivateLabels($db);
 
     $fgs    = $eligibility['eligible'];
     $resale = $resaleEligibility['eligible'];
+    $rmPl   = $rmPlPlan['eligible'];
 
     // Fresh sources whose current version is missing languages (a stopped or
     // killed run): those languages are published at the same version.
@@ -123,6 +128,9 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
 
     echo "  Eligible finished goods: " . count($fgs) . " (blocked: " . count($eligibility['blocked']) . ")\n";
     echo "  Eligible resale items:   " . count($resale) . " (blocked: " . count($resaleEligibility['blocked']) . ")\n";
+    if ($rmPl !== [] || $rmPlPlan['blocked'] !== []) {
+        echo "  Private label documents made from raw materials: " . count($rmPl) . " (blocked: " . count($rmPlPlan['blocked']) . ")\n";
+    }
     if ($incompleteFgs !== [] || $incompleteResale !== []) {
         echo "  Missing languages to complete: " . count($incompleteFgs) . " finished goods, "
             . count($incompleteResale) . " resale items\n";
@@ -131,7 +139,7 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
     // above; also what is over the age but not republished, and why. Log
     // only: nothing new goes into $stats (markCompleted() has no allowlist).
     foreach (BulkPublishController::ageLogLines(
-        BulkPublishController::ageReport($eligibility, $resaleEligibility, $phoneError),
+        BulkPublishController::ageReport($eligibility, $resaleEligibility, $phoneError, $rmPlPlan),
         BulkPublishController::maxSheetAgeMonths($db)
     ) as $ageLine) {
         echo "  {$ageLine}\n";
@@ -146,7 +154,7 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
     ];
     BulkPublishQueue::updateProgress($jobId, $stats);
 
-    if (empty($fgs) && empty($resale) && $incompleteFgs === [] && $incompleteResale === []) {
+    if (empty($fgs) && empty($resale) && $incompleteFgs === [] && $incompleteResale === [] && $rmPl === []) {
         echo "  Nothing to publish.\n";
         return $stats;
     }
@@ -157,6 +165,8 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
     $languages     = App::config('sds.supported_languages', ['en', 'es', 'fr', 'de']);
     $publishOrder  = BulkPublishController::publishLanguageOrder($languages);
     $workItems     = BulkPublishController::buildWorkItems($db, $fgs, $resale, $languages, $incompleteFgs, $incompleteResale);
+    // ... and one item per private label document made from a raw material (every language).
+    array_push($workItems, ...BulkPublishController::rawMaterialPrivateLabelWorkItems($rmPl));
 
     $totalItems  = count($workItems);
     $workerCount = BulkPublishController::getWorkerCount($totalItems);

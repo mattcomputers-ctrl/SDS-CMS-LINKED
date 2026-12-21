@@ -175,6 +175,8 @@ class NoSdsItemsController
      *   - a product with a current formula (the code, its code before the
      *     first hyphen, or the product an alias points at), or one of our
      *     products without a formula that no raw material shares: refused;
+     *   - an active private label custom code made from a raw material that
+     *     needs an SDS (migration 077): refused;
      *   - already marked: nothing changes; its pending rows are cleared;
      *   - a raw material's code: that raw material's own flag
      *     (RawMaterialController::markNoSdsRequired(), the edit-page save
@@ -201,6 +203,10 @@ class NoSdsItemsController
 
             case NoSdsItems::KIND_FORMULA:
                 $out['message'] = $code . ' was not marked: ' . $t['formula'] . ' is a product with a formula, so it needs an SDS.';
+                return $out;
+
+            case NoSdsItems::KIND_PRIVATE_LABEL:
+                $out['message'] = $code . ' was not marked: it is a private label code made from raw material ' . $t['pl_rm_code'] . ', which needs an SDS.';
                 return $out;
 
             case NoSdsItems::KIND_PRODUCT:

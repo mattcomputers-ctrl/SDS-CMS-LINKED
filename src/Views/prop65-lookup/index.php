@@ -43,8 +43,10 @@ $sourcesCell = static function (array $sources): string {
 $itemCell = static function (array $it) use ($shipped): string {
     $html = '<a href="' . e($it['link']) . '"><strong>' . e($it['code']) . '</strong></a>';
     if ($it['type'] === 'pl') {
+        $fromRm = ($it['made_from']['type'] ?? 'fg') === 'rm';   // migration 077: made from a raw material
         $html .= '<br><small class="text-muted">' . e((string) $it['manufacturer']) . ', made from '
-            . '<a href="/finished-goods/' . (int) $it['made_from']['id'] . '/edit">' . e($it['made_from']['code']) . '</a></small>';
+            . ($fromRm ? 'raw material <a href="/raw-materials/' : '<a href="/finished-goods/')
+            . (int) $it['made_from']['id'] . '/edit">' . e($it['made_from']['code']) . '</a></small>';
     }
     $html .= ' <a href="' . e(P65L::url(['item' => $it['key']], $shipped)) . '" title="All Prop 65 chemicals of this item" style="font-size: 0.8rem;">&#128269;</a>';
     return $html;
@@ -202,11 +204,14 @@ $csvUrl = P65L::url(array_filter(['q' => $query, 'item' => $target, 'format' => 
     <?php if (!empty($result['how']) && $query !== '' && strcasecmp($query, $it['code']) !== 0): ?>
         <p style="margin-top: 0;">"<?= e($query) ?>" resolves to this item: <?= e(implode('; ', $result['how'])) ?>.</p>
     <?php endif; ?>
-    <?php if ($it['type'] === 'pl'): ?>
+    <?php if ($it['type'] === 'pl' && ($it['made_from']['type'] ?? 'fg') === 'rm'): ?>
+        <p style="margin-top: 0;">Private label item of <strong><?= e((string) $it['manufacturer']) ?></strong>, made from raw material
+            <a href="/raw-materials/<?= (int) $it['made_from']['id'] ?>/edit"><?= e($it['made_from']['code']) ?></a>: built from that raw material's own data.</p>
+    <?php elseif ($it['type'] === 'pl'): ?>
         <p style="margin-top: 0;">Private label item of <strong><?= e((string) $it['manufacturer']) ?></strong>, made from finished good
             <a href="/finished-goods/<?= (int) $it['made_from']['id'] ?>/edit"><?= e($it['made_from']['code']) ?></a>: same formula and SDS rules.</p>
     <?php endif; ?>
-    <?php if (!empty($it['inactive'])): ?>
+    <?php if (!empty($it['inactive']) && ($it['made_from']['type'] ?? 'fg') !== 'rm'): ?>
         <div class="alert alert-info">
             <?= $it['type'] === 'pl' ? 'Its finished good ' . e($it['made_from']['code']) . ' is inactive' : 'This finished good is inactive' ?>,
             so it is left out of the item lists (a CAS search lists active items only). The Prop 65 Report still lists its shipments.

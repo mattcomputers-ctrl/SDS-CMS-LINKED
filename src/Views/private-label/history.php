@@ -18,6 +18,11 @@ $statusBadge = [
 ];
 $sourceLabels = ['custom' => 'Custom code', 'shared_alias' => 'Shared alias', 'base' => 'Base product'];
 $langList     = implode(', ', array_map('strtoupper', $languages));
+$base         = $row['base'];
+$isRmBase     = $base['kind'] === 'rm';   // migration 077: built from the raw material's own data, no base SDS
+$confirmFrom  = $isRmBase
+    ? 'from the current data of raw material ' . $base['code'] . ' (this makes no SDS under the raw material\'s own code).'
+    : 'from the latest published base SDS.';
 
 // Group the per-language rows by version number (sds/index.php pattern).
 // The frozen identity and provenance are taken from the first row of the
@@ -31,6 +36,7 @@ foreach ($versions as $v) {
             'product_code'        => null,
             'product_description' => null,
             'source_fg_version'   => null,
+            'from_raw_material'   => false,
             'published_by'        => $v['published_by_name'] ?? null,
             'date'                => $v['published_at'] ?? $v['created_at'] ?? null,
             'change_summary'      => (string) ($v['change_summary'] ?? ''),
@@ -45,6 +51,9 @@ foreach ($versions as $v) {
     }
     if ($grouped[$ver]['source_fg_version'] === null && isset($v['source_fg_version']) && $v['source_fg_version'] !== null) {
         $grouped[$ver]['source_fg_version'] = (int) $v['source_fg_version'];
+    }
+    if ((int) ($v['raw_material_id'] ?? 0) > 0) {
+        $grouped[$ver]['from_raw_material'] = true;
     }
     if ($grouped[$ver]['published_by'] === null && !empty($v['published_by_name'])) {
         $grouped[$ver]['published_by'] = $v['published_by_name'];
@@ -70,10 +79,13 @@ foreach ($versions as $v) {
             <div><?= e($identity['description']) ?></div>
             <div class="text-muted" style="margin-top: 0.35rem;">
                 Manufacturer: <strong><?= e((string) ($item['manufacturer_name'] ?? '')) ?></strong>
-                &nbsp;|&nbsp; Base product: <a href="/sds/<?= (int) $item['finished_good_id'] ?>"><?= e((string) ($item['fg_product_code'] ?? '')) ?></a>
-                <?php if (!empty($item['fg_description'])): ?><small>(<?= e($item['fg_description']) ?>)</small><?php endif; ?>
-                <?php if ($row['fg_latest_version'] !== null): ?>
-                    <small>— latest base SDS v<?= (int) $row['fg_latest_version'] ?></small>
+                &nbsp;|&nbsp; Base product: <a href="<?= e($base['link']) ?>"><?= e($base['code']) ?></a>
+                <?php if ($base['description'] !== ''): ?><small>(<?= e($base['description']) ?>)</small><?php endif; ?>
+                <?php if ($isRmBase): ?>
+                    <span class="badge badge-readonly">Raw material</span>
+                    <small>— documents built from its own data</small>
+                <?php elseif ($row['base_latest_version'] !== null): ?>
+                    <small>— latest base SDS v<?= (int) $row['base_latest_version'] ?></small>
                 <?php else: ?>
                     <small>— no published base SDS</small>
                 <?php endif; ?>
@@ -81,6 +93,7 @@ foreach ($versions as $v) {
             <div style="margin-top: 0.5rem;">
                 <span class="badge <?= $statusBadge[$statusCode] ?? 'badge-muted' ?>" title="<?= e((string) ($status['reason'] ?? '')) ?>"><?= e($status['label'] ?? ucfirst($statusCode)) ?></span>
                 <?php if (!empty($status['reason'])): ?><small class="text-muted"><?= e($status['reason']) ?></small><?php endif; ?>
+                <?php if (!empty($row['bulk_block'])): ?><br><small class="text-danger">Bulk publish skips it: <?= e((string) $row['bulk_block']) ?></small><?php endif; ?>
             </div>
             <?php if (!empty($item['notes'])): ?>
                 <div class="text-muted" style="margin-top: 0.35rem;"><small>Notes: <?= e($item['notes']) ?></small></div>
@@ -94,7 +107,7 @@ foreach ($versions as $v) {
                     <form method="POST" action="/private-label/items/<?= $itemId ?>/publish" style="display: inline;">
                         <?= csrf_field() ?>
                         <button type="submit" class="btn btn-sm btn-primary"
-                                onclick="return confirm(<?= e(json_encode((empty($grouped) ? 'Publish' : 'Republish') . ' private label SDS for ' . $identity['code'] . ' / ' . ($item['manufacturer_name'] ?? '') . '? A PDF is generated for each language (' . $langList . ') from the latest published base SDS.')) ?>)"><?= empty($grouped) ? 'Publish' : 'Republish' ?></button>
+                                onclick="return confirm(<?= e(json_encode((empty($grouped) ? 'Publish' : 'Republish') . ' private label SDS for ' . $identity['code'] . ' / ' . ($item['manufacturer_name'] ?? '') . '? A PDF is generated for each language (' . $langList . ') ' . $confirmFrom)) ?>)"><?= empty($grouped) ? 'Publish' : 'Republish' ?></button>
                     </form>
                 <?php endif; ?>
             <?php endif; ?>
@@ -135,6 +148,8 @@ foreach ($versions as $v) {
                 <td>
                     <?php if ($g['source_fg_version'] !== null): ?>
                         v<?= (int) $g['source_fg_version'] ?>
+                    <?php elseif ($g['from_raw_material']): ?>
+                        <span class="text-muted" title="Built from the raw material's own data: no base SDS">raw material data</span>
                     <?php else: ?>
                         <span class="text-muted" title="Legacy version — base SDS version unknown">unknown</span>
                     <?php endif; ?>

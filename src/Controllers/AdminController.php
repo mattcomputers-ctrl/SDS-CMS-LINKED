@@ -4732,7 +4732,7 @@ class AdminController
                 'text_overrides',
                 'sds_versions',
                 'private_label_sds',    // child of private_label_items
-                'private_label_items',  // registry, references finished_goods
+                'private_label_items',  // registry, references finished_goods and raw_materials (migration 077)
                 'formula_lines',
                 'formulas',
                 'raw_material_sds',

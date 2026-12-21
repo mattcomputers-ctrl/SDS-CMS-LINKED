@@ -186,6 +186,11 @@ version when all of these hold:
 It is published like any update: every configured language, its aliases, and
 its active private label documents with "Automatically republish with the base
 product" ticked. Everything due goes in the next run, all at once (owner).
+A private label document made from a raw material (migration 077) has no base
+sheet: it is due by its own current version's age, when its raw material
+shipped (its code, a pack size, an alias, or the custom code of a private
+label item made from it), and it is not held by a blank company phone. See
+"Private label SDS (registry)", "Items made from a raw material".
 
 **Setting.** Admin Settings → CMS Sync Schedule → **Republish SDSs older than
 (months)**. Default 24. 0 = off. Until the page is saved once, the config key
@@ -1295,7 +1300,10 @@ not found". Mark them "No SDS required".
   is a product's code before its first hyphen is refused too: E6391 is
   refused because E6391-50 has a formula. One of our products without a
   formula is refused as well. Its shipments wait for bulk publish, so a
-  mark would not stop them. A list entry for any of these is ignored.
+  mark would not stop them. A list entry for any of these is ignored. The
+  custom code of an active private label item made from a raw material
+  that needs an SDS (migration 077) is refused too: "X was not marked: it is
+  a private label code made from raw material Y, which needs an SDS."
 - **Raw materials:** the button is on raw material rows too, also for a
   resale chemical whose SDS is not published yet. It sets the raw
   material's flag, so no resale SDS or GHS label is made for it. Press it
@@ -1884,16 +1892,103 @@ Make sure that the pack extensions are not showing up on the SDSs." And:
 ## Private label SDS (registry)
 
 - `private_label_items` is the registry: one row = "manufacturer M sells
-  finished good F under identity I", edited from `/private-label/manufacturer/{id}`.
+  product P under identity I", edited from `/private-label/manufacturer/{id}`.
+  P is a finished good (`finished_good_id`) or, from migration 077
+  (2026-12-21), a raw material (`raw_material_id`): exactly one of the two
+  (CHECK `chk_pli_one_base`; `identity_key` `rm:N` for a raw material's base
+  item). See "Items made from a raw material" below.
 - Identity resolves at publish time: `custom_code` (verbatim) → shared alias
   (`alias_id`, pack size cut by `sds_pack_code()`) → base FG code (also
-  without a pack size, 2026-12-15); description follows the
-  same chain independently. The printed values are frozen into
+  without a pack size, 2026-12-15), or the raw material's code without its
+  pack size; description follows the same chain independently (a raw
+  material's supplier product name; blank prints the code alone). The
+  printed values are frozen into
   `private_label_sds.product_code` / `product_description`.
 - Every base FG publish (manual, SDS Update Required, bulk + cron) cascades a
   new version to that FG's active `auto_republish = 1` items. The
   `/sds-updates` "Republish Private Labels Only" button is a re-brand only
   (manufacturer address/logo change) — it never bumps the base SDS.
+- **Items made from a raw material** (migration 077; owner, 2026-12-21:
+  "I only want to have generated SDSs for raw materials possible for
+  aliases or private label SDSs. I'd never sell it under the base raw
+  material code."):
+  - The **Product** box of the item form lists finished goods (active, with
+    a current formula) and every raw material except those marked No SDS
+    required and those whose code before the first hyphen is a finished
+    good with a current formula (that finished good is the product: add the
+    item on it). A shared or borrowed alias is offered only when the alias
+    resolves to this raw material (`AliasResolver::sourceForBase()`).
+  - Its documents are built from the raw material's own data
+    (`SDSGenerator::computeBaseForResaleRawMaterial()` + `generateFromBase()`,
+    what a resale SDS of it would print, Section 1 use text included:
+    "Raw material for industrial formulation." unless edited on
+    `/sds/resale/{rm}/edit`), then branded for the manufacturer. Rows carry
+    `private_label_sds.raw_material_id`; `finished_good_id` and
+    `source_fg_version` are NULL (no base sheet). **No SDS is ever created
+    under the raw material's own code**: nothing here writes `sds_versions`,
+    and such an item never makes its raw material a resale candidate.
+  - Gates by hand (Publish SDS now, Publish, Republish stale): not No SDS
+    required, not a finished good's code, reviewed (as **Publish Resale
+    SDS**), then the render gates of every private label (trade-secret
+    Prop 65, missing hazard data, Section 14) and the manufacturer's
+    emergency phone and name. Bulk publish also needs a composition unless
+    the item already had a document published by hand
+    (`SDSReadinessService::resaleAutoPublishBlock()`; rows bulk publish
+    wrote do not count). The company emergency phone is not a gate.
+  - Stale when the raw material's data changed after its current version
+    was first published: its row, its constituents, active CAS
+    determinations on them, its resale SDS text edits (bulk publish's
+    resale Rule 2 inputs, `BulkPublishController::rawMaterialUpstreamTimes()`),
+    "CODE's data changed since this document was published"; identity,
+    manufacturer and missing-language staleness as for finished goods.
+    Raw materials are not on SDS Updates: Republish stale re-brands them.
+    Such a document's `published_at` is one second before its raw
+    material's data was read for it (a few seconds before the insert,
+    longer in a big bulk run): a change saved while it rendered, or in the
+    second of the read, leaves it stale instead of being taken as in it. Publishing several items of one raw material (bulk or
+    Republish stale) reads the data again before the next item once it
+    changed.
+  - Bulk publish (`BulkPublishController::computeRawMaterialPrivateLabels()`,
+    a planner of its own): an active item with "Automatically republish"
+    on gets a new version (every language) when it was never published, is
+    stale (data changed), misses a language, or is due for the 2-year
+    republish (its current version first published 24 months ago or more,
+    and the raw material shipped in the last 3 years under its code, a pack
+    size, an alias or the custom code of an item made from it). One work
+    item per item (`rm_id`), on the worker of its raw material's resale
+    items. Items that cannot be published are listed on Bulk SDS Publish
+    with the reason and are never tried. A due item whose bulk publish
+    failed in the last 24 hours (a gate only the publish itself checks:
+    trade-secret Prop 65, missing hazard data, Section 14; or a PDF) is
+    listed there too, "Bulk publish failed at ... UTC: ...", and tried
+    again after 24 hours, or at the next run once its raw material's data
+    changed after the failing run started (Publish on the manufacturer
+    page tries it at once); a 2-year one is under "retried later". Frozen and blocked ones
+    over the age are in the 2-year lists and the 2am email. A blank company
+    emergency phone does not hold them (they print the manufacturer's
+    number).
+  - Prop 65 Lookup: listed with the raw material's own chemistry (source
+    `rm:N`, as a resale item of it; whether or not it is one), "made from
+    raw material X"; left out while the raw material is No SDS required or
+    a finished good's code. "Shipped in the last 3 years": one printing the
+    raw material's code counts as shipped when a code of that raw material
+    (any pack size) shipped; one with a custom code or alias as for finished
+    goods. No SDS required items refuses its custom code.
+    A raw material used by an item cannot be deleted (the message names the
+    items; `fk_pli_rm` / `fk_plsds_rm` RESTRICT).
+  - Deploy window: `update.sh` copies the code before migration 077, so SQL
+    names `raw_material_id` (either table) only when
+    `PrivateLabelItem::hasRawMaterialColumn()`, which needs the column on
+    BOTH `private_label_sds` and `private_label_items`; 077 alters
+    `private_label_sds` first (the slow online rebuild) and
+    `private_label_items` last. Until both are done (also after a run that
+    stopped part-way) every page runs its pre-077 queries, raw materials are
+    not offered, and every item is a finished-good item, as before.
+  - Item form: a finished good's **Publish SDS now** is set the moment it
+    is picked, as before; a raw material's says "Checking this product…"
+    until the server answers, and **Save item** pressed meanwhile (with
+    the box wanted) waits for the answer, then saves and publishes, or says
+    why it cannot publish (saving again saves without publishing).
 - Migration 051 backfills one item per historical (manufacturer, FG, alias)
   combo, tagged in `notes` ("Backfilled ... migration 051"). Review them on
   `/private-label` and retire one-offs BEFORE the next bulk publish.

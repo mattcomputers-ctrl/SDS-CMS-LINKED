@@ -392,9 +392,11 @@ class RawMaterial
     }
 
     /**
-     * Delete a raw material, but only if it is not used in any formula.
+     * Delete a raw material, but only if it is not used in any formula or
+     * by any private label item (migration 077).
      *
-     * @throws \RuntimeException if raw material is referenced by a formula line.
+     * @throws \RuntimeException if raw material is referenced by a formula line
+     *                           or a private label item.
      */
     public static function delete(int $id): int
     {
@@ -406,6 +408,34 @@ class RawMaterial
             throw new \RuntimeException(
                 'Cannot delete: raw material is used in formula(s) for: ' . implode(', ', $codes)
             );
+        }
+
+        // Migration 077: a private label item made from this raw material
+        // (retired ones too: their documents keep it). fk_pli_rm /
+        // fk_plsds_rm (RESTRICT) are the backstop; this is the readable message.
+        if (PrivateLabelItem::hasRawMaterialColumn($db)) {
+            $plItems = $db->fetchAll(
+                "SELECT i.id, i.raw_material_id, i.custom_code, i.alias_id,
+                        a.customer_code AS alias_customer_code,
+                        rm.internal_code AS rm_internal_code,
+                        m.name AS manufacturer_name
+                 FROM private_label_items i
+                 JOIN manufacturers m ON m.id = i.manufacturer_id
+                 JOIN raw_materials rm ON rm.id = i.raw_material_id
+                 LEFT JOIN aliases a ON a.id = i.alias_id
+                 WHERE i.raw_material_id = ?
+                 ORDER BY m.name ASC, i.id ASC",
+                [$id]
+            );
+            if (!empty($plItems)) {
+                $names = [];
+                foreach ($plItems as $pl) {
+                    $names[] = $pl['manufacturer_name'] . ' (' . \SDS\Services\PrivateLabelPublisher::resolveIdentity($pl)['code'] . ')';
+                }
+                throw new \RuntimeException(
+                    'Cannot delete: raw material is used by private label items of: ' . implode(', ', $names)
+                );
+            }
         }
 
         // Constituents are deleted via ON DELETE CASCADE

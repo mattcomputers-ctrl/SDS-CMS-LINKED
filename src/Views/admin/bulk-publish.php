@@ -15,6 +15,7 @@
 </ul>
 <p class="text-muted" style="margin-top: 0; margin-bottom: 0.75rem;">If a publish run is stopped or interrupted, products that already got their new English (or Spanish, German) sheets get the remaining languages at the same version on the next run.</p>
 <p class="text-muted" style="margin-top: 0; margin-bottom: 0.75rem;">Resale raw materials marked <strong>No SDS required</strong> (non-chemicals such as pails, lids and colour guides) are skipped: they are never published here and are not listed as blocked.</p>
+<p class="text-muted" style="margin-top: 0; margin-bottom: 0.75rem;">Private label documents made from a raw material are built from that raw material's own data. No SDS is ever published under the raw material's own code for them. One is published here when it was never published, the raw material's data changed since, a language is missing, or it is due for the 2-year republish. The raw material must be reviewed, and have its composition entered unless the document was already published by hand.</p>
 
 <?php $totalEligible = (int) $fgCount + (int) ($resaleCount ?? 0); ?>
 <?php $totalAliases  = (int) ($aliasCount ?? 0) + (int) ($resaleAliasCount ?? 0); ?>
@@ -39,7 +40,10 @@
         <tr><td><strong>Aliases (for eligible FGs):</strong></td><td><?= (int) $aliasCount ?></td></tr>
         <?php endif; ?>
         <?php if ($totalPlItems > 0): ?>
-        <tr><td><strong>Private label documents (for eligible FGs):</strong></td><td><?= $totalPlItems ?></td></tr>
+        <tr><td><strong>Private label documents (for eligible products):</strong></td><td><?= $totalPlItems ?></td></tr>
+        <?php endif; ?>
+        <?php if ((int) ($rmPlBlockedCount ?? 0) > 0): ?>
+        <tr><td><strong>Private label documents made from raw materials that cannot be published:</strong></td><td><?= (int) $rmPlBlockedCount ?></td></tr>
         <?php endif; ?>
         <?php if (($resaleCount ?? 0) > 0 || ($resaleBlockedCount ?? 0) > 0 || ($resaleAliasCount ?? 0) > 0): ?>
         <tr><td colspan="2" style="padding-top: 0.75rem; font-weight: 600;">Resale items (sold as-is, 100% of source RM):</td></tr>
@@ -55,9 +59,9 @@
         <?php if (($incompleteCount ?? 0) > 0): ?>
         <tr><td><strong>Products missing languages or alias SDSs of their current version (completed at that version):</strong></td><td><?= (int) $incompleteCount ?></td></tr>
         <?php endif; ?>
-        <?php $ageDueTotal = (int) ($age['due_fg'] ?? 0) + (int) ($age['due_resale'] ?? 0); ?>
+        <?php $ageDueTotal = (int) ($age['due_fg'] ?? 0) + (int) ($age['due_resale'] ?? 0) + (int) ($age['due_pl'] ?? 0); ?>
         <?php if ($ageDueTotal > 0): ?>
-        <tr><td><strong>Due for the 2-year republish (included above):</strong></td><td><?= $ageDueTotal ?> (<?= (int) $age['due_fg'] ?> finished goods, <?= (int) $age['due_resale'] ?> resale items)</td></tr>
+        <tr><td><strong>Due for the 2-year republish (included above):</strong></td><td><?= $ageDueTotal ?> (<?= (int) $age['due_fg'] ?> finished goods, <?= (int) $age['due_resale'] ?> resale items<?= (int) ($age['due_pl'] ?? 0) > 0 ? ', ' . (int) $age['due_pl'] . ' private label documents made from raw materials' : '' ?>)</td></tr>
         <?php endif; ?>
         <?php // A blank company phone: only the private label documents are generated (buildWorkItems). ?>
         <tr><td><strong>Total PDFs to Generate:</strong></td><td><?= (!empty($companyPhoneError) ? $totalPlItems : $totalEligible + $totalAliases + $totalPlItems) * (int) $langCount ?><?= ($incompleteCount ?? 0) > 0 ? ' + missing languages' : '' ?></td></tr>
@@ -93,7 +97,27 @@
     </details>
     <?php endif; ?>
 
-    <?php if ($totalEligible === 0 && (int) ($incompleteCount ?? 0) === 0): ?>
+    <?php if (!empty($rmPlBlocked)): ?>
+    <?php // Migration 077: BulkPublishController::computeRawMaterialPrivateLabels() 'blocked'. ?>
+    <details style="margin-top: 0.5rem;">
+        <summary>Why the <?= (int) $rmPlBlockedCount ?> private label document(s) made from raw materials are not published</summary>
+        <table class="table table-sm" style="margin-top: 0.5rem;">
+            <?php foreach ($rmPlBlocked as $b): ?>
+            <tr>
+                <td><a href="/private-label/items/<?= (int) $b['pl_item_id'] ?>/history"><?= e((string) $b['code']) ?></a>
+                    <br><small class="text-muted"><?= e((string) $b['manufacturer']) ?>, made from raw material
+                    <a href="/raw-materials/<?= (int) $b['rm_id'] ?>/edit"><?= e((string) $b['product_code']) ?></a></small></td>
+                <td class="text-muted"><?= e((string) ($b['reason'] ?? '')) ?></td>
+            </tr>
+            <?php endforeach; ?>
+        </table>
+        <?php if ((int) $rmPlBlockedCount > count($rmPlBlocked)): ?>
+        <p class="text-muted">First <?= count($rmPlBlocked) ?> shown.</p>
+        <?php endif; ?>
+    </details>
+    <?php endif; ?>
+
+    <?php if ($totalEligible === 0 && (int) ($incompleteCount ?? 0) === 0 && (int) ($rmPlCount ?? 0) === 0): ?>
         <p class="text-muted">No eligible items. Edit the raw materials used in your formulas (any save counts) to make them eligible. Resale items also need their composition entered.</p>
     <?php else: ?>
 
@@ -166,6 +190,7 @@ $ageTypeLabel = ['fg' => 'Finished good', 'resale' => 'Resale', 'pl' => 'Private
 $ageLists = [
     'due'     => ['Due now', 'SDSs due for the 2-year republish', (int) ($age['phone_waiting'] ?? 0) > 0
         ? 'Waiting for the company emergency phone (Admin Settings): these are not published until it is entered. Then the next bulk publish run publishes them, like any update. Until then customers get the current SDS.'
+            . ((int) ($age['due_pl'] ?? 0) > 0 ? ' The private label documents in this list are published anyway: they print the manufacturer\'s number.' : '')
         : 'Published by the next bulk publish run, like any update.'],
     'blocked' => ['Over ' . ($agePeriod ?? '2 years') . ' old but blocked', 'SDSs over ' . ($agePeriod ?? '2 years') . ' old that bulk publish cannot publish', 'Fix what blocks them; the next run then republishes them.'],
     'retry'   => ['Failed, tried again after ' . \SDS\Controllers\BulkPublishController::AGE_RETRY_HOURS . ' hours', 'SDSs whose 2-year republish failed', 'Each is tried again ' . \SDS\Controllers\BulkPublishController::AGE_RETRY_HOURS . ' hours after it failed. Until then customers get the current SDS.'],
@@ -188,7 +213,7 @@ $ageLists = [
     </div>
     <?php endif; ?>
     <table class="table table-sm" style="max-width: 500px;">
-        <tr><td><strong>Due now:</strong></td><td><?= (int) ($age['due_fg'] ?? 0) + (int) ($age['due_resale'] ?? 0) ?></td></tr>
+        <tr><td><strong>Due now:</strong></td><td><?= (int) ($age['due_fg'] ?? 0) + (int) ($age['due_resale'] ?? 0) + (int) ($age['due_pl'] ?? 0) ?></td></tr>
         <?php if ((int) ($age['phone_waiting'] ?? 0) > 0): ?>
         <tr><td><strong>Waiting for the company emergency phone (not published until it is entered):</strong></td><td><?= (int) $age['phone_waiting'] ?></td></tr>
         <?php endif; ?>
@@ -211,7 +236,7 @@ $ageLists = [
                 <td>v<?= (int) $r['version'] ?></td>
                 <td><?= e(\SDS\Services\PublishClock::display($r['first_published_at'] ?? null, 'm/d/Y')) ?></td>
                 <?php if ($key !== 'due'): ?>
-                <td class="text-muted"><?= e((string) ($r['reason'] ?? '')) ?><?= !empty($r['failed_at']) ? ' (failed ' . e(\SDS\Services\PublishClock::display((string) $r['failed_at'], 'm/d/Y H:i')) . ')' : '' ?><?= $key === 'blocked' ? ' ' . e(empty($r['sends_held']) ? 'Its current SDS is still sent.' : 'Until then its SDS emails are held in SDSs Not Sent.') : '' ?></td>
+                <td class="text-muted"><?= e((string) ($r['reason'] ?? '')) ?><?= !empty($r['failed_at']) ? ' (failed ' . e(\SDS\Services\PublishClock::display((string) $r['failed_at'], 'm/d/Y H:i')) . ')' : '' ?><?= $key === 'blocked' ? ' ' . e($r['type'] === 'pl' ? 'Private label documents are not emailed.' : (empty($r['sends_held']) ? 'Its current SDS is still sent.' : 'Until then its SDS emails are held in SDSs Not Sent.')) : '' ?></td>
                 <?php endif; ?>
             </tr>
             <?php endforeach; ?>

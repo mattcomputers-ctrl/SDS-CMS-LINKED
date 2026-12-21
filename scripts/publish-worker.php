@@ -10,7 +10,9 @@
  * Items may carry type "resale" (rm_id instead of id) or type "private_label"
  * (pl_item_id, manufacturer_id, pl_code, source_fg_version, pl_error). A private
  * label item is ONE work item covering every language and is published through
- * PrivateLabelPublisher::publishItemFromBase() (audit #54).
+ * PrivateLabelPublisher::publishItemFromBase() (audit #54). One made from a raw
+ * material (migration 077) carries rm_id (id 0): its document is built from that
+ * raw material's data, and no SDS is written under the raw material's own code.
  * The progress file is updated after each item is processed.
  * On completion, the progress file contains final counts.
  */
@@ -87,6 +89,8 @@ $errors    = [];
 // keys for FG vs resale so a resale RM id can't collide with an FG id.
 $baseDataCache       = [];
 $resaleBaseDataCache = [];
+// Private label documents made from a raw material (077): rm id => [data, read at (UTC)], plRawMaterialData().
+$plRmDataCache       = [];
 // Publish-gate result per source ('fg{id}' / 'rm{id}'). Hazard data and the
 // transport status are language-independent, so the gates run once per source.
 $gateCache           = [];
@@ -155,6 +159,15 @@ foreach ($workItems as $i => $item) {
                 writeWorkerProgress($progressFile, $total, $i + 1, $published, $failed, $errors, false);
                 continue;
             }
+            // Made from a raw material (077): its gates, plRawMaterialGate() ('skip' = No SDS required since).
+            $plRmId = (int) ($plItem['raw_material_id'] ?? 0);
+            if ($plRmId > 0 && ($plGate = plRawMaterialGate($plItem, $gateCache, $db)) !== null) {
+                if ($plGate !== 'skip') {
+                    throw new \RuntimeException($plGate);
+                }
+                writeWorkerProgress($progressFile, $total, $i + 1, $published, $failed, $errors, false);
+                continue;
+            }
             // A manual publish since the work list was built made a newer base
             // version (and republished the private-label copies from it): skip
             // quietly rather than publish this item from the older base.
@@ -167,26 +180,35 @@ foreach ($workItems as $i => $item) {
             $plFgLatest = (int) (\SDS\Models\PrivateLabelItem::fgLatestBaseVersions([$fgId])[$fgId] ?? 0);
             $plFresh    = 0;
             foreach (array_intersect_key(\SDS\Models\PrivateLabelItem::latestByItem([(int) $item['pl_item_id']])[(int) $item['pl_item_id']] ?? [], array_flip($languages)) as $plRow) {
-                if ((int) ($plRow['source_fg_version'] ?? 0) >= (int) $item['source_fg_version'] && (string) ($plRow['published_at'] ?? '') >= $workerStartedAt) {
+                // A raw-material row's published_at is when its data was read (it can be
+                // before this worker started for a row inserted after): judged by
+                // its insert time instead.
+                $plRowAt = $plRmId > 0 ? (string) ($plRow['created_at'] ?? '') : (string) ($plRow['published_at'] ?? '');
+                if ((int) ($plRow['source_fg_version'] ?? 0) >= (int) $item['source_fg_version'] && $plRowAt >= $workerStartedAt) {
                     $plFresh++;
                 }
             }
             $plCurrent = $plFresh === count($languages);
-            if ((int) $item['source_fg_version'] > 0 && ($plFgLatest > (int) $item['source_fg_version'] || $plCurrent)) {
+            if ($plRmId > 0 ? $plCurrent : ((int) $item['source_fg_version'] > 0 && ($plFgLatest > (int) $item['source_fg_version'] || $plCurrent))) {
                 writeWorkerProgress($progressFile, $total, $i + 1, $published, $failed, $errors, false);
                 continue;
             }
-            if (!isset($baseDataCache[$fgId])) {
-                $baseDataCache[$fgId] = $generator->computeBase($fgId);
+            if ($plRmId > 0) {   // the raw material's data and when it was read; read again once it changed
+                [$plBase, $plDataAt] = plRawMaterialData($plRmId, $resaleBaseDataCache, $plRmDataCache, $gateCache, $generator, $db);
+            } else {
+                if (!isset($baseDataCache[$fgId])) {
+                    $baseDataCache[$fgId] = $generator->computeBase($fgId);
+                }
+                $plBase = $baseDataCache[$fgId];
             }
             $plLangData = [];
             foreach ($languages as $plLang) {
-                $plLangData[$plLang] = $generator->generateFromBase($baseDataCache[$fgId], $plLang);
+                $plLangData[$plLang] = $generator->generateFromBase($plBase, $plLang);
             }
             // Same gates as the FG items: Q4 trade-secret Prop 65, Q11/#28
             // missing data, #27 transport. Own cache key: the FG items' cached
             // chain does not include the trade-secret gate (checked separately).
-            $gateKey = 'plfg' . $fgId;
+            $gateKey = $plRmId > 0 ? 'plrm' . $plRmId : 'plfg' . $fgId;
             if (!array_key_exists($gateKey, $gateCache)) {
                 $gateCache[$gateKey] = \SDS\Services\SDSReadinessService::tradeSecretProp65Error($plLangData[$languages[0]]['prop65_result'] ?? [])
                     ?? \SDS\Services\SDSReadinessService::missingHazardDataError($plLangData[$languages[0]], $db);
@@ -208,7 +230,8 @@ foreach ($workItems as $i => $item) {
                 $userId,
                 $ageDue ? \SDS\Controllers\BulkPublishController::AGE_PL_CHANGE_SUMMARY : 'Bulk publish (private label)',
                 'bulk_publish',
-                $ageDue ? ['age_due' => true] : []
+                $ageDue ? ['age_due' => true] : [],
+                $plRmId > 0 ? $plDataAt : null
             );
             if (!$r['ok']) {
                 throw new \RuntimeException((string) ($r['error'] ?? 'Private label publish failed'));
@@ -426,7 +449,63 @@ writeWorkerProgress($progressFile, $total, $total, $published, $failed, $errors,
 
 exit(0);
 
-// ── Helper ───────────────────────────────────────────────────────────
+// ── Helpers ──────────────────────────────────────────────────────────
+
+/**
+ * Gates of a private label item made from a raw material (migration 077),
+ * before its document is built from the raw material's data: 'skip' when the
+ * raw material was marked No SDS required since the work list was built
+ * (skipped quietly, as a resale item; the cached flag is shared with them),
+ * else why bulk publish may not publish it now (PrivateLabelPublisher::
+ * rawMaterialAutoBlocks(): a finished good's code, not reviewed, no
+ * composition and never published by hand), else null. The reviewed set is
+ * read once per worker.
+ */
+function plRawMaterialGate(array $plItem, array &$gateCache, Database $db): ?string
+{
+    $rm  = (int) $plItem['raw_material_id'];
+    $key = 'nr' . $rm;
+    if (!array_key_exists($key, $gateCache)) {
+        $row = $db->fetch('SELECT * FROM raw_materials WHERE id = ?', [$rm]);
+        $gateCache[$key] = $row !== null && \SDS\Models\RawMaterial::isSdsNotRequired($row);
+    }
+    if ($gateCache[$key]) {
+        return 'skip';
+    }
+    $gateCache['reviewed'] ??= \SDS\Services\SDSReadinessService::loadReviewedRmIds($db);
+    return \SDS\Services\PrivateLabelPublisher::rawMaterialAutoBlocks([$plItem], $db, $gateCache['reviewed'])[(int) $plItem['id']] ?? null;
+}
+
+/**
+ * A private label document made from a raw material (migration 077): that
+ * raw material's data (computeBaseForResaleRawMaterial()) and the moment it
+ * was read (UTC), cached per raw material for this worker. Read again (its
+ * gate result dropped) once PrivateLabelItem::rawMaterialDataChangedAt() -
+ * the document's staleness inputs - is at or after that moment: a change
+ * made while earlier documents of it were rendering is in the next one, not
+ * lost. The document is stamped with that moment (publishItemFromBase()),
+ * so a change made while it renders makes it stale for the next run. A
+ * first read is shared with the raw material's resale items as before
+ * ($resaleCache, kept as it is: a resale sheet's languages come from one
+ * read); they never use a later one.
+ *
+ * @return array{0: array, 1: string}
+ */
+function plRawMaterialData(int $rmId, array &$resaleCache, array &$plCache, array &$gateCache, SDSGenerator $generator, Database $db): array
+{
+    if (isset($plCache[$rmId])) {
+        $changed = \SDS\Models\PrivateLabelItem::rawMaterialDataChangedAt([$rmId], $db)[$rmId] ?? null;
+        if ($changed === null || (string) $changed < $plCache[$rmId][1]) {   // UTC strings compared as stored (as Rule 2): strtotime() would read them in the admin zone
+            return $plCache[$rmId];
+        }
+        unset($gateCache['plrm' . $rmId]);
+    }
+    $at   = \SDS\Services\PublishClock::nowUtc();
+    $data = $generator->computeBaseForResaleRawMaterial($rmId);
+    $resaleCache[$rmId] ??= $data;
+    return $plCache[$rmId] = [$data, $at];
+}
+
 function writeWorkerProgress(string $file, int $total, int $processed, int $published, int $failed, array $errors, bool $complete): void
 {
     $data = [

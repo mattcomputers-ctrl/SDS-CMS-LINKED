@@ -12,6 +12,9 @@
     <?php if ((int) ($ageMonths ?? 0) > 0): ?>
     <li>Or its current SDS is <strong><?= e($agePeriod) ?> old or more</strong> (the 2-year republish, below): it gets a new version anyway, if it shipped in the last <?= (int) \SDS\Controllers\BulkPublishController::AGE_SHIPPED_YEARS ?> years.</li>
     <?php endif; ?>
+    <?php if (!empty($hazardRulesAvailable)): ?>
+    <li>Or a <strong>global hazard rule</strong> now gives a finished good different hazards than its current SDS (Regulatory Data &rarr; Global Hazard Rules). Only those products are republished, at most <?= (int) ($ruleCap ?? 0) > 0 ? (int) $ruleCap : 'all' ?> per run<?= (int) ($ruleCap ?? 0) > 0 ? ' (Admin Settings)' : '' ?>, after the other products.</li>
+    <?php endif; ?>
 </ul>
 <p class="text-muted" style="margin-top: 0; margin-bottom: 0.75rem;">If a publish run is stopped or interrupted, products that already got their new English (or Spanish, German) sheets get the remaining languages at the same version on the next run.</p>
 <p class="text-muted" style="margin-top: 0; margin-bottom: 0.75rem;">Resale raw materials marked <strong>No SDS required</strong> (non-chemicals such as pails, lids and colour guides) are skipped: they are never published here and are not listed as blocked.</p>
@@ -25,7 +28,16 @@
 <div class="alert alert-danger" style="max-width: 700px;">
     <strong>Standard, alias and resale SDSs will not be published:</strong> <?= e($companyPhoneError) ?>
     Private label SDSs (they print the manufacturer's own number) are still published, except for products due only for the 2-year republish: those wait for the phone.
+    <?php if ((int) ($hazardRules['phone_waiting'] ?? 0) > 0): ?>So do products a global hazard rule change brings.<?php endif; ?>
     <a href="/admin/settings">Open Admin Settings &rarr;</a>
+</div>
+<?php endif; ?>
+
+<?php if (!empty($hazardRules['halted'])): ?>
+<div class="alert alert-danger" style="max-width: 700px;">
+    <strong>Global hazard rules are stopped:</strong> <?= e((string) $hazardRules['halted']) ?>
+    No product is republished for a rule until this is fixed.
+    <a href="/global-hazard-rules">Open Global Hazard Rules &rarr;</a>
 </div>
 <?php endif; ?>
 
@@ -63,9 +75,55 @@
         <?php if ($ageDueTotal > 0): ?>
         <tr><td><strong>Due for the 2-year republish (included above):</strong></td><td><?= $ageDueTotal ?> (<?= (int) $age['due_fg'] ?> finished goods, <?= (int) $age['due_resale'] ?> resale items<?= (int) ($age['due_pl'] ?? 0) > 0 ? ', ' . (int) $age['due_pl'] . ' private label documents made from raw materials' : '' ?>)</td></tr>
         <?php endif; ?>
+        <?php // Global hazard rules (migration 078): BulkPublishController::hazardRuleReport(). ?>
+        <?php if ((int) ($hazardRuleCount ?? 0) > 0): ?>
+        <tr><td><strong>Global hazard rule changes (finished goods, included above; published after the others):</strong></td><td><?= (int) $hazardRuleCount ?></td></tr>
+        <?php endif; ?>
+        <?php if ((int) ($hazardRules['deferred'] ?? 0) > 0): ?>
+        <tr><td><strong>Global hazard rule changes waiting for the next runs (at most <?= (int) $hazardRules['cap'] ?> per run, Admin Settings):</strong></td><td><?= (int) $hazardRules['deferred'] ?></td></tr>
+        <?php endif; ?>
+        <?php if (!empty($hazardRules['retry'])): ?>
+        <tr><td><strong>Global hazard rule changes held after a failed republish (tried again after <?= (int) \SDS\Controllers\BulkPublishController::AGE_RETRY_HOURS ?> hours):</strong></td><td><?= count($hazardRules['retry']) ?></td></tr>
+        <?php endif; ?>
+        <?php if ((int) ($hazardRules['phone_waiting'] ?? 0) > 0): ?>
+        <tr><td><strong>Global hazard rule changes waiting for the company emergency phone (nothing is published for them until it is entered):</strong></td><td><?= (int) $hazardRules['phone_waiting'] ?></td></tr>
+        <?php endif; ?>
+        <?php if ((int) ($hazardRules['unchecked'] ?? 0) > 0): ?>
+        <tr><td><strong>Published products not checked against the global hazard rules yet (their SDS is being read):</strong></td><td><?= (int) $hazardRules['unchecked'] ?></td></tr>
+        <?php endif; ?>
+        <?php if ((int) ($hazardRules['unreadable'] ?? 0) > 0): ?>
+        <tr><td><strong>Published products that could not be checked against the global hazard rules (their current SDS has no stored Section 2; a republish records them):</strong></td><td><?= (int) $hazardRules['unreadable'] ?></td></tr>
+        <?php endif; ?>
         <?php // A blank company phone: only the private label documents are generated (buildWorkItems). ?>
         <tr><td><strong>Total PDFs to Generate:</strong></td><td><?= (!empty($companyPhoneError) ? $totalPlItems : $totalEligible + $totalAliases + $totalPlItems) * (int) $langCount ?><?= ($incompleteCount ?? 0) > 0 ? ' + missing languages' : '' ?></td></tr>
     </table>
+
+    <?php if (!empty($hazardRuleList) || !empty($hazardRules['retry'])): ?>
+    <details style="margin-top: 0.5rem;">
+        <summary>Global hazard rule changes (<?= (int) ($hazardRuleCount ?? 0) + count($hazardRules['retry'] ?? []) ?>)</summary>
+        <p class="text-muted" style="margin: 0.5rem 0 0;">A global hazard rule gives these finished goods different hazards than their current SDS. Each gets a new version (change summary "<?= e(\SDS\Controllers\BulkPublishController::RULE_CHANGE_SUMMARY) ?>") with its aliases and private label documents. Customers who get SDSs when they change receive it with their next shipment.</p>
+        <table class="table table-sm" style="margin-top: 0.5rem;">
+            <tr><th>Finished good</th><th>Version</th><th>Change</th></tr>
+            <?php foreach ($hazardRuleList ?? [] as $r): ?>
+            <tr>
+                <td><a href="/sds/<?= (int) $r['id'] ?>"><?= e((string) $r['code']) ?></a></td>
+                <td>v<?= (int) $r['version'] ?></td>
+                <td class="text-muted"><?= e((string) $r['change']) ?></td>
+            </tr>
+            <?php endforeach; ?>
+            <?php foreach (array_slice($hazardRules['retry'] ?? [], 0, 200) as $r): ?>
+            <tr>
+                <td><a href="/sds/<?= (int) $r['id'] ?>"><?= e((string) $r['code']) ?></a></td>
+                <td>v<?= (int) $r['version'] ?></td>
+                <td class="text-muted"><?= e((string) $r['change']) ?>. Held: its new version failed<?= !empty($r['failed_at']) ? ' ' . e(\SDS\Services\PublishClock::display((string) $r['failed_at'], 'm/d/Y H:i')) : '' ?> (<?= e((string) $r['reason']) ?>); tried again <?= (int) \SDS\Controllers\BulkPublishController::AGE_RETRY_HOURS ?> hours after the failure.</td>
+            </tr>
+            <?php endforeach; ?>
+        </table>
+        <?php if ((int) ($hazardRuleCount ?? 0) > count($hazardRuleList ?? []) || count($hazardRules['retry'] ?? []) > 200): ?>
+        <p class="text-muted">First 200 shown.</p>
+        <?php endif; ?>
+    </details>
+    <?php endif; ?>
 
     <?php if (!empty($resaleBlocked)): ?>
     <details style="margin-top: 0.5rem;">

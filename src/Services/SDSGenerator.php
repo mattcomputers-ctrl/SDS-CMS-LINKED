@@ -96,6 +96,21 @@ class SDSGenerator
     }
 
     /**
+     * Global hazard rules (2026-12-22): when not null, these rules
+     * (GlobalHazardRules::ruleFromRow() shape, in evaluation order) are used
+     * instead of GlobalHazardRuleStore::activeRules(). Tests and the rule
+     * preview only; [] = no rule.
+     */
+    private ?array $presetGlobalRules = null;
+
+    /** Fluent: `(new SDSGenerator())->withGlobalHazardRules([])->computeBase($fgId)`. */
+    public function withGlobalHazardRules(?array $rules): self
+    {
+        $this->presetGlobalRules = $rules;
+        return $this;
+    }
+
+    /**
      * H-code families whose effects are delayed (sensitisation, CMR,
      * lactation, STOT-RE). Sensitisation (H317/H334) needs an induction
      * phase before elicitation (GHS Rev. 7 ch. 3.4), so it is grouped with
@@ -196,6 +211,7 @@ class SDSGenerator
 
         // A12(c): OSHA Combustible Dust (Powder/Solid product with a raw marked Yes; not in replace mode).
         $hazardResult = self::applyCombustibleDust($hazardResult, self::combustibleDustStatus($fg, $calcResult), $fgOverride);
+        [$hazardResult, $ghrRecord] = $this->applyGlobalHazardRulesStep($hazardResult, $fg, $fgOverride); // global hazard rules (2026-12-22)
 
         // Translate GHS data (H/P statements, signal word, pictograms) for target language
         $hazardResult = GHSStatements::translateHazardResult($hazardResult, $language);
@@ -273,6 +289,11 @@ class SDSGenerator
             'warnings'            => array_merge($calcResult['warnings'], $uvWarnings),
             'legal_disclaimer'    => $this->resolveLegalDisclaimer($company, $language),
         ];
+        // Global hazard rules (2026-12-22): what the rules did, stored with the
+        // snapshot (staleness check). Only while at least one rule is active.
+        if ($ghrRecord !== null && $ghrRecord['rules'] !== []) {
+            $sds['meta']['global_hazard_rules'] = $ghrRecord;
+        }
 
         // Section 11 UV note (#65) and override-link warning (#64)
         foreach ($uvSectionAppend as $secNum => $appendText) {
@@ -446,6 +467,7 @@ class SDSGenerator
         $this->applySolidPowderLiquidFiltering($carcinogenResult, $hazardResult, $prop65Result, $calcResult);
         $this->applyPostClassifyCarcinogenSteps($hazardResult, $calcResult, $carcinogenResult, $fgOverride); // audit #67
         $hazardResult = self::applyCombustibleDust($hazardResult, self::combustibleDustStatus($fg, $calcResult), $fgOverride); // A12(c)
+        [$hazardResult, $ghrRecord] = $this->applyGlobalHazardRulesStep($hazardResult, $fg, $fgOverride); // global hazard rules (2026-12-22)
 
         $company = $this->getCompanySettings();
 
@@ -476,6 +498,10 @@ class SDSGenerator
             'isUvProduct'      => $isUvProduct,
             'uvPack'           => $uvPack,           // #50: pack enabled + UV family
             'substanceMixture' => $substanceMixture, // audit #6
+            // Global hazard rules (2026-12-22): GlobalHazardRules::metaRecord()
+            // (codes before any rule, outcome signature, one line per rule; rules
+            // [] when none is active). Never printed; publish records it.
+            'globalHazardRules' => $ghrRecord,
         ];
     }
 
@@ -714,6 +740,11 @@ class SDSGenerator
             'warnings'            => array_merge($calcResult['warnings'], $uvWarnings),
             'legal_disclaimer'    => $this->resolveLegalDisclaimer($company, $language),
         ];
+        // Global hazard rules (2026-12-22): the base's record, only while a rule
+        // is active (a resale base has none).
+        if (!empty($base['globalHazardRules']['rules'])) {
+            $sds['meta']['global_hazard_rules'] = $base['globalHazardRules'];
+        }
 
         foreach ($uvSectionAppend as $secNum => $appendText) {
             if (isset($sds['sections'][$secNum])) {
@@ -1581,6 +1612,9 @@ class SDSGenerator
         array $overrides,
         string $substanceMixture = SubstanceMixtureResolver::MIXTURE
     ): array {
+        // Global hazard rules (D4): a class a rule replaced still counts here.
+        $hazardResult = self::section3Attribution($hazardResult);
+
         // Disclose CAS numbers that are either classified as hazardous
         // OR have an exposure limit on file. OSHA HazCom requires
         // Section 3 disclosure for any constituent with an exposure
@@ -4323,6 +4357,24 @@ class SDSGenerator
     }
 
     /**
+     * Global hazard rules (owner decision D4, 2026-12-22): the hazard result
+     * Section 3 attributes ingredient H codes from. A class a rule replaced
+     * (GlobalHazardRules::REMOVED_CLASSES_KEY, e.g. an ingredient's Eye Irrit.
+     * 2B under a 2A rule) still counts, so an ingredient row keeps its own H
+     * codes and Section 3 is what it was without the rule. The result itself
+     * when no rule removed anything.
+     */
+    private static function section3Attribution(array $hazardResult): array
+    {
+        $removed = $hazardResult[GlobalHazardRules::REMOVED_CLASSES_KEY] ?? [];
+        if (!is_array($removed) || $removed === []) {
+            return $hazardResult;
+        }
+        $hazardResult['hazard_classes'] = array_merge(array_values((array) ($hazardResult['hazard_classes'] ?? [])), array_values($removed));
+        return $hazardResult;
+    }
+
+    /**
      * Raw composition keys (real CAS, or the 'TRADE_SECRET' sentinel) that
      * section3() lists, so Section 12 never names a constituent Section 3
      * withholds (audit #66). Mirrors section3()'s filters: CAS present,
@@ -4341,6 +4393,7 @@ class SDSGenerator
         array $hazardResult,
         string $substanceMixture = SubstanceMixtureResolver::MIXTURE
     ): array {
+        $hazardResult = self::section3Attribution($hazardResult); // global hazard rules (D4), as section3()
         $hazardousCas = array_flip(array_map('strval', $hazardResult['hazardous_cas'] ?? []));
         $withLimit = [];
         foreach ($hazardResult['exposure_limits'] ?? [] as $el) {
@@ -5600,6 +5653,29 @@ class SDSGenerator
      */
     private function buildFinishedGoodOverride(array $fg): ?array
     {
+        $parsed = self::overrideModeAndPayload($fg);
+        if ($parsed === null) {
+            return null;
+        }
+
+        return [
+            'mode'      => $parsed[0],
+            'hazards'   => $parsed[1],
+            'rationale' => $fg['hazard_override_rationale'] ?? null,
+            'set_by'    => $fg['hazard_override_set_by']    ?? null,
+            'set_at'    => $fg['hazard_override_set_at']    ?? null,
+        ];
+    }
+
+    /**
+     * The one place the hazard override's null rules live: blank / 'none'
+     * mode, blank JSON, JSON that does not decode to a non-empty array -> no
+     * override. Otherwise [mode, payload].
+     *
+     * @return array{0:string, 1:array}|null
+     */
+    private static function overrideModeAndPayload(array $fg): ?array
+    {
         $mode = (string) ($fg['hazard_override_mode'] ?? 'none');
         if ($mode === '' || $mode === 'none') {
             return null;
@@ -5613,14 +5689,60 @@ class SDSGenerator
         if (!is_array($payload) || empty($payload)) {
             return null;
         }
+        return [$mode, $payload];
+    }
 
-        return [
-            'mode'      => $mode,
-            'hazards'   => $payload,
-            'rationale' => $fg['hazard_override_rationale'] ?? null,
-            'set_by'    => $fg['hazard_override_set_by']    ?? null,
-            'set_at'    => $fg['hazard_override_set_at']    ?? null,
-        ];
+    /**
+     * Global hazard rules (2026-12-22): the mode buildFinishedGoodOverride()
+     * acts on, from a finished_goods row (hazard_override_mode,
+     * hazard_override_json): 'none' exactly when it gives no override, else
+     * the mode ('additive' | 'replace' | anything else, which the engine
+     * ignores). The rule planner and preview use it without generating.
+     */
+    public static function effectiveOverrideMode(array $fg): string
+    {
+        $parsed = self::overrideModeAndPayload($fg);
+        return $parsed === null ? 'none' : $parsed[0];
+    }
+
+    /**
+     * Global hazard rules (owner, 2026-12-22; migration 078): after
+     * combustible dust, before translation, in generate() and computeBase()
+     * (so the product's own SDS in every language, its alias and private
+     * label SDSs and its labels all follow). Finished goods only: a resale
+     * base never reaches here. Returns [hazard result, record]: the record
+     * (GlobalHazardRules::metaRecord()) is null for a resale row, else always
+     * set (rules [] when no rule is active). With no active rule the hazard
+     * result is returned untouched.
+     *
+     * Fails closed: GlobalHazardRuleStore::activeRules() throws
+     * GlobalHazardRuleException when an active rule cannot run, so no sheet
+     * is generated without a rule's hazard.
+     *
+     * @return array{0:array, 1:?array}
+     */
+    private function applyGlobalHazardRulesStep(array $hazardResult, array $fg, ?array $fgOverride): array
+    {
+        if (!empty($fg['is_resale']) || empty($fg['id'])) {
+            return [$hazardResult, null];
+        }
+        $rules = $this->presetGlobalRules ?? GlobalHazardRuleStore::activeRules(Database::getInstance());
+        $subject = GlobalHazardRules::subject(
+            (string) ($fg['product_code'] ?? ''),
+            self::printedProductCode($fg),
+            (string) ($fg['description'] ?? '')
+        );
+        $eval = GlobalHazardRules::evaluate(
+            $subject,
+            GlobalHazardRules::preCodesFromHazardResult($hazardResult),
+            (string) ($fgOverride['mode'] ?? 'none'),
+            $rules
+        );
+        $byId = [];
+        foreach ($rules as $rule) {
+            $byId[(int) ($rule['id'] ?? 0)] = $rule;
+        }
+        return [GlobalHazardRules::applyToHazardResult($hazardResult, $eval, $byId), GlobalHazardRules::metaRecord($eval)];
     }
 
     /**

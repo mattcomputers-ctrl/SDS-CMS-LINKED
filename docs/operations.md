@@ -1371,6 +1371,206 @@ Live test (rolled back, safe on the live database):
 
 ---
 
+## Global hazard rules
+
+Owner, 2026-12-22: "Give me a way to set up global hazards - add this H code
+(and associated P codes) if none of these H codes are listed. Allow for
+multiple lines of global logic like this. Then allow for an exemption list
+for each global H code rule. ... Making it robust and able to be automated.
+Make it easy to use too." and "Also allow for the ability to only apply a
+Hazard rule to certain things. So 'Only apply to items with a description
+containing Ink'." and, for labels, "Make sure this applies to the labels
+too."
+
+- **Where:** Regulatory Data → **Global Hazard Rules** (`/global-hazard-rules`,
+  migration 078). Permission "Global Hazard Rules (competent person)"
+  (Admin → Groups): admins always have it; read access shows the rules, the
+  previews and the Excel download; full access adds, edits, activates,
+  deactivates, reorders and deletes. Before migration 078 the page says
+  "Global hazard rules need migration 078: run update.sh." and nothing is
+  applied.
+- **What a rule does:** it adds one GHS classification, with its H
+  statement, its P statements, its pictogram and its signal word, to every
+  finished good it reaches. Only 12 health classifications can be added
+  (owner decision D1): Skin Irritation 2, Serious Eye Damage 1, Eye
+  Irritation 2A and 2B, Skin Sensitization 1 / 1A / 1B, Respiratory
+  Sensitization 1 / 1A / 1B and STOT Single Exposure 3 (respiratory
+  irritation, narcotic effects). Their SDS text comes from the H code alone.
+  Everything else (flammability, acute toxicity, corrosion, carcinogens,
+  aquatic, STOT with target organs) changes transport, flash point, ATE or
+  ingredient listings, so it stays with the product's hazard override.
+- **Conditions:** "Only apply to" (empty = every finished good), then
+  "Exemptions" are taken out. Each is rows of conditions: field **Product
+  code** or **Product description**; **contains / starts with / ends with /
+  equals**; a value. All conditions in a row must hold (and); one row is
+  enough (or). Upper and lower case never matter (É = é), runs of spaces
+  count as one. A code condition matches the listed code or the code without
+  its pack size: "equals E6391" matches E6391-50. Each row on the form shows
+  how many finished goods it matches, with examples (the same matcher as
+  publishing).
+- **Skipped ("already has"):** a product that already has the rule's own H
+  code, any code you list under "Also skip products that already have", or
+  a classification of the same kind that is as severe or more severe (built
+  in, shown as grey chips: eye H314 > H318 > H319 > H320, skin H314 > H315
+  > H316). A product never gets two eye or two skin categories. Sub-codes
+  count: H350 matches H350i. Sensitisation (H317, H334) and STOT SE 3 (H335,
+  H336) have no ladder: only the same code skips; H335 and H336 are
+  independent.
+- **Upgrade (owner decision D4):** a product with a MILDER code of the same
+  kind gets it replaced. An Eye Irritation 2A rule on an H320 product
+  removes H320 and its class line, adds H319, and recomputes the P
+  statements, the signal word and the pictograms from what is left, as if
+  H320 had never been there (no P statement left over that only H320
+  needed; Eye Damage 1 brings Danger and GHS05). It does not matter where
+  the milder code came from: an ingredient, a CAS determination or an
+  additive hazard override. Section 3 ingredient rows keep their own H
+  codes (they are the ingredient's own classification). To keep such
+  products as they are, list the milder code under "Also skip products that
+  already have" (the form suggests it). The trace says "Global hazard rule
+  'X' replaced H320 with H319"; the preview has an "Upgrades: removes H320,
+  adds H319" count.
+- **Order:** rules run in the list's order (the arrows; numbers 10, 20,
+  ...). A later rule sees what earlier rules added or replaced: a second eye
+  rule finds the first one's code ("Already has H320 (added by rule ...)"),
+  and a stronger later rule replaces an earlier rule's milder code.
+- **Which products and documents:** finished goods only, decided per
+  finished good on its own code and description. The result is on its own
+  SDS in every language, its alias SDSs and its private label SDSs (copies of
+  the base), and its GHS labels: the English labels (every template) and
+  the Mexico / South America label (signal word, H and P statements in
+  Spanish). Never on a resale raw material's SDS or label, or on a private
+  label item made from a raw material. A product whose hazard override is in
+  **Replace** mode is skipped (the override is the whole classification);
+  an **Additive** override applies, and its codes count as "already has".
+  The added class is the mixture's (cas MIXTURE, no ingredient), so
+  Section 3 never lists an ingredient because of a rule, and a parent
+  product that uses this product as a component does not inherit it (each
+  finished good is decided on its own).
+- **What changes on the SDS:** Section 2 (class line, H and P statements,
+  signal word raised only, pictograms, the hazard-driven PPE line;
+  "Not classified" goes for a product that was not classified), Section 3
+  only its empty-list note, Section 4 symptoms (and first aid for skin,
+  inhalation and Eye Damage 1 / Eye Irritation 2A; Eye Irritation 2B leaves
+  eye first aid as it is, owner decision D2), Section 7 for sensitisers
+  (handling sentence) and STOT SE 3 ("Store locked up"), Section 8 PPE,
+  Section 11, Section 15 OSHA status and the Section 16 abbreviations. The
+  form shows the list for the classification you pick. Sections 5, 6, 9,
+  10, 12, 13 and 14 never change. A small label template that cannot fit the
+  extra statements cuts the last ones, as for any product.
+- **Text overrides:** a product-level SDS text override (SDS editor) on a
+  field the rule's hazards drive (Section 4 symptoms and first aid, Section
+  7, Section 8 PPE and engineering, Section 11) keeps its typed text. The
+  preview counts them ("Check text overrides") and the finished good's page
+  says which field to check.
+- **Draft, preview, activate:** a new rule is saved as a **draft**, which is
+  never applied. **Save and preview** (or **Preview without saving**) shows
+  what it does to every active finished good with a current formula: Gets it
+  (new on the SDS / already on it), Upgrades, Replaced by a later rule (a
+  later active rule replaces its class, e.g. a 2B rule before a 2A rule:
+  never counted as Gets it), Already has a listed or
+  built-in code (by code), Exempt (by row), Outside "Only apply to", Replace
+  override, Not published yet (decided when first published), Could not be
+  checked, Change at the next bulk publish (by change; split into the next
+  runs, waiting for a review or a component, held after a failed republish),
+  Check text overrides, the alias and private label SDSs republished with
+  them and the frozen private label items that keep their sheet (with
+  links). 500 rows on the page, every row in **Download as Excel**.
+  **Activate this rule** is on the preview only; its confirm repeats the
+  count. An active rule's preview has **Deactivate this rule** (its count is
+  what deactivating changes); its table and Excel file show two columns:
+  "Change if you deactivate it" and "Change at the next bulk publish (rules
+  as they are now)". Changing an active rule: **Preview changes**
+  on the form, then **Save these changes** on the preview. Each button
+  carries the rule's fingerprint: if someone changed the rule since the
+  preview was shown, nothing is saved ("This rule was changed after its
+  preview was shown..."). A change to the name or notes alone changes no
+  document ("No product changes"). Only drafts can be deleted.
+- **Republishing:** labels are made live, so they change at once. SDSs:
+  bulk publish compares the rule outcome each product's current SDS was
+  published with (`global_hazard_rule_state`) with what the rules give it
+  now, and republishes only the finished goods whose outcome differs (never
+  timestamps: renaming a rule, toggling it twice before a run or two rules
+  adding the same class republish nothing). They go after the other
+  products of a run, at most **Global hazard rule republishes per bulk run**
+  (Admin Settings, default 500, 0 = no limit) per run; the rest follow in
+  the next hourly runs. A product whose new version failed waits 24 hours
+  (as the 2-year republish); with a blank company emergency phone nothing is
+  published for them. Their change summary is "Bulk publish (global hazard
+  rule)"; aliases and auto-republish private labels follow; frozen private
+  label items keep their sheets (the preview lists them). A rule edited
+  while a run is under way (deactivated, an exemption added) is honoured:
+  a planned product whose rule outcome is again the one its current SDS
+  carries is skipped quietly (base, alias and private label items alike),
+  so no new version and no customer send. Customers get the
+  new versions through the normal sends. An alias SDS published on demand at
+  send time, and SDS Update Required's "Republish Private Labels Only", use
+  the current rules before the base is republished, as for any other
+  upstream change; the next bulk run brings the base into line.
+- **SDS Update Required:** a scan lists a product a rule now changes
+  ("Global hazard rule change: adds ...") when nothing else queued it; the
+  row completes itself once the product is republished (or the rule is
+  reverted), unless the product changed since its SDS in another way (the
+  other checks add no row while one is pending): then the row stays, with
+  that reason ("Product data or SDS text edited on ...", "Raw material X
+  updated on ...").
+- **Finished good page:** a read-only "Global hazard rules" card: one line
+  per active rule (Applied / Applied: replaced H320 with H319 / Exempt: row
+  1 (...) / Outside 'Only apply to' / Already has H319 (built in ...) /
+  Skipped: hazard override in Replace mode / Decided when first published),
+  whether its current SDS still needs the change, and its text overrides to
+  check. Hidden when no rule is active.
+- **Trace:** the SDS trace has a `global_hazard_rules` step with every
+  rule's result and reason; the snapshot keeps `meta.global_hazard_rules`
+  (codes before the rules, outcome signature `add=<keys>;drop=<codes>`).
+- **State and old sheets:** every base publish records the outcome. Sheets
+  published before migration 078 are read back from their snapshots (update
+  Step 8d runs `scripts/backfill-global-hazard-rule-state.php`; bulk
+  publish reads 300 more per run, the preview up to 2000). A sheet with no
+  stored Section 2 is "could not be checked" until its next republish. The
+  table is only a cache: emptying it is safe.
+- **Stopped (fail closed):** an active rule that cannot run (its
+  classification is no longer allowed, or a column cannot be read) stops
+  finished-good SDS generation, previews and labels with "Global hazard rule
+  #N 'X' cannot run: ...". The rules page shows a red banner with
+  **Fix it** (its form: correct it, **Preview changes**, then **Save these
+  changes**; the preview of the corrected rule works while generation is
+  stopped and saving starts it again) and **Deactivate it** (the one change
+  allowed without a preview); bulk
+  publish, its log and update Step 8d say so too. A rules table that
+  exists but cannot be read stops generation the same way.
+- **Audit:** every change is in Admin → Audit Log, entity
+  `global_hazard_rule`: create, update (changed columns), activate,
+  deactivate, reorder, delete (the whole definition). A save that changes
+  nothing writes nothing.
+- **Code:** `GlobalHazardRules` (matching, evaluation, upgrade,
+  validation), `GlobalHazardRuleStore` (read, fail closed, and the writes
+  with audit), `GlobalHazardRuleState` / `GlobalHazardRuleStaleness`
+  (published outcome, planner check), `GlobalHazardRulePreview` (preview,
+  list counts, finished-good card), `GlobalHazardRuleController`, views in
+  `src/Views/global-hazard-rules/`, `public/js/global-hazard-rules.js`
+  (condition builder), `SDSGenerator::applyGlobalHazardRulesStep()`.
+
+```bash
+# The rules, in order
+sdsq 'SELECT id, name, classification_key, is_active, sort_order, revision, unless_codes, only_apply_json, exemptions_json FROM global_hazard_rules ORDER BY sort_order, id'
+
+# Products whose current SDS carries a rule outcome
+sdsq 'SELECT s.finished_good_id, fg.product_code, s.version, s.signature, s.mixed, s.source FROM global_hazard_rule_state s JOIN finished_goods fg ON fg.id = s.finished_good_id WHERE s.signature <> "" OR s.mixed = 1 ORDER BY fg.product_code'
+
+# Rule changes in the audit log
+sdsq 'SELECT created_at, user_id, entity_id, action, diff_json FROM audit_log WHERE entity_type = "global_hazard_rule" ORDER BY id DESC LIMIT 20'
+```
+
+Tests: `php tests/Services/GlobalHazardRulesTest.php`,
+`GlobalHazardRuleStalenessTest.php` and `GlobalHazardRulesUiTest.php` (no
+database), and the live test (rolled back, safe on the live database):
+`sudo -u www-data php /var/www/sds-system/tests/Services/GlobalHazardRulesLiveTest.php`.
+Live tests that are not about rules call
+`GlobalHazardRuleStore::suspendForTests()`, so rules activated in
+production never change their fixtures.
+
+---
+
 ## Mexico / South America labels (Spanish)
 
 Owner, 2026-12-17: "I also need to make GHS compliant labels that will meet

@@ -144,6 +144,15 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
     ) as $ageLine) {
         echo "  {$ageLine}\n";
     }
+    // Global hazard rules (2026-12-22, migration 078): the rule-driven new
+    // versions (in the counts above), what waits, what is held, and an
+    // invalid active rule (STOPPED). Log only, like the age lines. Nothing
+    // is printed while no rule exists.
+    foreach (BulkPublishController::hazardRuleLogLines(
+        BulkPublishController::hazardRuleReport($eligibility, $phoneError)
+    ) as $ruleLine) {
+        echo "  {$ruleLine}\n";
+    }
 
     $stats = [
         'eligible_fg_count'     => count($fgs),
@@ -188,6 +197,7 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
     $perLanguage = [];
     $completion  = 0;
     $ageItems    = 0;
+    $ruleItems   = 0;
     foreach ($workItems as $item) {
         $lang = (string) ($item['language'] ?? '');
         $perLanguage[$lang] = ($perLanguage[$lang] ?? 0) + 1;
@@ -196,6 +206,9 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
         }
         if (!empty($item['age_due']) && empty($item['completion'])) {
             $ageItems++;   // new versions only: completing a stopped 2-year run counts as completion
+        }
+        if (!empty($item['hazard_rules']) && empty($item['completion'])) {
+            $ruleItems++;   // the same for a global hazard rule change (run after the other items)
         }
     }
     $langSummary = [];
@@ -207,7 +220,8 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
 
     echo "  Work items:       {$totalItems} (" . implode(', ', $langSummary) . ")"
         . ($completion > 0 ? ", {$completion} completing missing languages" : '')
-        . ($ageItems > 0 ? ", {$ageItems} for the 2-year republish" : '') . "\n";
+        . ($ageItems > 0 ? ", {$ageItems} for the 2-year republish" : '')
+        . ($ruleItems > 0 ? ", {$ruleItems} for global hazard rules (after the others)" : '') . "\n";
     echo "  Publish order:    " . strtoupper(implode(', ', $publishOrder)) . " (private label documents with English)\n";
     echo "  Worker processes: " . count($batches) . "\n";
 

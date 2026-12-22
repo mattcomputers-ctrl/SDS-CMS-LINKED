@@ -127,6 +127,10 @@ foreach ($workItems as $i => $item) {
     // 2-year republish (owner, 2026-12-15): own change summary, 'age_due' in
     // the audit data; the audit action names stay (the housekeeping purge).
     $ageDue   = !empty($item['age_due']);
+    // Global hazard rules (2026-12-22, migration 078): a new version because a
+    // rule changed the product's hazards. Own change summary on base and alias
+    // sheets, 'hazard_rules' in the audit data; private labels keep theirs.
+    $ruleDriven = !empty($item['hazard_rules']);
 
     // Alias support: items with alias_id get a modified section 1
     // alias_code is already the code the alias sheet prints (BulkPublishController::
@@ -190,6 +194,11 @@ foreach ($workItems as $i => $item) {
             }
             $plCurrent = $plFresh === count($languages);
             if ($plRmId > 0 ? $plCurrent : ((int) $item['source_fg_version'] > 0 && ($plFgLatest > (int) $item['source_fg_version'] || $plCurrent))) {
+                writeWorkerProgress($progressFile, $total, $i + 1, $published, $failed, $errors, false);
+                continue;
+            }
+            // Its product's rule change was taken back during the run: skipped with the base (ruleChangeGone()).
+            if ($plRmId === 0 && ruleChangeGone($item, (int) $fgId, $baseDataCache, $gateCache, $generator, $db)) {
                 writeWorkerProgress($progressFile, $total, $i + 1, $published, $failed, $errors, false);
                 continue;
             }
@@ -274,6 +283,15 @@ foreach ($workItems as $i => $item) {
         // (BulkPublishController::publishedVersionFor(), also run by the tests).
         $supRow = ['v' => \SDS\Controllers\BulkPublishController::publishedVersionFor($item, $db)];
         if ((int) ($supRow['v'] ?? 0) >= $version) {
+            writeWorkerProgress($progressFile, $total, $i + 1, $published, $failed, $errors, false);
+            continue;
+        }
+        // Global hazard rules (migration 078): planned because a rule changed the
+        // product's outcome, but a rule edited since (deactivated, an exemption)
+        // took that back: skip quietly, base and alias sheets alike (decided once
+        // per finished good, ruleChangeGone()). The next run plans it again if it
+        // still differs.
+        if (!$isResale && ruleChangeGone($item, (int) $fgId, $baseDataCache, $gateCache, $generator, $db)) {
             writeWorkerProgress($progressFile, $total, $i + 1, $published, $failed, $errors, false);
             continue;
         }
@@ -393,12 +411,26 @@ foreach ($workItems as $i => $item) {
                 : ($ageDue ? \SDS\Controllers\BulkPublishController::AGE_CHANGE_SUMMARY : 'Bulk publish'),
             'created_by'       => $userId,
         ];
+        if ($ruleDriven && !$isResale) {
+            $versionData['change_summary'] = \SDS\Controllers\BulkPublishController::RULE_CHANGE_SUMMARY;
+        }
 
         if ($aliasId !== null) {
             $versionData['alias_id'] = $aliasId;
         }
 
         $versionId = $db->insert('sds_versions', $versionData);
+
+        // Global hazard rules: what this base sheet was generated with (the
+        // planner compares it with the rules as they are now). Every language
+        // records it (the same record is a no-op). A cache: never fails the item.
+        if (!$isResale && !$isPrivateLabel && $aliasId === null) {
+            try {
+                \SDS\Services\GlobalHazardRuleState::recordPublish($db, (int) $fgId, $version, $baseDataCache[$fgId]['globalHazardRules'] ?? null);
+            } catch (\Throwable $e) {
+                error_log('publish-worker: global hazard rule state for ' . $code . ' v' . $version . ': ' . $e->getMessage());
+            }
+        }
 
         $traceData = array_merge(
             $sdsData['hazard_result']['trace'] ?? [],
@@ -427,6 +459,9 @@ foreach ($workItems as $i => $item) {
         }
         if ($ageDue) {
             $auditData['age_due'] = true;
+        }
+        if ($ruleDriven) {
+            $auditData['hazard_rules'] = true;
         }
 
         $auditKey = $isResale ? (string) $rmId : (string) $fgId;
@@ -504,6 +539,41 @@ function plRawMaterialData(int $rmId, array &$resaleCache, array &$plCache, arra
     $data = $generator->computeBaseForResaleRawMaterial($rmId);
     $resaleCache[$rmId] ??= $data;
     return $plCache[$rmId] = [$data, $at];
+}
+
+/**
+ * Global hazard rules (migration 078): whether a finished good planned for a
+ * rule change ('hazard_rules' with 'rule_from_version', BulkPublishController::
+ * buildWorkItems()) no longer needs its new version: a rule edited during the
+ * run (deactivated, an exemption) gives the freshly computed base the outcome
+ * its current version already carries (GlobalHazardRuleStaleness::
+ * ruleChangeGone()). Decided once per finished good, at its first item, and
+ * cached, so its base, alias and private-label items all follow that one
+ * decision. A completion item, or an unreadable state, is never skipped.
+ */
+function ruleChangeGone(array $item, int $fgId, array &$baseDataCache, array &$gateCache, SDSGenerator $generator, Database $db): bool
+{
+    if (empty($item['hazard_rules']) || !empty($item['completion']) || (int) ($item['rule_from_version'] ?? 0) <= 0 || $fgId <= 0) {
+        return false;
+    }
+    $key = 'ghr' . $fgId;
+    if (!array_key_exists($key, $gateCache)) {
+        try {
+            $state = \SDS\Services\GlobalHazardRuleState::loadOne($db, $fgId);
+        } catch (\Throwable $e) {
+            error_log('publish-worker: global hazard rule state of finished good #' . $fgId . ' not read: ' . $e->getMessage());
+            $state = null;   // unknown: publish as planned
+        }
+        if ($state !== null) {
+            $baseDataCache[$fgId] ??= $generator->computeBase($fgId);   // shared with the items (an exception fails the item, as before)
+        }
+        $gateCache[$key] = $state !== null && \SDS\Services\GlobalHazardRuleStaleness::ruleChangeGone(
+            $item,
+            $state,
+            (string) ($baseDataCache[$fgId]['globalHazardRules']['signature'] ?? '')
+        );
+    }
+    return $gateCache[$key];
 }
 
 function writeWorkerProgress(string $file, int $total, int $processed, int $published, int $failed, array $errors, bool $complete): void

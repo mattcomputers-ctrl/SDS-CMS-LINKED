@@ -267,6 +267,23 @@ class App
         $router->get('/determinations/{id}/edit',    'AdminController@editDetermination');
         $router->post('/determinations/{id}',        'AdminController@updateDetermination');
 
+        // ── Global Hazard Rules (owner, 2026-12-22; migration 078; page key global_hazard_rules) ──
+        // Literal paths before the {id} routes; {id}/preview/export before {id}/preview.
+        $router->get('/global-hazard-rules',                        'GlobalHazardRuleController@index');
+        $router->get('/global-hazard-rules/create',                 'GlobalHazardRuleController@create');
+        $router->get('/global-hazard-rules/match-count',            'GlobalHazardRuleController@matchCount');    // JSON (condition builder)
+        $router->post('/global-hazard-rules/preview',               'GlobalHazardRuleController@previewDraft');  // a new rule, nothing saved
+        $router->post('/global-hazard-rules',                       'GlobalHazardRuleController@store');         // saved as a draft
+        $router->get('/global-hazard-rules/{id}/edit',              'GlobalHazardRuleController@edit');
+        $router->get('/global-hazard-rules/{id}/preview/export',    'GlobalHazardRuleController@exportPreview'); // .xlsx
+        $router->get('/global-hazard-rules/{id}/preview',           'GlobalHazardRuleController@preview');
+        $router->post('/global-hazard-rules/{id}/preview',          'GlobalHazardRuleController@previewDraft');  // unsaved edits
+        $router->post('/global-hazard-rules/{id}/activate',         'GlobalHazardRuleController@activate');      // from the preview only
+        $router->post('/global-hazard-rules/{id}/deactivate',       'GlobalHazardRuleController@deactivate');    // from the preview (or the invalid-rule banner)
+        $router->post('/global-hazard-rules/{id}/move',             'GlobalHazardRuleController@move');          // direction = up | down
+        $router->post('/global-hazard-rules/{id}/delete',           'GlobalHazardRuleController@destroy');       // drafts only
+        $router->post('/global-hazard-rules/{id}',                  'GlobalHazardRuleController@update');
+
         // ── Exempt VOC Library (permission-gated) ───────────────────
         $router->get('/exempt-vocs',              'AdminController@exemptVocs');
         $router->get('/exempt-vocs/create',       'AdminController@createExemptVoc');

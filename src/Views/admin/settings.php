@@ -275,6 +275,13 @@
         </div>
 
         <div class="form-group">
+            <label>Global hazard rule republishes per bulk run</label>
+            <input type="number" name="sds__max_rule_republish_per_run" min="0" max="999999" step="1" required style="max-width: 120px;"
+                value="<?= e($settings['sds.max_rule_republish_per_run'] ?? (string) \SDS\Controllers\BulkPublishController::parseRuleRepublishCap(\SDS\Core\App::config('sds.max_rule_republish_per_run', \SDS\Controllers\BulkPublishController::MAX_RULE_REPUBLISH_PER_RUN))) ?>">
+            <small class="text-muted" style="display: block;">When a global hazard rule changes the hazards of many products, bulk publish republishes at most this many finished goods per run (with their aliases and private labels), after the other products. The rest follow in the next runs. 0 = no limit. Default 500.</small>
+        </div>
+
+        <div class="form-group">
             <label for="sds__pack_extensions">Pack extensions</label>
             <?php $packListShown = isset($packPending['text']) ? (string) $packPending['text'] : \SDS\Services\PackExtensions::toText($packList ?? \SDS\Services\PackExtensions::list()); ?>
             <textarea id="sds__pack_extensions" name="sds__pack_extensions" rows="6" style="max-width: 420px; font-family: monospace;"><?= e($packListShown) ?></textarea>

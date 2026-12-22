@@ -32,6 +32,18 @@ class SDSUpdateController
 
         $db = Database::getInstance();
 
+        // Global hazard rules (2026-12-22, migration 078): a row the scan
+        // queued because a rule changed a product's hazards is completed once
+        // that is no longer so (republished, or the rule reverted). Unknown
+        // stays pending; other rows are never touched. The session is
+        // released first: nothing below writes to it.
+        session_release();
+        try {
+            \SDS\Services\GlobalHazardRuleStaleness::resolveQueueRows($db);
+        } catch (\Throwable $e) {
+            error_log('SDSUpdateController::index: global hazard rule rows: ' . $e->getMessage());
+        }
+
         // Pending queue items grouped by finished good
         $pending = $db->fetchAll(
             "SELECT q.*, fg.product_code, fg.description AS fg_description,
@@ -119,6 +131,9 @@ class SDSUpdateController
      * Compares raw_materials.updated_at and raw_material_constituents
      * timestamps against the latest published SDS date for each
      * finished good.  Queues any FG whose source data is newer.
+     * Last, for a product nothing else queued: a global hazard rule now gives
+     * it another outcome than its current SDS carries (migration 078,
+     * GlobalHazardRuleStaleness::decide()).
      */
     public function scan(): void
     {
@@ -149,9 +164,41 @@ class SDSUpdateController
              ORDER BY fg.product_code ASC"
         );
 
+        // Global hazard rules (2026-12-22, migration 078): the last check, for
+        // a product nothing else queued: its current version carries another
+        // rule outcome than the active rules give it now. null = nothing to
+        // check (no rule and no recorded rule outcome, or before 078).
+        $ruleCtx = null;
+        $ruleFgs = [];
+        $ruleVer = [];
+        try {
+            if (\SDS\Services\GlobalHazardRuleStore::available($db)) {
+                // Current version as bulk publish reads it (configured languages), for the products scanned.
+                $ruleVer = array_intersect_key(
+                    \SDS\Services\GlobalHazardRuleState::currentBaseVersions($db, (array) App::config('sds.supported_languages', ['en', 'es', 'fr', 'de'])),
+                    array_flip(array_map(static fn (array $f): int => (int) $f['id'], $finishedGoods))
+                );
+                $ruleCtx = \SDS\Services\GlobalHazardRuleStaleness::context(
+                    $db,
+                    $ruleVer,
+                    \SDS\Services\GlobalHazardRuleStaleness::REFRESH_PER_RUN,
+                    \SDS\Services\GlobalHazardRuleStaleness::refreshDeadline()
+                );
+            }
+            if ($ruleCtx !== null && !isset($ruleCtx['halted'])) {
+                foreach ($db->fetchAll('SELECT id, product_code, description, hazard_override_mode, hazard_override_json FROM finished_goods WHERE is_active = 1') as $f) {
+                    $ruleFgs[(int) $f['id']] = $f;
+                }
+            }
+        } catch (\Throwable $e) {
+            error_log('SDSUpdateController::scan: global hazard rules: ' . $e->getMessage());
+            $ruleCtx = null;
+        }
+
         foreach ($finishedGoods as $fg) {
             $fgId = (int) $fg['id'];
             $lastPublished = $fg['last_published'];
+            $queuedBefore  = $queued;
 
             // Skip FGs that have never been published (they don't need "updating")
             if ($lastPublished === null) {
@@ -254,6 +301,28 @@ class SDSUpdateController
                             break;
                         }
                     }
+                }
+            }
+
+            // Global hazard rules (migration 078): only when nothing above
+            // queued it. The reason starts with GlobalHazardRuleStaleness::
+            // QUEUE_REASON_PREFIX, so index() completes the row once it no
+            // longer applies.
+            if ($ruleCtx !== null && $queued === $queuedBefore && isset($ruleFgs[$fgId])) {
+                $change = \SDS\Services\GlobalHazardRuleStaleness::decide(
+                    $ruleCtx,
+                    $ruleFgs[$fgId] + ['printed_code' => sds_pack_code((string) $ruleFgs[$fgId]['product_code'])],
+                    (int) ($ruleVer[$fgId] ?? 0)
+                );
+                if ($change !== null) {
+                    $db->insert('sds_update_queue', [
+                        'finished_good_id' => $fgId,
+                        'reason'           => mb_substr($change['reason'], 0, 500),   // VARCHAR(500)
+                        'source_type'      => 'finished_good',
+                        'source_id'        => $fgId,
+                        'queued_by'        => $userId,
+                    ]);
+                    $queued++;
                 }
             }
         }
@@ -411,6 +480,14 @@ class SDSUpdateController
                         'engine_version' => \SDS\Services\HazardEngine::ENGINE_VERSION,
                         'trace_json'     => json_encode($traceData, JSON_UNESCAPED_UNICODE),
                     ]);
+                }
+
+                // Global hazard rules (2026-12-22, migration 078): what this base
+                // version was generated with. A cache: never fails the republish.
+                try {
+                    \SDS\Services\GlobalHazardRuleState::recordPublish($db, $fgId, $nextVersion, $baseData['globalHazardRules'] ?? null);
+                } catch (\Throwable $e) {
+                    error_log('SDSUpdateController::republish: global hazard rule state: ' . $e->getMessage());
                 }
 
                 // Publish alias SDSs

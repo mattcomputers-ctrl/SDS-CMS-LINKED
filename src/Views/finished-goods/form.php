@@ -198,6 +198,35 @@ $selfId = $isEdit ? (int) $item['id'] : 0;
     </form>
 </div>
 
+<?php if ($isEdit && is_array($globalRules ?? null)): // Global hazard rules (2026-12-22, migration 078): read only ?>
+<div class="card" style="margin-top: 1.5rem;">
+    <h3>Global hazard rules</h3>
+    <?php if (!empty($globalRules['halted'])): ?>
+        <p class="alert alert-danger" style="margin:0;"><?= e((string) $globalRules['halted']) ?></p>
+    <?php else: ?>
+        <p class="text-muted" style="margin-top:0;">
+            What each active rule does to this product<?= !empty($globalRules['published']) ? ', checked against its current SDS' : ' (not published yet: only "Only apply to" and the exemptions are decided now; the codes are checked when it is first published)' ?>.
+            The result is on its SDS in every language, its alias and private label SDSs and its labels.
+        </p>
+        <ul style="margin: 0 0 0.5rem 1.2rem;">
+            <?php foreach ($globalRules['lines'] as $line): ?>
+                <li><strong><?= e((string) $line['rule']) ?></strong> (<?= e((string) $line['key']) ?>): <?= e((string) $line['text']) ?></li>
+            <?php endforeach; ?>
+        </ul>
+        <?php $ghrChange = (string) ($globalRules['change'] ?? ''); ?>
+        <?php if ($ghrChange === \SDS\Services\GlobalHazardRules::MIXED_CHANGE_TEXT): ?>
+            <p style="margin:0.25rem 0;">The languages of its current SDS carry different rule results: the next bulk publish republishes it.</p>
+        <?php elseif ($ghrChange !== ''): ?>
+            <p style="margin:0.25rem 0;">Its current SDS does not match the rules yet: the next bulk publish <?= e($ghrChange) ?>.</p>
+        <?php endif; ?>
+        <?php foreach ($globalRules['overrides'] as $field): ?>
+            <p style="margin:0.25rem 0; color:#b36b00;"><?= e((string) $field) ?> is a text override: it keeps its typed text. Check it.</p>
+        <?php endforeach; ?>
+    <?php endif; ?>
+    <?php if (can_read('global_hazard_rules')): ?><p style="margin:0;"><a href="/global-hazard-rules">Open Global Hazard Rules &rarr;</a></p><?php endif; ?>
+</div>
+<?php endif; ?>
+
 <?php if ($isEdit && can_edit('hazard_override')): ?>
 <?php
     $ovMode      = (string) ($item['hazard_override_mode']      ?? 'none');

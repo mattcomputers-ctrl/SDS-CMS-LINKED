@@ -537,8 +537,8 @@ class HazardEngine
     /** Q3: physical states that are never classified as flammable liquids (lower-case). */
     private const NOT_LIQUID_STATES = ['solid', 'powder', 'paste'];
 
-    /** Signal word hierarchy. */
-    private const SIGNAL_HIERARCHY = ['Danger' => 2, 'Warning' => 1];
+    /** Signal word hierarchy. Public for GlobalHazardRules (raise-only signal word, 2026-12-22). */
+    public const SIGNAL_HIERARCHY = ['Danger' => 2, 'Warning' => 1];
 
 
     /** Pictogram hierarchy (higher overrides lower in same hazard group). */
@@ -3289,6 +3289,19 @@ class HazardEngine
      */
     private function applyPictogramPrecedence(array $pictograms): array
     {
+        return self::orderPictograms($pictograms);
+    }
+
+    /**
+     * The pictogram precedence and order of applyPictogramPrecedence() as a
+     * pure static helper (GlobalHazardRules, 2026-12-22: a rule's pictograms
+     * are merged with the same rules the engine uses).
+     *
+     * @param  string[] $pictograms
+     * @return string[]
+     */
+    public static function orderPictograms(array $pictograms): array
+    {
         // If GHS06 present, remove GHS07
         if (in_array('GHS06', $pictograms)) {
             $pictograms = array_filter($pictograms, fn($p) => $p !== 'GHS07');
@@ -3811,8 +3824,9 @@ class HazardEngine
      * GHS hazard group classification for sort ordering.
      *
      * Group 1 = Physical hazards, Group 2 = Health hazards, Group 3 = Environmental hazards.
+     * Public for GlobalHazardRules (sorted class insertion, 2026-12-22).
      */
-    private const HAZARD_GROUP_ORDER = [
+    public const HAZARD_GROUP_ORDER = [
         // Physical hazards (Group 1)
         'Explosives'                         => 1,
         'Flammable Gases'                    => 1,
@@ -3964,21 +3978,7 @@ class HazardEngine
 
         // Sort by: 1) GHS group (physical=1, health=2, environmental=3)
         //          2) Severity within group (most severe first)
-        usort($consolidated, function (array $a, array $b) {
-            $groupA = self::HAZARD_GROUP_ORDER[$a['class'] ?? ''] ?? 2;
-            $groupB = self::HAZARD_GROUP_ORDER[$b['class'] ?? ''] ?? 2;
-            if ($groupA !== $groupB) {
-                return $groupA <=> $groupB;
-            }
-            // Within same group, sort by severity (lower = more severe = listed first)
-            $sevA = $this->categoryToSeverity((string) (($a['category_canonical'] ?? '') !== '' ? $a['category_canonical'] : ($a['category'] ?? '')));
-            $sevB = $this->categoryToSeverity((string) (($b['category_canonical'] ?? '') !== '' ? $b['category_canonical'] : ($b['category'] ?? '')));
-            if ($sevA !== $sevB) {
-                return $sevA <=> $sevB;
-            }
-            // Tie-break by class name alphabetically
-            return strcmp($a['class'] ?? '', $b['class'] ?? '');
-        });
+        usort($consolidated, [self::class, 'hazardClassSortCompare']);
 
         $beforeCount = count($hazardClasses);
         $afterCount = count($consolidated);
@@ -3993,13 +3993,38 @@ class HazardEngine
     }
 
     /**
+     * The Section 2 class order of consolidateHazardClasses(): 1) GHS group
+     * (physical = 1, health = 2, environmental = 3; an unknown class counts
+     * as health), 2) severity within the group (most severe first), 3) class
+     * name. Public static for GlobalHazardRules (a rule's class is inserted at
+     * its sorted place, 2026-12-22).
+     */
+    public static function hazardClassSortCompare(array $a, array $b): int
+    {
+        $groupA = self::HAZARD_GROUP_ORDER[$a['class'] ?? ''] ?? 2;
+        $groupB = self::HAZARD_GROUP_ORDER[$b['class'] ?? ''] ?? 2;
+        if ($groupA !== $groupB) {
+            return $groupA <=> $groupB;
+        }
+        // Within same group, sort by severity (lower = more severe = listed first)
+        $sevA = self::categoryToSeverity((string) (($a['category_canonical'] ?? '') !== '' ? $a['category_canonical'] : ($a['category'] ?? '')));
+        $sevB = self::categoryToSeverity((string) (($b['category_canonical'] ?? '') !== '' ? $b['category_canonical'] : ($b['category'] ?? '')));
+        if ($sevA !== $sevB) {
+            return $sevA <=> $sevB;
+        }
+        // Tie-break by class name alphabetically
+        return strcmp($a['class'] ?? '', $b['class'] ?? '');
+    }
+
+    /**
      * Convert a GHS category string to a numeric severity value.
      * Lower number = more severe.
      *
      * Handles formats like: "Category 1", "Category 1A", "Category 1 (1A/1B)",
      * "Category 2A", "Division 1.1", "Type A", "Lactation", etc.
+     * Public static since 2026-12-22 (GlobalHazardRules); the body never used $this.
      */
-    private function categoryToSeverity(string $category): int
+    public static function categoryToSeverity(string $category): int
     {
         $cat = trim($category);
         if ($cat === '') {

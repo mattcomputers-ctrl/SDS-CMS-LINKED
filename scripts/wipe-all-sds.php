@@ -13,6 +13,9 @@
  *   - sds_generation_trace  (cascaded)
  *   - text_overrides        (cascaded)
  *   - sds_send_log          (explicit cleanup of references)
+ *   - global_hazard_rule_state (emptied when it exists, migration 078: what
+ *     each product's published sheet was generated with; re-recorded at the
+ *     next publish)
  *   - public/generated-pdfs/ (files removed)
  *
  * What this script DOES NOT TOUCH:
@@ -158,6 +161,18 @@ $pdo->exec("ALTER TABLE sds_generation_trace  AUTO_INCREMENT = 1");
 $pdo->exec("SET FOREIGN_KEY_CHECKS=1");
 
 echo "sds_versions wiped:   {$total} rows\n";
+
+// ── 3b. Global hazard rules (migration 078): what each product's published
+// sheet was generated with goes with the sheets. A cache; belt and braces:
+// a row for a version that no longer exists is replaced anyway. ──
+try {
+    if ($db->fetch("SELECT 1 AS x FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'global_hazard_rule_state'") !== null) {
+        $ghrRows = $db->query("DELETE FROM global_hazard_rule_state")->rowCount();
+        echo "global_hazard_rule_state cleared: {$ghrRows} rows\n";
+    }
+} catch (\Throwable $e) {
+    fwrite(STDERR, "  [warn] global_hazard_rule_state not cleared: " . $e->getMessage() . "\n");
+}
 
 // ── 4. Sanity check — confirm raw data survived untouched ──
 $rmCount  = (int) ($db->fetch("SELECT COUNT(*) AS c FROM raw_materials")['c'] ?? 0);

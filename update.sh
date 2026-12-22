@@ -665,6 +665,29 @@ if [ -f "$INSTALL_DIR/scripts/refresh-alias-code-bases.php" ]; then
 fi
 
 # ============================================================
+# Step 8d: Global hazard rules: what each published SDS carries (2026-12-22)
+# ============================================================
+# Bulk SDS Publish republishes only the finished goods whose hazards a
+# global hazard rule changes, by comparing what each product's current SDS
+# was generated with (migration 078, global_hazard_rule_state) with the
+# rules as they are now. Every publish records it; this reads it back from
+# the sheets published before. Safe to re-run (recorded products are not
+# read again). It also warns about an active rule that cannot run. A
+# failure does not stop the update: bulk publish reads the missing ones
+# itself, 300 per run.
+if [ -f "$INSTALL_DIR/scripts/backfill-global-hazard-rule-state.php" ]; then
+    print_step "Step 8d: Global hazard rules: reading the published SDSs..."
+    COMPOSER_ALLOW_SUPERUSER=1 php "$INSTALL_DIR/scripts/backfill-global-hazard-rule-state.php" 2>&1 | while IFS= read -r line; do
+        echo "  $line"
+    done
+    if [ "${PIPESTATUS[0]}" -eq 0 ]; then
+        print_success "Global hazard rule records checked."
+    else
+        print_warn "Global hazard rule records not read (the update continues). Fix the error above, then run: sudo -u www-data php $INSTALL_DIR/scripts/backfill-global-hazard-rule-state.php"
+    fi
+fi
+
+# ============================================================
 # Step 9: Fix file permissions
 # ============================================================
 print_header "Step 9: Setting File Permissions"

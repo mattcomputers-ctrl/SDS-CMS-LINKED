@@ -127,6 +127,9 @@ class FinishedGoodController
         $physicalStates = $this->loadPhysicalStates();
         $colorOptions   = $this->loadColorOptions();
         $formula        = Formula::findCurrentByFinishedGood((int) $id);
+        // Global hazard rules (2026-12-22, migration 078): the read-only panel
+        // (what each active rule does to this product). null = no panel.
+        $globalRules    = \SDS\Services\GlobalHazardRulePreview::forFinishedGood(\SDS\Core\Database::getInstance(), $item);
 
         view('finished-goods/form', [
             'pageTitle'      => 'Edit: ' . $item['product_code'],
@@ -136,6 +139,7 @@ class FinishedGoodController
             'physicalStates' => $physicalStates,
             'colorOptions'   => $colorOptions,
             'formula'        => $formula,
+            'globalRules'    => $globalRules,
         ]);
     }
 

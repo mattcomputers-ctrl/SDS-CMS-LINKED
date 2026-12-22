@@ -32,6 +32,7 @@ if (!is_file($basePath . '/config/config.php')) {
     exit(0);
 }
 new \SDS\Core\App();
+\SDS\Services\GlobalHazardRuleStore::suspendForTests(); // global hazard rules (078): rules active in production never change these fixtures
 $db  = \SDS\Core\Database::getInstance();
 $pdo = $db->getPdo();
 if ((int) ($db->fetch("SELECT COUNT(*) AS n FROM raw_materials WHERE internal_code LIKE 'ZZDASH%'")['n'] ?? 0) > 0) {

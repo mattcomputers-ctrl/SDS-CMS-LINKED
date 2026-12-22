@@ -127,6 +127,9 @@ class BulkPublishController
      *    on. Within a language a source's base item is still followed by its
      *    alias items, and a private-label item ('all' languages) sorts with
      *    the first language, right after its FG's English items.
+     *  - Inside each language pass, items carrying 'hazard_rules' (a global
+     *    hazard rule changed their product's hazards, migration 078) come
+     *    after the others; the order is otherwise kept.
      *
      * @return array<int, array<int, array>>
      */
@@ -189,8 +192,12 @@ class BulkPublishController
                     $batch[] = $item;
                 }
             }
+            // Within a language pass, items a global hazard rule brings
+            // ('hazard_rules', migration 078) run after the others, so an
+            // urgent correction is never stuck behind a large rule change.
             usort($batch, static fn (array $x, array $y): int =>
-                self::languageRank($x, $languageOrder) <=> self::languageRank($y, $languageOrder));
+                (self::languageRank($x, $languageOrder) <=> self::languageRank($y, $languageOrder))
+                ?: (!empty($x['hazard_rules']) <=> !empty($y['hazard_rules'])));
             $batches[] = $batch;
         }
 
@@ -946,6 +953,154 @@ class BulkPublishController
         return $lines;
     }
 
+    /* ------------------------------------------------------------------
+     *  Global hazard rules (2026-12-22, migration 078)
+     *
+     *  A fresh finished good whose current version carries a different rule
+     *  outcome than the active rules give it now (GlobalHazardRuleStaleness::
+     *  decide(): classes added, and less severe codes an upgrade removes)
+     *  gets a new version with its aliases and private labels. Only those:
+     *  outcomes are compared, never timestamps. They run after the other
+     *  products of a run, at most maxRuleRepublishPerRun() finished goods per
+     *  run (Admin Settings, 0 = no limit), and wait AGE_RETRY_HOURS after a
+     *  failed new version, like the 2-year republish. Full planner mode only.
+     * ----------------------------------------------------------------*/
+
+    /** change_summary of finished-good and alias sheets published because a global hazard rule changed their hazards. */
+    public const RULE_CHANGE_SUMMARY = 'Bulk publish (global hazard rule)';
+
+    /** Default per-run cap (Admin Settings sds.max_rule_republish_per_run; 0 = no limit). */
+    public const MAX_RULE_REPUBLISH_PER_RUN = 500;
+
+    /** Lines of each list the run log prints (then "... and N more"). */
+    public const RULE_LOG_LIST = 20;
+
+    /** The per-run cap: Admin Settings, else config sds.max_rule_republish_per_run, else 500. 0 = no limit. */
+    public static function maxRuleRepublishPerRun(Database $db): int
+    {
+        try {
+            $row = $db->fetch("SELECT `value` FROM settings WHERE `key` = 'sds.max_rule_republish_per_run'");
+        } catch (\Throwable $e) {
+            $row = null;
+        }
+        return self::parseRuleRepublishCap($row !== null ? $row['value'] : App::config('sds.max_rule_republish_per_run', self::MAX_RULE_REPUBLISH_PER_RUN));
+    }
+
+    /** Pure: a setting value as the cap. Blank or not a whole number = the default; below 0 = 0 (no limit). */
+    public static function parseRuleRepublishCap(mixed $raw): int
+    {
+        $s = is_int($raw) ? (string) $raw : trim((string) $raw);
+        if (!preg_match('/^-?\d{1,6}$/', $s)) {
+            return self::MAX_RULE_REPUBLISH_PER_RUN;
+        }
+        return max(0, (int) $s);
+    }
+
+    /**
+     * Pure: split the rule-driven entries (product-code order) into this
+     * run's and the deferred ones, keeping their order. $cap <= 0 = all now.
+     *
+     * @return array{0: list<array>, 1: list<array>}
+     */
+    public static function applyRuleCap(array $entries, int $cap): array
+    {
+        $entries = array_values($entries);
+        if ($cap <= 0) {
+            return [$entries, []];
+        }
+        return [array_slice($entries, 0, $cap), array_slice($entries, $cap)];
+    }
+
+    /**
+     * Pure: the global hazard rule part of a finished-good plan (full mode),
+     * for the Bulk SDS Publish page and the run log. 'on' false when the
+     * planner had nothing to check (before migration 078, no rule and no
+     * recorded rule outcome). 'due': eligible products a rule change brings
+     * (after Rule 3 and the cap); 'phone_waiting': those a blank company
+     * phone keeps from publishing (buildWorkItems() emits nothing for them).
+     *
+     * @return array{on: bool, halted: ?string, due: list<array>, deferred: int, cap: int, retry: list<array>,
+     *               unchecked: int, unreadable: int, phone_waiting: int}
+     */
+    public static function hazardRuleReport(array $fgPlan, ?string $companyPhoneError): array
+    {
+        $block = $fgPlan['hazard_rules'] ?? null;
+        $due = [];
+        foreach ($fgPlan['eligible'] ?? [] as $e) {
+            if (!empty($e['hazard_rules'])) {
+                $due[] = [
+                    'id' => (int) $e['id'], 'code' => (string) $e['product_code'], 'version' => (int) ($e['current_version'] ?? 0),
+                    'change' => (string) ($e['hazard_rules']['change'] ?? ''), 'reason' => (string) ($e['hazard_rules']['reason'] ?? ''),
+                ];
+            }
+        }
+        $retry = [];
+        foreach ((array) ($block['retry'] ?? []) as $e) {
+            $retry[] = [
+                'id' => (int) $e['id'], 'code' => (string) $e['product_code'], 'version' => (int) ($e['current_version'] ?? 0),
+                'change' => (string) ($e['change'] ?? ''), 'reason' => (string) ($e['reason'] ?? ''), 'failed_at' => $e['failed_at'] ?? null,
+            ];
+        }
+        return [
+            'on'            => is_array($block),
+            'halted'        => isset($block['halted']) ? (string) $block['halted'] : null,
+            'due'           => $due,
+            'deferred'      => (int) ($block['deferred'] ?? 0),
+            'cap'           => (int) ($block['cap'] ?? 0),
+            'retry'         => $retry,
+            'unchecked'     => (int) ($block['unchecked'] ?? 0),
+            'unreadable'    => (int) ($block['unreadable'] ?? 0),
+            'phone_waiting' => $companyPhoneError !== null ? count($due) : 0,
+        ];
+    }
+
+    /**
+     * Pure: the run log lines of a hazardRuleReport() (sub-lines indented two
+     * spaces); [] when there is nothing to say (always so with no rule).
+     *
+     * @return list<string>
+     */
+    public static function hazardRuleLogLines(array $report): array
+    {
+        if (empty($report['on'])) {
+            return [];
+        }
+        $lines = [];
+        $list  = static function (array $rows, string $field) use (&$lines): void {
+            foreach (array_slice($rows, 0, self::RULE_LOG_LIST) as $r) {
+                $lines[] = '  ' . $r['code'] . ': ' . $r[$field];
+            }
+            if (count($rows) > self::RULE_LOG_LIST) {
+                $lines[] = '  ... and ' . (count($rows) - self::RULE_LOG_LIST) . ' more';
+            }
+        };
+        if ($report['halted'] !== null) {
+            $lines[] = 'Global hazard rules: STOPPED: ' . $report['halted'];
+        }
+        $due = $report['due'];
+        if ($due !== [] && $report['phone_waiting'] > 0) {
+            $lines[] = 'Global hazard rules: ' . $report['phone_waiting'] . ' waiting for the company emergency phone (a rule changes their hazards; nothing is published for them until it is entered)';
+            $list($due, 'change');
+        } elseif ($due !== []) {
+            $lines[] = 'Global hazard rules: ' . count($due) . ' finished goods get a new version because a rule changes their hazards';
+            $list($due, 'change');
+        }
+        if ($report['deferred'] > 0) {
+            $lines[] = 'Global hazard rules: ' . $report['deferred'] . ' more wait for the next run (at most ' . $report['cap'] . ' per run, Admin Settings)';
+        }
+        if ($report['retry'] !== []) {
+            $lines[] = 'Global hazard rules: ' . count($report['retry']) . ' held after a failed republish (retried ' . self::AGE_RETRY_HOURS . ' hours after the failure)';
+            $list($report['retry'], 'reason');
+        }
+        if ($report['unchecked'] > 0) {
+            $lines[] = 'Global hazard rules: ' . $report['unchecked'] . ' published products not checked yet (their sheet is being read; run scripts/backfill-global-hazard-rule-state.php)';
+        }
+        if ($report['unreadable'] > 0) {
+            $lines[] = 'Global hazard rules: ' . $report['unreadable'] . ' published products could not be checked (their current sheet has no stored Section 2; a republish records them)';
+        }
+        return $lines;
+    }
+
     /**
      * True when one of a source's aliases got a sheet from the source's
      * current-version run (published at or after $since) but is not at that
@@ -1414,9 +1569,10 @@ class BulkPublishController
         // With a blank company phone a product due only for the 2-year
         // republish emits nothing, its private labels included (buildWorkItems).
         $plItemCount = 0;
+        // The same for a product a global hazard rule brings (migration 078).
         $plFgIds     = array_column(array_filter(
             $eligibleFgs,
-            static fn (array $fg): bool => $companyPhoneError === null || empty($fg['age_due'])
+            static fn (array $fg): bool => $companyPhoneError === null || empty($fg['age_due']) && empty($fg['hazard_rules'])
         ), 'id');
         if (!empty($plFgIds)) {
             $placeholders = implode(',', array_fill(0, count($plFgIds), '?'));
@@ -1442,6 +1598,8 @@ class BulkPublishController
         // with "Auto-run Bulk SDS Publish after every CMS sync" ticked.
         $ageMonths = self::maxSheetAgeMonths($db);
         $age       = self::ageReport($eligibility, $resaleEligibility, $companyPhoneError, $rmPlPlan);
+        // Global hazard rules (migration 078): what a rule change brings, holds or defers.
+        $hazardRules = self::hazardRuleReport($eligibility, $companyPhoneError);
         $autoRow   = $db->fetch("SELECT `value` FROM settings WHERE `key` = 'cms_sync.auto_bulk_publish'");
         $cmsRow    = $db->fetch("SELECT `value` FROM settings WHERE `key` = 'cms_sync.enabled'");
 
@@ -1466,6 +1624,11 @@ class BulkPublishController
             'ageMonths'           => $ageMonths,
             'agePeriod'           => self::agePeriodLabel($ageMonths),
             'age'                 => $age,
+            'hazardRules'         => $hazardRules,
+            'hazardRuleCount'     => count($hazardRules['due']),
+            'hazardRuleList'      => array_slice($hazardRules['due'], 0, 200),
+            'hazardRulesAvailable' => \SDS\Services\GlobalHazardRuleStore::available($db),
+            'ruleCap'             => self::maxRuleRepublishPerRun($db),
             'autoBulkPublish'     => $autoRow === null || (string) $autoRow['value'] !== '0',
             'cmsSyncEnabled'      => $cmsRow === null || (string) $cmsRow['value'] !== '0',   // as cron/cms-sync.php reads it
         ]);
@@ -1506,6 +1669,16 @@ class BulkPublishController
      * with the reason), retry (failed recently), unshipped (count) and frozen
      * private-label documents (ageReport()).
      *
+     * Global hazard rules (2026-12-22, migration 078; not in upstream mode): a
+     * fresh FG whose current version carries another rule outcome than the
+     * active rules give it now (GlobalHazardRuleStaleness::decide()) is
+     * 'eligible' with 'hazard_rules' => the change, 'first_published_at' and
+     * 'current_version', after the other eligible FGs, at most
+     * maxRuleRepublishPerRun() per run; one whose new version failed in the
+     * last AGE_RETRY_HOURS hours is held. 'hazard_rules' (only when there was
+     * something to check) reports halted, unchecked, unreadable, retry,
+     * deferred and cap (hazardRuleReport()).
+     *
      * $withUpstreamRms (TSCA Review, 2026-10-21) adds 'upstream_rms': for
      * every candidate finished good, the raw material ids whose data its
      * sheet carries — Rule 1's set plus raw-material lines the walker
@@ -1518,13 +1691,17 @@ class BulkPublishController
      *               blocked:    array<int,array{id:int,product_code:string}>,
      *               incomplete: array<int,array{id:int,product_code:string,version:int,missing:string[]}>,
      *               upstream_rms?: array<int,int[]>,
-     *               age?: array{cutoff:string, due:array, blocked:array, retry:array, unshipped:int, frozen:array}}
+     *               age?: array{cutoff:string, due:array, blocked:array, retry:array, unshipped:int, frozen:array},
+     *               hazard_rules?: array{halted:?string, unchecked:int, unreadable:int, retry:array, deferred:int, cap:int}}
      */
     public static function computeEligibleFinishedGoods(Database $db, bool $withUpstreamRms = false, ?array $reviewedRms = null): array
     {
-        // All active FGs with a current formula — the candidate set.
+        // All active FGs with a current formula — the candidate set. The
+        // description and hazard override columns are what the global hazard
+        // rules are replayed on (GlobalHazardRuleStaleness::decide()).
         $fgs = $db->fetchAll(
-            "SELECT fg.id, fg.product_code, fg.updated_at AS fg_updated_at, f.id AS formula_id, f.created_at
+            "SELECT fg.id, fg.product_code, fg.updated_at AS fg_updated_at, f.id AS formula_id, f.created_at,
+                    fg.description, fg.hazard_override_mode, fg.hazard_override_json
              FROM finished_goods fg
              INNER JOIN formulas f ON f.finished_good_id = fg.id AND f.is_current = 1
              WHERE fg.is_active = 1
@@ -1628,6 +1805,28 @@ class BulkPublishController
         // mode (send holds, TSCA scope, the 2am lists) stays as it was.
         $ageCtx = self::ageContext($withUpstreamRms ? null : self::ageCutoff(time(), self::maxSheetAgeMonths($db)));
         $rule1  = [];   // finished good id => true: blocked by Rule 1 (the age list's reason)
+
+        // Global hazard rules (2026-12-22, migration 078): full mode only, so
+        // the upstream mode (send holds, TSCA scope, the 2am lists) never
+        // sees a rule. null = nothing to check (no rule and no recorded rule
+        // outcome, or before 078): the plan is exactly what it was before.
+        $ruleCtx     = null;
+        $ruleEntries = [];   // fresh products a rule change brings, in product-code order
+        if (!$withUpstreamRms) {
+            $curVer = [];
+            foreach ($fgs as $c) {
+                $v = self::currentVersion($versionsByFg[(int) $c['id']] ?? [], $languages);
+                if ($v > 0) {
+                    $curVer[(int) $c['id']] = $v;
+                }
+            }
+            $ruleCtx = \SDS\Services\GlobalHazardRuleStaleness::context(
+                $db,
+                $curVer,
+                \SDS\Services\GlobalHazardRuleStaleness::REFRESH_PER_RUN,
+                \SDS\Services\GlobalHazardRuleStaleness::refreshDeadline()
+            );
+        }
 
         // RM code lookup — re-check ingredients that were stored as raw
         // materials but actually match a finished good (with pack extension).
@@ -1754,6 +1953,34 @@ class BulkPublishController
                 if ($withUpstreamRms) {
                     continue;   // TSCA hold mode: 'incomplete' is not used
                 }
+                // Global hazard rules (migration 078): a fresh product whose
+                // current version carries another rule outcome than the active
+                // rules give it now gets a new version (before the completion
+                // check, so a version is never completed with another outcome;
+                // before the age check: one new version, with the rule change
+                // summary). Its new version failed in the last 24 hours: held
+                // (as the 2-year republish), then the checks below as before.
+                if ($ruleCtx !== null) {
+                    $curV   = self::currentVersion($byLang, $languages);
+                    $change = \SDS\Services\GlobalHazardRuleStaleness::decide(
+                        $ruleCtx,
+                        $fg + ['printed_code' => sds_pack_code((string) $fg['product_code'])],
+                        $curV
+                    );
+                    if ($change !== null) {
+                        $ruleInfo = ['hazard_rules' => $change, 'first_published_at' => $lastPub, 'current_version' => $curV];
+                        $ruleCtx['failures'] ??= self::recentPublishFailures($db, \SDS\Services\PublishClock::nowUtc(time() - self::AGE_RETRY_HOURS * 3600));
+                        $failure = self::ageRetryFailure(
+                            $ruleCtx['failures'][strtoupper(trim((string) $fg['product_code']))] ?? [],
+                            self::missingLanguages($byLang, $languages)['missing'] ?? []
+                        );
+                        if ($failure === null) {
+                            $ruleEntries[] = $entry + $ruleInfo;
+                            continue;
+                        }
+                        $ruleCtx['retry'][] = $entry + $ruleInfo + ['change' => $change['change'], 'failed_at' => $failure['failed_at'], 'reason' => $failure['message']];
+                    }
+                }
                 // 2-year republish: a fresh product whose current version was
                 // first published on or before the cutoff gets a new version
                 // (not a completion: that would leave its first sheet, and so
@@ -1780,6 +2007,20 @@ class BulkPublishController
             }
 
             $eligible[] = $entry;
+        }
+
+        // Global hazard rules: the products a rule change brings go after the
+        // others, at most maxRuleRepublishPerRun() per run (Admin Settings,
+        // 0 = no limit); the rest wait for the next runs (those republished
+        // no longer differ, so each run takes the next ones). Rule 3 below
+        // applies to them as to any other.
+        $ruleDeferred = 0;
+        $ruleCap      = 0;
+        if ($ruleEntries !== []) {
+            $ruleCap = self::maxRuleRepublishPerRun($db);
+            [$ruleNow, $ruleLater] = self::applyRuleCap($ruleEntries, $ruleCap);
+            $eligible     = array_merge($eligible, $ruleNow);
+            $ruleDeferred = count($ruleLater);
         }
 
         // ── Rule 3: upstream FG components must be published or eligible ──
@@ -1876,7 +2117,16 @@ class BulkPublishController
 
         return ['eligible' => $eligible, 'blocked' => $blocked, 'incomplete' => $incomplete]
             + ($withUpstreamRms ? ['upstream_rms' => $upstreamByFg] : [])
-            + ($ageCtx['cutoff'] !== null ? ['age' => self::ageResult($ageCtx, $eligible)] : []);
+            + ($ageCtx['cutoff'] !== null ? ['age' => self::ageResult($ageCtx, $eligible)] : [])
+            // Global hazard rules (hazardRuleReport()): only when there was something to check.
+            + ($ruleCtx !== null ? ['hazard_rules' => [
+                'halted'     => $ruleCtx['halted'] ?? null,
+                'unchecked'  => (int) ($ruleCtx['unchecked'] ?? 0),
+                'unreadable' => (int) ($ruleCtx['unreadable'] ?? 0),
+                'retry'      => $ruleCtx['retry'] ?? [],
+                'deferred'   => $ruleDeferred,
+                'cap'        => $ruleCap,
+            ]] : []);
     }
 
     /**
@@ -2479,6 +2729,12 @@ class BulkPublishController
      * even its private-label items: its base sheet is not written, so it would
      * still be due next hour and its private labels would be republished
      * every hour.
+     *
+     * Global hazard rules (2026-12-22, migration 078): the items of a
+     * finished good a rule change brings ('hazard_rules' entry) carry
+     * 'hazard_rules' => true (RULE_CHANGE_SUMMARY on its base and alias
+     * sheets, and after the other products in each language pass). With a
+     * blank company phone it emits nothing either, for the same reason.
      */
     public static function buildWorkItems(
         Database $db,
@@ -2501,6 +2757,10 @@ class BulkPublishController
             if ($companyPhoneError !== null && !empty($fg['age_due'])) {
                 continue;   // 2-year republish waits for the company phone (no hourly private-label loop)
             }
+            if ($companyPhoneError !== null && !empty($fg['hazard_rules'])) {
+                continue;   // so does a global hazard rule change (migration 078): same loop otherwise
+            }
+            $firstItem = count($workItems);
             $age     = !empty($fg['age_due']) ? ['age_due' => true] : [];
             $aliases = $companyPhoneError !== null ? [] : self::deduplicateAliasesByBaseCode($db->fetchAll(
                 "SELECT id, customer_code, description, internal_code_base FROM aliases WHERE internal_code_base = ? ORDER BY customer_code",
@@ -2555,6 +2815,21 @@ class BulkPublishController
                 : 'Publish the base SDS for ' . $fg['product_code'] . ' first: it has no published version and the blank company emergency phone stops this run from publishing one';
             foreach (\SDS\Models\PrivateLabelItem::forFinishedGood((int) $fg['id'], true) as $pli) {
                 $workItems[] = self::privateLabelWorkItem($fg, $pli, $plSourceVersion, $plError) + $age;
+            }
+
+            // Global hazard rules (migration 078): every item of a product a
+            // rule change brings says so: the base and alias sheets' change
+            // summary and audit data (the worker), and the order inside each
+            // language pass (planWorkerBatches(): after the other products).
+            // Private label documents keep their change summary. Each also
+            // carries the current version the planner saw ('rule_from_version'):
+            // the worker skips them all when a rule edited during the run gives
+            // the product that version's outcome again (ruleChangeGone()).
+            if (!empty($fg['hazard_rules'])) {
+                for ($i = $firstItem, $n = count($workItems); $i < $n; $i++) {
+                    $workItems[$i]['hazard_rules'] = true;
+                    $workItems[$i]['rule_from_version'] = (int) ($fg['current_version'] ?? 0);
+                }
             }
         }
 
@@ -2639,7 +2914,9 @@ class BulkPublishController
      *    (including items never published, as a normal run would emit them).
      * Items carry 'completion' => true (counted in the runner's log), and
      * 'age_due' => true when the version is a 2-year republish (a finished
-     * good whose version's first sheet has AGE_CHANGE_SUMMARY).
+     * good whose version's first sheet has AGE_CHANGE_SUMMARY), and
+     * 'hazard_rules' => true when it is a global hazard rule republish
+     * (RULE_CHANGE_SUMMARY, migration 078).
      */
     private static function completionItems(Database $db, array $entry, bool $isResale, array $languages): array
     {
@@ -2664,7 +2941,8 @@ class BulkPublishController
         // version says so too ('age_due': change summary and audit data), read
         // from the version's first sheet. Resale sheets all carry the resale
         // change summary, so a resale completion stays plain.
-        $age = [];
+        $age  = [];
+        $rule = false;   // the same for a stopped global hazard rule run (RULE_CHANGE_SUMMARY, migration 078)
         if (!$isResale) {
             $firstSheet = $db->fetch(
                 "SELECT change_summary FROM sds_versions WHERE {$srcSql} AND version = ? AND status = 'published' ORDER BY published_at ASC, id ASC LIMIT 1",
@@ -2673,6 +2951,7 @@ class BulkPublishController
             if ((string) ($firstSheet['change_summary'] ?? '') === self::AGE_CHANGE_SUMMARY) {
                 $age = ['age_due' => true];
             }
+            $rule = (string) ($firstSheet['change_summary'] ?? '') === self::RULE_CHANGE_SUMMARY;
         }
 
         $items = [];
@@ -2751,6 +3030,12 @@ class BulkPublishController
                     $items[] = self::privateLabelWorkItem(['id' => $srcId, 'product_code' => $code], $pli, $version, null)
                         + ['completion' => true] + $age;
                 }
+            }
+        }
+
+        if ($rule) {
+            foreach ($items as $i => $item) {
+                $items[$i]['hazard_rules'] = true;
             }
         }
 

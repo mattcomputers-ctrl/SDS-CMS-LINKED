@@ -107,6 +107,7 @@ return [
         'missing_threshold_pct'  => 1.0,     // Block if constituent >= this % lacks data
         'publish_workers'        => 0,       // 0 = auto (one per CPU core, 4 to 16); set >0 to override
         'max_sheet_age_months'   => 24,      // 2-year republish: months (0 = off); Admin Settings overrides
+        'max_rule_republish_per_run' => 500, // global hazard rules: finished goods republished per bulk run (0 = no limit); Admin Settings overrides
         // Pack sizes a product code or alias can end in: left off the SDS, its
         // file names and a resale item's GHS label (UV49-9800-50 prints
         // UV49-9800). Admin Settings ("Pack extensions", seeded by migration

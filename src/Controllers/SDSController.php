@@ -711,6 +711,15 @@ class SDSController
                 $publishedVersions[] = strtoupper($lang);
             }
 
+            // Global hazard rules (2026-12-22, migration 078): what this base
+            // version was generated with, for bulk publish's rule check. A
+            // cache (re-read from the snapshot when missing): never fails the publish.
+            try {
+                \SDS\Services\GlobalHazardRuleState::recordPublish($db, (int) $finished_good_id, $nextVersion, $baseData['globalHazardRules'] ?? null);
+            } catch (\Throwable $e) {
+                error_log('SDSController::publish: global hazard rule state: ' . $e->getMessage());
+            }
+
             // Publish alias SDS documents
             $aliasCount = $this->publishAliases(
                 $fg, $langData, $changeSummary, $now, $db

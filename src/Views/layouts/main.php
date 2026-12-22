@@ -95,11 +95,14 @@
                     <?php endif; ?>
 
                     <!-- Regulatory Data — chemistry & compliance reference tables -->
-                    <?php if (can_read('cas_determinations') || can_read('exempt_vocs') || can_read('prop65_list') || can_read('hap_list') || can_read('tsca_list') || can_read('rcra_list') || can_read('sara313') || can_read('snur_list') || can_read('pictograms') || can_read('federal_data')): ?>
+                    <?php if (can_read('cas_determinations') || can_read('global_hazard_rules') || can_read('exempt_vocs') || can_read('prop65_list') || can_read('hap_list') || can_read('tsca_list') || can_read('rcra_list') || can_read('sara313') || can_read('snur_list') || can_read('pictograms') || can_read('federal_data')): ?>
                     <li class="sidebar-section-label">Regulatory Data</li>
                     <?php endif; ?>
                     <?php if (can_read('cas_determinations')): ?>
                     <li><a href="/determinations" class="<?= str_starts_with($_SERVER['REQUEST_URI'] ?? '', '/determinations') ? 'active' : '' ?>"><span class="menu-icon">&#128300;</span> CAS Determinations</a></li>
+                    <?php endif; ?>
+                    <?php if (can_read('global_hazard_rules')): // 2026-12-22, migration 078 ?>
+                    <li><a href="/global-hazard-rules" class="<?= str_starts_with($_SERVER['REQUEST_URI'] ?? '', '/global-hazard-rules') ? 'active' : '' ?>"><span class="menu-icon">&#128737;</span> Global Hazard Rules</a></li>
                     <?php endif; ?>
                     <?php if (can_read('exempt_vocs')): ?>
                     <li><a href="/exempt-vocs" class="<?= str_starts_with($_SERVER['REQUEST_URI'] ?? '', '/exempt-vocs') ? 'active' : '' ?>"><span class="menu-icon">&#127811;</span> Exempt VOC Library</a></li>

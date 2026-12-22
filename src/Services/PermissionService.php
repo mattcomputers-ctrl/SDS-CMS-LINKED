@@ -41,6 +41,9 @@ class PermissionService
         'sds'                => 'SDS Generation',
         'cas_determinations' => 'CAS Determinations',
         'hazard_override'    => 'FG Hazard Override (competent person only)',
+        // Regulatory Data > Global Hazard Rules (2026-12-22, migration 078): read = see the rules
+        // and previews; full = add, edit, activate, reorder and delete them.
+        'global_hazard_rules' => 'Global Hazard Rules (competent person)',
         'bulk_publish'       => 'Bulk SDS Publish',
         'bulk_export'        => 'Bulk SDS Export',
         'exempt_vocs'        => 'Exempt VOC Library',

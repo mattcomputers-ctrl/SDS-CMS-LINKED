@@ -42,8 +42,20 @@ class AuditService
         ]);
     }
 
+    /** Form plumbing that is never entity data (any other key starting with "_" is skipped too). */
+    private const INTERNAL_KEYS = ['_csrf_token', 'expected_updated_at'];
+
     /**
      * Compute a diff between an old and new version of an entity.
+     *
+     * Scalars compare as strings, as they always have (null = '', 1 = '1').
+     * When either side is an array (a POST list such as component_code[] or
+     * pct[]), both sides compare by their JSON form, scalars inside taken as
+     * strings; a JSON string on the other side (a stored _json column) is
+     * decoded first, so an unchanged list is not a change, and null or ''
+     * equals an empty list. A decoded side is recorded decoded. Keys of $new
+     * that are form plumbing (_csrf_token, expected_updated_at, anything
+     * starting with "_") are never compared or recorded.
      *
      * @param  array $old  Original values
      * @param  array $new  Updated values
@@ -53,8 +65,18 @@ class AuditService
     {
         $changes = [];
         foreach ($new as $key => $newVal) {
+            if (self::isInternalKey((string) $key)) {
+                continue;
+            }
             $oldVal = $old[$key] ?? null;
-            if ((string) $oldVal !== (string) $newVal) {
+            if (is_array($oldVal) || is_array($newVal)) {
+                $oldVal = self::decodeJsonArray($oldVal);
+                $newVal = self::decodeJsonArray($newVal);
+                $same   = self::arrayForm($oldVal) === self::arrayForm($newVal);
+            } else {
+                $same = (string) $oldVal === (string) $newVal;
+            }
+            if (!$same) {
                 $changes[$key] = [
                     'old' => $oldVal,
                     'new' => $newVal,
@@ -62,6 +84,51 @@ class AuditService
             }
         }
         return $changes;
+    }
+
+    private static function isInternalKey(string $key): bool
+    {
+        return str_starts_with($key, '_') || in_array($key, self::INTERNAL_KEYS, true);
+    }
+
+    /** A string holding a JSON array or object, decoded; anything else as it is. */
+    private static function decodeJsonArray(mixed $value): mixed
+    {
+        if (!is_string($value)) {
+            return $value;
+        }
+        $trimmed = ltrim($value);
+        if ($trimmed === '' || ($trimmed[0] !== '[' && $trimmed[0] !== '{')) {
+            return $value;
+        }
+        $decoded = json_decode($value, true);
+        return is_array($decoded) ? $decoded : $value;
+    }
+
+    /** Comparison form when one side is an array: null and '' are an empty list. */
+    private static function arrayForm(mixed $value): string
+    {
+        if ($value === null || $value === '') {
+            $value = [];
+        }
+        if (!is_array($value)) {
+            return 's:' . (string) $value;
+        }
+        // serialize(), not json_encode(): exact for any string (json_encode fails on invalid UTF-8).
+        return 'a:' . serialize(self::stringLeaves($value));
+    }
+
+    /** Every scalar in a nested array as a string (null = ''), as the scalar comparison sees them. */
+    private static function stringLeaves(array $value): array
+    {
+        foreach ($value as $k => $v) {
+            if (is_array($v)) {
+                $value[$k] = self::stringLeaves($v);
+            } elseif ($v === null || is_scalar($v)) {
+                $value[$k] = (string) $v;
+            }
+        }
+        return $value;
     }
 
     /**

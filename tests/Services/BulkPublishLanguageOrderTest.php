@@ -268,7 +268,9 @@ check(BP::aliasesIncomplete($aliasCut, $since, $languages), 'run stopped in the 
 $runV = 0;
 check(BP::aliasMissingLanguages($aliasCut[2], $since, $languages, $runV) === ['fr'] && $runV === 3, 'the alias needs French at the version the run gave it (v3)', [$runV]);
 $aliasNew = [3 => ['en' => $a(2, '2026-09-01 00:00:00'), 'es' => $a(2, '2026-09-01 00:00:00'), 'fr' => $a(2, '2026-09-01 00:00:00'), 'de' => $a(2, '2026-09-01 00:00:00')]];
-check(!BP::aliasesIncomplete($aliasNew, $since, $languages), 'alias with no sheet from the run (added later): left to on-demand alias publishing');
+check(!BP::aliasesIncomplete($aliasNew, $since, $languages), 'alias with no sheet from the run: no missing language at a run version');
+// 2026-12-22: its older sheets are left behind: published again at its next number (AliasCatchUpTest).
+check(BP::aliasesBehind($aliasNew, $since) === [3] && BP::aliasesBehind([3 => []], $since) === [], '... it is left behind and caught up (aliasesBehind()); one with no sheet at all stays on demand');
 // Older parallel runs wrote an alias's English a second before the base's first
 // sheet, all at the same version: complete (judged by version, not time).
 $aliasParallel = [4 => ['en' => $a(2, '2026-10-19 07:59:59'), 'es' => $a(2, '2026-10-19 08:00:01'), 'fr' => $a(2, '2026-10-19 08:00:00'), 'de' => $a(2, '2026-10-19 08:00:02')]];
@@ -339,7 +341,8 @@ check(str_contains($cms, "require __DIR__ . '/bulk-publish.php';"), 'hourly CMS 
 $bp = $src('src/Controllers/BulkPublishController.php');
 check(substr_count($bp, "'incomplete' => \$incomplete") === 2, 'FG and resale eligibility both return incomplete entries');
 check(substr_count($bp, '$gap = self::missingLanguages(') === 2, 'missing languages checked only for fresh sources (FG and resale)');
-check(str_contains($bp, 'array_filter($incomplete, function (array $entry) use ($fgToFormulaId, $walk, $lastPublishedByFg, $eligibleIds)'), 'missing-language completion keeps Rule 3 (upstream FG components)');
+check(str_contains($bp, '$componentsReady = function (array $entry) use ($fgToFormulaId, $walk, $lastPublishedByFg, $eligibleIds)')
+    && str_contains($bp, '$incomplete  = array_values(array_filter($incomplete, $componentsReady));'), 'missing-language completion keeps Rule 3 (upstream FG components)');
 check(str_contains($bp, 'array_push($workItems, ...self::completionItems($db, $fg, false, $languages));') && str_contains($bp, 'if ($companyPhoneError === null) {'), 'completion items built, not with a blank company phone');
 check(str_contains($bp, "'publishOrder'        => self::publishLanguageOrder(\$languages),"), 'bulk page shows the publish order');
 $wk = $src('scripts/publish-worker.php');

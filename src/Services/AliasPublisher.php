@@ -795,4 +795,147 @@ final class AliasPublisher
         $base = App::basePath() . '/';
         return array_filter($rows, static fn(array $r): bool => is_file($base . ltrim((string) $r['pdf_path'], '/')));
     }
+
+    /* ------------------------------------------------------------------
+     *  Alias SDSs a hand publish did not write (owner, 2026-12-22)
+     *
+     *  The SDS page and SDS Update Required publish the base SDS first and
+     *  then each alias group. A group that fails (its PDF, an error) no
+     *  longer stops the others or hides: the publish says which alias SDSs
+     *  were not written, and what publishes them.
+     * ----------------------------------------------------------------*/
+
+    /** Names of the sheet languages in messages; another code is shown upper case. */
+    public const LANGUAGE_NAMES = ['en' => 'English', 'es' => 'Spanish', 'fr' => 'French', 'de' => 'German'];
+
+    /**
+     * One alias group a hand publish did not fully write: the code its sheet
+     * prints, the languages not written ($missing) and 'bulk': bulk publish
+     * catches them up once it may complete the product (withBulkBlock()
+     * says when it cannot yet). True when it wrote some languages (the rest
+     * are completed at that version: BulkPublishController::
+     * aliasesIncomplete()) or the group already has a published sheet from
+     * $source (its older sheet is left behind and published again at its
+     * next number: BulkPublishController::aliasesBehind()). False for a
+     * group never published from this product: it is published when it is
+     * first sent (ensurePublished()). $groupIds: the group's alias ids when
+     * the caller has them (nextWrite()['ids']). One query; never throws.
+     *
+     * @param list<string> $missing
+     * @param list<int>|null $groupIds
+     * @param array{fg:?int, rm:?int}|null $source
+     * @return array{code: string, languages: list<string>, bulk: bool}
+     */
+    public static function unwrittenGroup(array $alias, array $missing, bool $wroteSome, ?array $groupIds, Database $db, ?array $source): array
+    {
+        $bulk = $wroteSome;
+        if (!$bulk) {
+            try {
+                $ids = $groupIds ?? array_map(static fn(array $r): int => (int) $r['id'], self::group($alias, $db));
+                [$srcSql, $srcArgs] = self::sourceSql($source);
+                $bulk = $ids !== [] && $db->fetch(
+                    "SELECT 1 AS x FROM sds_versions
+                      WHERE alias_id IN (" . implode(',', array_fill(0, count($ids), '?')) . ") AND status = 'published' AND is_deleted = 0 AND {$srcSql}
+                      LIMIT 1",
+                    array_merge($ids, $srcArgs)
+                ) !== null;
+            } catch (\Throwable $e) {
+                $bulk = true;   // not known: listed with the others
+            }
+        }
+        // A dedupeRows() row already carries the printed code (its customer_code).
+        $code = isset($alias['member_code']) ? (string) $alias['customer_code'] : self::printedCode($alias);
+        return ['code' => $code, 'languages' => array_values(array_map('strval', $missing)), 'bulk' => $bulk];
+    }
+
+    /**
+     * Owner, 2026-12-22: the unwrittenGroup() entries of one source's hand
+     * publish, each 'bulk' entry with 'blocked' set when bulk publish cannot
+     * catch it up yet: the reason (BulkPublishController::
+     * aliasCatchUpBlock(): the hand publishers have no review gate, so the
+     * product may be one bulk publish never completes), '' when that could
+     * not be checked. Unchanged when bulk publish may complete the source.
+     * Asks only when an entry has 'bulk'; $cache: aliasCatchUpBlock()'s, for
+     * a caller with several products. Never throws.
+     *
+     * @param list<array{code: string, languages: list<string>, bulk: bool}> $groups
+     * @param array{fg:?int, rm:?int} $source
+     * @return list<array{code: string, languages: list<string>, bulk: bool, blocked?: string}>
+     */
+    public static function withBulkBlock(array $groups, Database $db, array $source, ?array &$cache = null): array
+    {
+        if (array_filter($groups, static fn (array $g): bool => !empty($g['bulk'])) === []) {
+            return $groups;
+        }
+        try {
+            $why = \SDS\Controllers\BulkPublishController::aliasCatchUpBlock($db, $source, $cache);
+        } catch (\Throwable $e) {
+            error_log('AliasPublisher::withBulkBlock: ' . $e->getMessage());
+            $why = '';   // not known: the product is to be published again
+        }
+        if ($why === null) {
+            return $groups;
+        }
+        foreach ($groups as $i => $g) {
+            if (!empty($g['bulk'])) {
+                $groups[$i]['blocked'] = $why;
+            }
+        }
+        return $groups;
+    }
+
+    /**
+     * Pure: the warning a hand publish shows for its unwrittenGroup()
+     * entries, null when there are none: "These alias SDSs were not
+     * published and the next bulk publish will publish them: ACME-CY1
+     * (Spanish, French), BETA-4410 (all languages)."; for entries
+     * withBulkBlock() marked 'blocked' (2026-12-22), "These alias SDSs were
+     * not published and bulk publish cannot publish them yet (REASON):
+     * DELTA-1 (all languages). Publish the product again once that is
+     * fixed." (reason not known: "These alias SDSs were not published: ...
+     * Publish the product again to write them."); and, for groups never
+     * published from the product, "These alias SDSs were not published and
+     * will be published when they are first sent: GAMMA-1." Languages in
+     * the configured order ($languages), by name.
+     *
+     * @param list<array{code: string, languages: list<string>, bulk: bool, blocked?: string}> $groups
+     * @param list<string> $languages the configured languages
+     */
+    public static function notPublishedWarning(array $groups, array $languages): ?string
+    {
+        $bulk    = [];
+        $blocked = [];   // reason ('' = not known) => entries
+        $first   = [];
+        foreach ($groups as $g) {
+            $missing = array_map(static fn($l): string => strtolower((string) $l), (array) ($g['languages'] ?? []));
+            $named   = [];
+            foreach ($languages as $l) {
+                if (in_array(strtolower((string) $l), $missing, true)) {
+                    $named[] = self::LANGUAGE_NAMES[strtolower((string) $l)] ?? strtoupper((string) $l);
+                }
+            }
+            $which = ($named === [] || count($named) >= count($languages)) ? 'all languages' : implode(', ', $named);
+            if (!empty($g['bulk']) && isset($g['blocked'])) {
+                $blocked[(string) $g['blocked']][] = (string) $g['code'] . ' (' . $which . ')';
+            } elseif (!empty($g['bulk'])) {
+                $bulk[] = (string) $g['code'] . ' (' . $which . ')';
+            } else {
+                $first[] = (string) $g['code'];
+            }
+        }
+        $out = [];
+        if ($bulk !== []) {
+            $out[] = 'These alias SDSs were not published and the next bulk publish will publish them: ' . implode(', ', $bulk) . '.';
+        }
+        foreach ($blocked as $why => $list) {
+            $out[] = (string) $why === ''
+                ? 'These alias SDSs were not published: ' . implode(', ', $list) . '. Publish the product again to write them.'
+                : 'These alias SDSs were not published and bulk publish cannot publish them yet (' . $why . '): ' . implode(', ', $list)
+                    . '. Publish the product again once that is fixed.';
+        }
+        if ($first !== []) {
+            $out[] = 'These alias SDSs were not published and will be published when they are first sent: ' . implode(', ', $first) . '.';
+        }
+        return $out === [] ? null : implode(' ', $out);
+    }
 }

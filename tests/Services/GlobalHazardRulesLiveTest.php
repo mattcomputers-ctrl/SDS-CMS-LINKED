@@ -29,7 +29,11 @@
  *     eligible products, never the others; work items carry hazard_rules
  *     (base, alias, private label), none with a blank company phone; a
  *     failure in the last 24 hours holds it; published with the rules,
- *     nothing; a stopped rule run is completed carrying hazard_rules; a
+ *     nothing; an alias group whose new-version sheets are deleted (only its
+ *     older sheet left) brings the product back as 'incomplete' and is
+ *     published in every language at its next number with hazard_rules
+ *     (2026-12-22; held after its own failure, nothing once written); a
+ *     stopped rule run is completed carrying hazard_rules; a
  *     deactivated rule makes it "removes ..."; the worker's ruleChangeGone()
  *     skips those items once the rule is switched back on before they run;
  *     the state read back from the
@@ -55,7 +59,15 @@
  *     results (gets it, Replace override, not published, could not be
  *     checked) and the D4 "Upgrades" bucket, the finished-good panel, and an
  *     activated draft reaching generation; the previews write no SDS
- *     version, private label document or trace.
+ *     version, private label document or trace. Aliases (2026-12-22): the
+ *     preview rows, the Excel column, "Republished with them" (only the
+ *     products the next runs republish) and the finished-good panel list
+ *     the codes the alias SDSs print, read by internal base;
+ *   - alias catch-up after a hand publish (2026-12-22): BulkPublishController::
+ *     aliasCatchUpBlock() is null for a reviewed product, gives the reason
+ *     for Rule 1, an inactive product and a fresh product whose component
+ *     is neither published nor publishable (upstream 'components_waiting'),
+ *     and for a raw material that is no resale candidate.
  *
  * Run:
  *   sudo -u www-data php tests/Services/GlobalHazardRulesLiveTest.php
@@ -401,6 +413,53 @@ try {
     $ctx = Stale::context($db, [$ids['ZZGHR1'] => 2], 0);
     check(($ctx['state'][$ids['ZZGHR1']]['signature'] ?? null) === 'add=Eye Irritation - Category 2B' && empty($ctx['state'][$ids['ZZGHR1']]['mixed']), 'state: v2, the rule outcome, not mixed');
 
+    // Alias SDSs left behind (owner, 2026-12-22: "It should also apply to all aliases of the items that are
+    // impacted."). ZZGHRA1 had v1 from ZZGHR1's v1 (no rule) and got v2 with the rule; its v2 sheets are then
+    // deleted (as if every language had failed), so only the older sheet remains.
+    $aliasSheets = static function (int $version, string $at, string $summary) use ($db, $languages, $ids, $alias): array {
+        $out = [];
+        foreach ($languages as $lang) {
+            $out[] = (int) $db->insert('sds_versions', ['finished_good_id' => $ids['ZZGHR1'], 'alias_id' => $alias, 'language' => $lang, 'version' => $version,
+                'status' => 'published', 'effective_date' => substr($at, 0, 10), 'published_at' => $at, 'change_summary' => $summary,
+                'pdf_path' => 'public/generated-pdfs/ZZGHRA1_v' . $version . sds_language_suffix($lang) . '.pdf']);
+        }
+        return $out;
+    };
+    $aliasSheets(1, $now, 'Bulk publish');
+    $aliasV2 = $aliasSheets(2, gmdate('Y-m-d H:i:s', time() + 6), BP::RULE_CHANGE_SUMMARY);
+    check(!isset($byCode($mine($plan()['incomplete']))['ZZGHR1']), 'alias catch-up: the alias has v2 from the rule republish in every language: nothing to do');
+    $db->query('UPDATE sds_versions SET is_deleted = 1 WHERE id IN (' . implode(',', array_fill(0, count($aliasV2), '?')) . ')', $aliasV2);
+    $p   = $plan();
+    $inc = $byCode($mine($p['incomplete']));
+    check(isset($inc['ZZGHR1']) && (int) $inc['ZZGHR1']['version'] === 2 && $inc['ZZGHR1']['missing'] === [] && ($inc['ZZGHR1']['aliases_behind'] ?? null) === ['ZZGHRA1']
+        && !empty($inc['ZZGHR1']['catch_up_only']) && !isset($byCode($mine($p['eligible']))['ZZGHR1']),
+        'alias catch-up: only the older (v1) alias sheet is left: the planner puts ZZGHR1 in incomplete (v2 stays its version), naming ZZGHRA1', $inc['ZZGHR1'] ?? null);
+    $catchLog = BP::aliasCatchUpLogLines(BP::aliasCatchUpReport($p, ['incomplete' => []], null));
+    check(in_array('  ZZGHRA1 (product ZZGHR1)', $catchLog, true), 'alias catch-up: the run log names it', $catchLog);
+    $ci = isset($inc['ZZGHR1']) ? BP::buildWorkItems($db, [], [], $languages, [$inc['ZZGHR1']], []) : [];
+    $ciAlias = array_values(array_filter($ci, static fn ($it) => isset($it['alias_id'])));
+    $ciLangs = array_column($ciAlias, 'language');
+    sort($ciLangs);
+    $wantLangs = $languages;
+    sort($wantLangs);
+    check(count($ci) === count($languages) && $ciAlias === $ci && $ciLangs === $wantLangs
+        && array_unique(array_column($ci, 'version')) === [3] && array_unique(array_column($ci, 'alias_id')) === [$alias]
+        && array_unique(array_column($ci, 'alias_code')) === ['ZZGHRA1'] && !in_array(false, array_map(static fn ($it) => !empty($it['hazard_rules']) && !empty($it['completion']), $ci), true),
+        'alias catch-up: completionItems() emits ZZGHRA1 in every language at its next number (v3, above the deleted v2) with hazard_rules; no base item, no private label item',
+        array_map(static fn ($it) => [$it['type'] ?? 'fg', $it['alias_code'] ?? null, $it['language'], $it['version'], $it['hazard_rules'] ?? null], $ci));
+    // Its publish failed in the last 24 hours: held (listed), not brought in.
+    $db->query("INSERT INTO sds_publish_failures (item_code, language, message, failed_at) VALUES (?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE message = VALUES(message), failed_at = VALUES(failed_at)", ['ZZGHRA1', $first, 'ZZ alias failure', $now]);
+    $p    = $plan();
+    $held = array_values(array_filter($p['alias_catch_up_held'] ?? [], static fn ($h) => ($h['code'] ?? '') === 'ZZGHRA1'));
+    check(!isset($byCode($mine($p['incomplete']))['ZZGHR1']) && count($held) === 1 && $held[0]['product_code'] === 'ZZGHR1' && $held[0]['reason'] === 'ZZ alias failure',
+        'alias catch-up: a failure of ZZGHRA1 in the last 24 hours holds it (listed with the reason; tried again the next day)', $held);
+    $db->query("DELETE FROM sds_publish_failures WHERE item_code = 'ZZGHRA1'");
+    // The worker wrote v3 in every language: nothing the next hour (no loop).
+    $aliasSheets(3, gmdate('Y-m-d H:i:s', time() + 7), BP::RULE_CHANGE_SUMMARY);
+    check(!isset($byCode($mine($plan()['incomplete']))['ZZGHR1']), 'alias catch-up: once v3 is written, nothing is due the next hour (no loop)');
+    $db->query('DELETE FROM sds_versions WHERE alias_id = ?', [$alias]);   // back to no alias sheet for the checks below
+
     // The rule deactivated: removes.
     $db->query('UPDATE global_hazard_rules SET is_active = 0 WHERE id = ?', [$ruleA]);
     $p = $plan();
@@ -593,6 +652,9 @@ try {
     $docCounts = static fn (): array => [(int) $db->fetch('SELECT COUNT(*) AS n FROM sds_versions')['n'], (int) $db->fetch('SELECT COUNT(*) AS n FROM private_label_sds')['n'],
         (int) $db->fetch('SELECT COUNT(*) AS n FROM sds_generation_trace')['n']];
     $docsBefore = $docCounts();
+    // An alias of ZZGHR2 whose internal code carries a pack size (2026-12-22): the preview reads aliases by
+    // their internal base (internal_code_base), as the publishers do.
+    $db->insert('aliases', ['customer_code' => 'ZZGHRA2', 'customer_code_base' => 'ZZGHRA2', 'internal_code' => 'ZZGHR2-5G', 'internal_code_base' => 'ZZGHR2', 'description' => 'ZZ alias varnish']);
     $pv = Preview::build($db, $draftRow, Preview::MODE_ACTIVATE);
     $pvRows = [];
     foreach ($pv['rows'] ?? [] as $r) {
@@ -605,6 +667,27 @@ try {
         && in_array('unknown', $pvRows['ZZGHR1']['buckets'] ?? [], true) && ($pvRows['ZZGHR1']['change'] ?? 'x') === '',
         'preview: ZZGHR3 Replace override, ZZGHR6 not published yet, ZZGHR1 (no snapshot) could not be checked and is never a change',
         [$pvRows['ZZGHR3']['result'] ?? null, $pvRows['ZZGHR6']['buckets'] ?? null, $pvRows['ZZGHR1']['buckets'] ?? null]);
+    // Aliases (2026-12-22): the codes each product's alias SDSs print, from the database.
+    check(($pvRows['ZZGHR1']['aliases'] ?? null) === ['ZZGHRA1'] && ($pvRows['ZZGHR2']['aliases'] ?? null) === ['ZZGHRA2'] && ($pvRows['ZZGHR3']['aliases'] ?? null) === [],
+        'preview: each row lists the codes its alias SDSs print (ZZGHR1: ZZGHRA1; ZZGHR2: ZZGHRA2, by its internal base; ZZGHR3: none)',
+        [$pvRows['ZZGHR1']['aliases'] ?? null, $pvRows['ZZGHR2']['aliases'] ?? null, $pvRows['ZZGHR3']['aliases'] ?? null]);
+    $xl = [];
+    foreach (Preview::exportRows($pv) as $xr) {
+        $xl[(string) $xr[0]] = $xr;
+    }
+    check((Preview::exportHeaders(Preview::MODE_ACTIVATE)[2] ?? '') === 'Aliases' && ($xl['ZZGHR1'][2] ?? null) === 'ZZGHRA1' && ($xl['ZZGHR3'][2] ?? null) === '',
+        'Excel download: the Aliases column has every code (ZZGHR1: ZZGHRA1; ZZGHR3: empty)', [$xl['ZZGHR1'] ?? null, $xl['ZZGHR3'] ?? null]);
+    check(($pvRows['ZZGHR2']['status'] ?? '') === 'next' && (int) ($pv['also']['alias_groups'] ?? 0) >= 1
+        && (int) $pv['also']['alias_groups'] === Preview::aliasGroupsRepublished($pv['rows']),
+        'preview: "Republished with them" counts the alias SDSs of the products the next runs republish (ZZGHR2\'s ZZGHRA2 among them)',
+        [$pvRows['ZZGHR2']['status'] ?? null, $pv['also'] ?? null]);
+    // Only a product the next runs republish brings its alias SDSs and private label items (ZZGHRPL1 on ZZGHR1).
+    $also  = new \ReflectionMethod(Preview::class, 'alsoRepublished');
+    $row1  = ['id' => $ids['ZZGHR1'], 'code' => 'ZZGHR1', 'change' => 'adds Eye Irritation - Category 2B (H320)', 'aliases' => ['ZZGHRA1']];
+    $alsoN = $also->invoke(null, $db, [$row1 + ['status' => 'next']], count($languages));
+    $alsoW = $also->invoke(null, $db, [$row1 + ['status' => 'waiting']], count($languages));
+    check($alsoN['alias_groups'] === 1 && $alsoN['pl_items'] === 1 && $alsoN['frozen'] === [] && $alsoW['alias_groups'] === 0 && $alsoW['pl_items'] === 0,
+        'alsoRepublished(): a product the next runs republish counts its alias group and its private label item; one waiting counts neither', [$alsoN, $alsoW]);
     // D4 in the preview: rule B off, an unsaved Eye 2A draft for ZZGHR5 (published with 2A replacing its H320).
     $db->query('UPDATE global_hazard_rules SET is_active = 0 WHERE id = ?', [$ruleB]);
     $up = R::validateRule(['name' => 'ZZ GHR upgrade', 'classification_key' => 'Eye Irritation - Category 2A',
@@ -649,10 +732,52 @@ try {
     check($lineFor($panel4, 'ZZ Eye irritation default') === 'Exempt: row 1 (code ends with "uv")'
         && $lineFor($panel3, 'ZZ Eye irritation default') === 'Skipped: hazard override in Replace mode',
         'finished-good panel: ZZGHR4UV exempt (row 1), ZZGHR3 skipped for its Replace override', [$panel4, $panel3]);
+    $panel1 = Preview::forFinishedGood($db, \SDS\Models\FinishedGood::findById($ids['ZZGHR1']));
+    $panel2 = Preview::forFinishedGood($db, \SDS\Models\FinishedGood::findById($ids['ZZGHR2']));
+    check(($panel1['aliases'] ?? null) === ['ZZGHRA1'] && ($panel2['aliases'] ?? null) === ['ZZGHRA2'] && ($panel4['aliases'] ?? null) === [],
+        'finished-good panel: the codes its alias SDSs print (ZZGHR1: ZZGHRA1; ZZGHR2: ZZGHRA2, by its internal base; ZZGHR4UV: none)',
+        [$panel1['aliases'] ?? null, $panel2['aliases'] ?? null, $panel4['aliases'] ?? null]);
     $ov = Preview::overview($db, 0);
     check($ov['available'] && $ov['checked'] && $ov['halted'] === null && array_key_exists($ruleA, $ov['applies']) && array_key_exists($ruleB, $ov['applies']),
         'list page overview: counts per active rule', $ov);
     check($docCounts() === $docsBefore, 'the previews, the finished-good panel and the overview write no SDS version, private label document or trace', [$docsBefore, $docCounts()]);
+
+    // ------------------------------------------------------------------
+    // Hand publish (owner, 2026-12-22): the SDS page and SDS Update Required have no review gate, so their alias
+    // warning promises a bulk catch-up only for a product bulk publish may complete (BP::aliasCatchUpBlock()).
+    echo "\nAlias catch-up after a hand publish: may bulk publish complete the product?\n";
+    check(BP::aliasCatchUpBlock($db, ['fg' => $ids['ZZGHR1'], 'rm' => null]) === null, 'ZZGHR1 (reviewed, published): bulk publish may complete it');
+    $rm9 = (int) $db->insert('raw_materials', ['internal_code' => 'ZZGHRRM9', 'supplier_product_name' => 'ZZ NOT REVIEWED', 'physical_state' => 'Liquid']);   // no review, no constituents
+    $ids['ZZGHR9'] = $fg('ZZGHR9', 'ZZ Test Base 9');
+    $db->query('UPDATE formula_lines fl JOIN formulas f ON f.id = fl.formula_id SET fl.raw_material_id = ? WHERE f.finished_good_id = ?', [$rm9, $ids['ZZGHR9']]);
+    check(BP::aliasCatchUpBlock($db, ['fg' => $ids['ZZGHR9'], 'rm' => null]) === BP::ALIAS_CATCH_UP_BLOCK_FG,
+        'ZZGHR9 (a raw material not reviewed, Rule 1): blocked, with the reason');
+    $db->query('UPDATE formula_lines fl JOIN formulas f ON f.id = fl.formula_id SET fl.raw_material_id = ? WHERE f.finished_good_id = ?', [$rmId, $ids['ZZGHR9']]);
+    $db->query('UPDATE finished_goods SET is_active = 0 WHERE id = ?', [$ids['ZZGHR9']]);
+    check(BP::aliasCatchUpBlock($db, ['fg' => $ids['ZZGHR9'], 'rm' => null]) === 'it is inactive or has no current formula', 'ZZGHR9 inactive: never completed by bulk publish');
+    // Rule 3: ZZGHR10 contains ZZGHR9 (inactive, never published) and was just published (fresh). The full mode keeps
+    // it out of 'incomplete', so a left-behind alias of it would wait for ever: 'components_waiting'.
+    $ids['ZZGHR10'] = $fg('ZZGHR10', 'ZZ Test Base 10');
+    $db->query('UPDATE formula_lines fl JOIN formulas f ON f.id = fl.formula_id SET fl.raw_material_id = NULL, fl.finished_good_component_id = ? WHERE f.finished_good_id = ?',
+        [$ids['ZZGHR9'], $ids['ZZGHR10']]);
+    $t10 = gmdate('Y-m-d H:i:s', time() + 8);
+    foreach ($languages as $lang) {
+        $db->insert('sds_versions', ['finished_good_id' => $ids['ZZGHR10'], 'language' => $lang, 'version' => 1, 'status' => 'published',
+            'effective_date' => substr($t10, 0, 10), 'published_at' => $t10, 'change_summary' => 'ZZ hand publish',
+            'pdf_path' => 'public/generated-pdfs/ZZGHR10_v1' . sds_language_suffix($lang) . '.pdf']);
+    }
+    $upPlan = BP::computeEligibleFinishedGoods($db, true);
+    $idsOf  = static fn (array $list): array => array_map('intval', array_column($list, 'id'));
+    check(in_array($ids['ZZGHR10'], $idsOf($upPlan['components_waiting'] ?? []), true) && !in_array($ids['ZZGHR10'], $idsOf($upPlan['blocked']), true)
+        && !in_array($ids['ZZGHR1'], $idsOf($upPlan['components_waiting'] ?? []), true)
+        && BP::aliasCatchUpBlock($db, ['fg' => $ids['ZZGHR10'], 'rm' => null]) === BP::ALIAS_CATCH_UP_BLOCK_FG,
+        'ZZGHR10 (fresh; its component neither published nor publishable, Rule 3): components_waiting, not blocked; blocked for the catch-up',
+        [$idsOf($upPlan['components_waiting'] ?? []), $ids['ZZGHR10']]);
+    // Resale: ZZGHRRM1 is no resale candidate (no alias, no resale SDS); with a resale SDS of its own it is (reviewed, a composition).
+    check(BP::aliasCatchUpBlock($db, ['fg' => null, 'rm' => $rmId]) === BP::ALIAS_CATCH_UP_BLOCK_RESALE, 'resale: a raw material bulk publish does not publish as resale: blocked');
+    $db->insert('sds_versions', ['finished_good_id' => null, 'raw_material_id' => $rmId, 'alias_id' => null, 'language' => $first, 'version' => 1, 'status' => 'published',
+        'effective_date' => substr($t10, 0, 10), 'published_at' => $t10, 'change_summary' => 'ZZ resale by hand', 'pdf_path' => 'public/generated-pdfs/ZZGHRRM1_v1.pdf']);
+    check(BP::aliasCatchUpBlock($db, ['fg' => null, 'rm' => $rmId]) === null, 'resale: with its own resale SDS (reviewed, a composition): bulk publish may complete it');
 } catch (\Throwable $e) {
     check(false, 'no exception: ' . get_class($e) . ': ' . $e->getMessage() . ' @ ' . basename($e->getFile()) . ':' . $e->getLine());
 } finally {

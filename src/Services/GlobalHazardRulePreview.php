@@ -23,7 +23,8 @@ use SDS\Core\Database;
  * review or a component (the planner's blocked set) or was held after a
  * failed republish are told apart, as are products whose text overrides
  * keep their old text, the alias and private label SDSs republished with
- * them and frozen private label items that keep their sheets.
+ * them and frozen private label items that keep their sheets. Each row
+ * lists the codes its alias SDSs print (2026-12-22, withAliases()).
  *
  * Modes: MODE_ACTIVATE (a saved draft: what activating it does),
  * MODE_DEACTIVATE (a saved active rule: what it does now and what
@@ -141,7 +142,11 @@ final class GlobalHazardRulePreview
             $db, PublishClock::nowUtc(time() - BulkPublishController::AGE_RETRY_HOURS * 3600)
         );
         $preview = self::withStatuses($preview, $waiting, $failures, BulkPublishController::maxRuleRepublishPerRun($db));
-        $preview['also'] = self::alsoRepublished($db, $changing, count($languages));
+        // Each product's alias SDSs (2026-12-22): every alias row in one query.
+        $preview = self::withAliases($preview, self::aliasCodesByProduct($db->fetchAll(
+            'SELECT id, customer_code, internal_code_base FROM aliases ORDER BY internal_code_base, customer_code'
+        )));
+        $preview['also'] = self::alsoRepublished($db, $preview['rows'], count($languages));
         return $preview;
     }
 
@@ -330,6 +335,7 @@ final class GlobalHazardRulePreview
                 'overrides'   => $fields,
                 'note'        => self::overridesNote($fields),
                 'buckets'     => $buckets,
+                'aliases'     => [],   // the codes its alias SDSs print (withAliases())
             ];
         }
         ksort($by['exempt']);
@@ -407,11 +413,20 @@ final class GlobalHazardRulePreview
         return (int) ($preview['counts']['gets'] ?? 0) > 0 ? 'gets' : 'all';
     }
 
-    /** Spreadsheet columns of the Excel download of a draft (exportHeaders(); exportRows()). */
-    public const EXPORT_HEADERS = ['Product code', 'Description', 'Outcome', 'Reason', 'Change at the next bulk publish', 'Note'];
+    /**
+     * Spreadsheet columns of the Excel download of a draft (exportHeaders(); exportRows()).
+     * "Aliases" (2026-12-22): every code the product's alias SDSs print, comma-separated.
+     */
+    public const EXPORT_HEADERS = ['Product code', 'Description', 'Aliases', 'Outcome', 'Reason', 'Change at the next bulk publish', 'Note'];
 
     /** Column widths of the Excel download of a draft (exportWidths()). */
-    public const EXPORT_WIDTHS = [18, 40, 22, 60, 50, 60];
+    public const EXPORT_WIDTHS = [18, 40, 30, 22, 60, 50, 60];
+
+    /** Index of the change column in EXPORT_HEADERS (the deactivate mode's extra column follows it). */
+    private const EXPORT_CHANGE_COLUMN = 5;
+
+    /** Alias codes shown per product in the preview table (then "and N more"; the Excel download has all). */
+    public const ALIAS_LIMIT = 6;
 
     /** The extra column of an active rule's preview: the change the next bulk publish makes with the rules as they are now. */
     public const NOW_HEADER = 'Change at the next bulk publish (rules as they are now)';
@@ -430,9 +445,9 @@ final class GlobalHazardRulePreview
     public static function exportHeaders(string $mode): array
     {
         $h = self::EXPORT_HEADERS;
-        $h[4] = self::changeHeader($mode);
+        $h[self::EXPORT_CHANGE_COLUMN] = self::changeHeader($mode);
         if ($mode === self::MODE_DEACTIVATE) {
-            array_splice($h, 5, 0, [self::NOW_HEADER]);
+            array_splice($h, self::EXPORT_CHANGE_COLUMN + 1, 0, [self::NOW_HEADER]);
         }
         return $h;
     }
@@ -442,7 +457,7 @@ final class GlobalHazardRulePreview
     {
         $w = self::EXPORT_WIDTHS;
         if ($mode === self::MODE_DEACTIVATE) {
-            array_splice($w, 5, 0, [50]);
+            array_splice($w, self::EXPORT_CHANGE_COLUMN + 1, 0, [50]);
         }
         return $w;
     }
@@ -456,6 +471,7 @@ final class GlobalHazardRulePreview
             $row = [
                 (string) $r['code'],
                 (string) $r['description'],
+                implode(', ', array_map('strval', (array) ($r['aliases'] ?? []))),
                 (string) $r['outcome'],
                 (string) $r['reason'],
                 (string) $r['change'],
@@ -473,6 +489,83 @@ final class GlobalHazardRulePreview
     public static function exportFileName(int $ruleId, string $date): string
     {
         return 'global-hazard-rule-' . $ruleId . '-preview-' . $date . '.xlsx';
+    }
+
+    /* ==================================================================
+     *  Aliases (owner, 2026-12-22: "It should also apply to all aliases
+     *  of the items that are impacted.")
+     *
+     *  A rule is decided on the product's own code and description; every
+     *  alias (customer code) of the product gets the product's result. Its
+     *  alias SDSs are one per alias group (the alias code without its pack
+     *  size), as bulk publish writes them (buildWorkItems(): the aliases
+     *  whose internal base is the product code, AliasPublisher::dedupeRows()).
+     * ================================================================*/
+
+    /**
+     * Pure: the codes each product's alias SDSs print, per product code
+     * (upper case, trimmed: the aliases' internal_code_base), one per alias
+     * group in the publishers' order. $rows: aliases (id, customer_code,
+     * internal_code_base) ordered by internal_code_base, customer_code, as
+     * one query reads them all.
+     *
+     * @param iterable<array{id?:int|string, customer_code:?string, internal_code_base:?string}> $rows
+     * @return array<string, list<string>>
+     */
+    public static function aliasCodesByProduct(iterable $rows): array
+    {
+        $byBase = [];
+        foreach ($rows as $r) {
+            $base = mb_strtoupper(trim((string) ($r['internal_code_base'] ?? '')));
+            if ($base === '' || trim((string) ($r['customer_code'] ?? '')) === '') {
+                continue;
+            }
+            $byBase[$base][] = $r;
+        }
+        $out = [];
+        foreach ($byBase as $base => $list) {
+            foreach (AliasPublisher::dedupeRows($list) as $group) {
+                $out[$base][] = (string) $group['customer_code'];   // the code its sheet prints (as bulk publish's alias_code)
+            }
+        }
+        return $out;
+    }
+
+    /** Pure: every row's 'aliases' from aliasCodesByProduct(). */
+    public static function withAliases(array $preview, array $byProduct): array
+    {
+        foreach ($preview['rows'] as $i => $r) {
+            $preview['rows'][$i]['aliases'] = $byProduct[mb_strtoupper(trim((string) $r['code']))] ?? [];
+        }
+        return $preview;
+    }
+
+    /** Pure: "A, B, C" or, past $max codes, "A, B, C and 4 more"; '' for none. */
+    public static function aliasText(array $codes, int $max): string
+    {
+        $codes = array_values(array_map('strval', $codes));
+        if ($max <= 0 || count($codes) <= $max) {
+            return implode(', ', $codes);
+        }
+        return implode(', ', array_slice($codes, 0, $max)) . ' and ' . (count($codes) - $max) . ' more';
+    }
+
+    /**
+     * Pure: the alias SDSs (alias groups) the next runs publish with the
+     * products this preview republishes: the rows bulk publish republishes
+     * ('next': a change, not waiting for a review or a component, not held
+     * after a failed republish). Each such product publishes every alias
+     * group (buildWorkItems()).
+     */
+    public static function aliasGroupsRepublished(array $rows): int
+    {
+        $n = 0;
+        foreach ($rows as $r) {
+            if (($r['status'] ?? '') === 'next') {
+                $n += count((array) ($r['aliases'] ?? []));
+            }
+        }
+        return $n;
     }
 
     /* ==================================================================
@@ -565,9 +658,10 @@ final class GlobalHazardRulePreview
      * product never published only scope and exemptions are definite) and
      * the text overrides that keep their text where a rule applies. null
      * when there is nothing to show (before 078, no active rule); 'halted'
-     * when an active rule cannot run. Never throws.
+     * when an active rule cannot run. 'aliases' (2026-12-22): the codes its
+     * alias SDSs print (aliasCodesByProduct()). Never throws.
      *
-     * @return array{halted:?string, lines:list<array{rule:string, text:string, applied:bool}>, overrides:string[], published:bool, known:bool, change:string}|null
+     * @return array{halted:?string, lines:list<array{rule:string, text:string, applied:bool}>, overrides:string[], published:bool, known:bool, change:string, aliases?:list<string>}|null
      */
     public static function forFinishedGood(Database $db, array $fg): ?array
     {
@@ -591,7 +685,13 @@ final class GlobalHazardRulePreview
                 $s = GlobalHazardRuleState::loadOne($db, $id);
             }
             $overrides = self::textOverrides($db, $id)[$id] ?? [];
-            return self::panel($fg, $v, $s, $rules, $overrides);
+            // The codes its alias SDSs print (2026-12-22): they get the product's result.
+            $code    = (string) ($fg['product_code'] ?? '');
+            $aliases = self::aliasCodesByProduct($db->fetchAll(
+                'SELECT id, customer_code, internal_code_base FROM aliases WHERE internal_code_base = ? ORDER BY customer_code',
+                [$code]
+            ))[mb_strtoupper(trim($code))] ?? [];
+            return self::panel($fg, $v, $s, $rules, $overrides) + ['aliases' => $aliases];
         } catch (\Throwable $e) {
             error_log('GlobalHazardRulePreview::forFinishedGood: ' . $e->getMessage());
             return null;
@@ -785,24 +885,31 @@ final class GlobalHazardRulePreview
 
     /**
      * What a republish of the changing products brings with it: alias groups
-     * (one SDS per language each), active private label items that follow
-     * their product, and frozen ones (auto republish off) that keep their
-     * current sheet (listed with a link).
+     * (one SDS per language each) and active private label items that follow
+     * their product, of the products the next runs republish ('next' rows:
+     * not waiting, not held; owner 2026-12-22: the alias groups as bulk
+     * publish counts them, aliasGroupsRepublished()), and frozen ones (auto
+     * republish off) of every changing product, which keep their current
+     * sheet (listed with a link).
+     *
+     * @param list<array> $rows the preview's rows after withStatuses() and withAliases()
      */
-    private static function alsoRepublished(Database $db, array $changing, int $languages): array
+    private static function alsoRepublished(Database $db, array $rows, int $languages): array
     {
-        $out = ['alias_groups' => 0, 'pl_items' => 0, 'languages' => $languages, 'frozen' => []];
+        $out = ['alias_groups' => self::aliasGroupsRepublished($rows), 'pl_items' => 0, 'languages' => $languages, 'frozen' => []];
+        $changing = array_values(array_filter($rows, static fn (array $r): bool => $r['change'] !== ''));
         if ($changing === []) {
             return $out;
         }
         foreach (array_chunk($changing, 500) as $chunk) {
-            $codes = array_values(array_unique(array_map(static fn (array $r): string => (string) $r['code'], $chunk)));
             $ids   = array_values(array_unique(array_map(static fn (array $r): int => (int) $r['id'], $chunk)));
+            $next  = array_values(array_unique(array_map(static fn (array $r): int => (int) $r['id'],
+                array_filter($chunk, static fn (array $r): bool => ($r['status'] ?? '') === 'next'))));
             $in    = static fn (array $list): string => implode(',', array_fill(0, count($list), '?'));
-            $row = $db->fetch('SELECT COUNT(DISTINCT internal_code_base, customer_code_base) AS n FROM aliases WHERE internal_code_base IN (' . $in($codes) . ')', $codes);
-            $out['alias_groups'] += (int) ($row['n'] ?? 0);
-            $row = $db->fetch('SELECT COUNT(*) AS n FROM private_label_items WHERE is_active = 1 AND auto_republish = 1 AND finished_good_id IN (' . $in($ids) . ')', $ids);
-            $out['pl_items'] += (int) ($row['n'] ?? 0);
+            if ($next !== []) {
+                $row = $db->fetch('SELECT COUNT(*) AS n FROM private_label_items WHERE is_active = 1 AND auto_republish = 1 AND finished_good_id IN (' . $in($next) . ')', $next);
+                $out['pl_items'] += (int) ($row['n'] ?? 0);
+            }
             foreach ($db->fetchAll(
                 'SELECT i.id, i.custom_code, i.finished_good_id, m.id AS manufacturer_id, m.name AS manufacturer, fg.product_code
                    FROM private_label_items i

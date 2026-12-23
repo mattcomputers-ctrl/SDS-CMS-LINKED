@@ -162,6 +162,64 @@ list is built once per job; a sheet (or private-label document) that a manual
 publish replaced during the run is skipped, never overwritten from the older
 version.
 
+**Alias SDSs left behind (2026-12-22).** Owner: "It should also apply to all
+aliases of the items that are impacted." Every new version of a product
+publishes all its alias groups with it. An alias group can still get no
+sheet at all from that version: all its languages failed in a bulk run, or
+a publish on the SDS page or SDS Update Required failed or stopped in its
+alias loop. Its older sheet was then sent, zipped and downloaded for ever.
+Now bulk publish catches such a group up, whatever the new version was for
+(a rule, a raw material change, the 2-year republish, a hand publish):
+- **Which:** an alias group (one alias code, its pack sizes together) with
+  published, not deleted sheets made from the product it points at now, but
+  none published since the product's current version was first published
+  (`BulkPublishController::aliasesBehind()`). It is published again in every
+  language at its next number, with the product's current data and the
+  version's change summary (a rule version: "Bulk publish (global hazard
+  rule)"). The product's base SDS keeps its version.
+- **Not:** a group with no sheet at all (published when it is first sent, as
+  before), a group re-pointed to another product (its own 'source' plan, see
+  "An alias that CMS points at another product"), a product bulk publish
+  may not complete (blocked, inactive, No SDS required, the resale rules, a
+  blank company phone), a product held after its new version failed (rule or
+  2-year retry: its next new version publishes every alias group), and a
+  rule product waiting for the per-run cap. Only the left-behind groups are
+  published: the product's other alias groups and private label documents
+  are left as they are.
+- **Failing again:** a group whose publish failed in bulk publish in the
+  last 24 hours waits ("held after a failed publish"), so a group that keeps
+  failing is tried once a day, and never makes a new version every hour
+  (nothing is written when it fails).
+- **Where to see it:** the Bulk SDS Publish page counts them ("Alias SDSs
+  behind their product's current version") and lists them (alias code,
+  product, held or not). The run log says
+  `Alias SDSs behind their product's current version: N (published again at
+  their next number, every language)` with the first 20 as
+  `CODE (product PCODE)` and `... and N more`, and a second list of held ones
+  with the failure. `grep -A21 "Alias SDSs behind" /var/www/sds-system/storage/logs/cms-sync.log | tail -n 25`.
+- **The publish pages say it too:** the SDS page (finished good and resale)
+  and SDS Update Required's "Republish Selected" publish each alias group on
+  its own: one group that fails no longer stops the others, and the page
+  warns "These alias SDSs were not published and the next bulk publish will
+  publish them: ACME-CY1 (Spanish, French), BETA-4410 (all languages)." A
+  group never published from that product is named under "will be published
+  when they are first sent". The base SDS is published as before (the
+  success message is unchanged), and SDS Update Required still completes the
+  product's row ("Their products were still marked done here: their base SDS
+  is published."). The next bulk publish catches them up only when it may
+  complete the product (its raw materials reviewed, its components
+  published). These pages have no review gate, so they check that first
+  (`BulkPublishController::aliasCatchUpBlock()`, the same lists the send
+  holds use). For a product bulk publish cannot complete yet, they say
+  "These alias SDSs were not published and bulk publish cannot publish them
+  yet (a raw material in its formula is not reviewed, or a finished good in
+  its formula has no published SDS): ACME-CY1 (all languages). Publish the
+  product again once that is fixed." SDS Update Required then lists the
+  product again with that reason ("Listed here again until their alias SDSs
+  are published: E6391"), also when its aliases could not be read at all.
+  "Republish Selected" completes that row like any other; if the aliases
+  fail again, the product is listed again.
+
 ---
 
 ## 2-year republish
@@ -1434,9 +1492,14 @@ too."
   rule finds the first one's code ("Already has H320 (added by rule ...)"),
   and a stronger later rule replaces an earlier rule's milder code.
 - **Which products and documents:** finished goods only, decided per
-  finished good on its own code and description. The result is on its own
-  SDS in every language, its alias SDSs and its private label SDSs (copies of
-  the base), and its GHS labels: the English labels (every template) and
+  finished good on its own code and description (owner, 2026-12-22: "It
+  should also apply to all aliases of the items that are impacted."; the
+  form says "Conditions check our product code and description only. Every
+  alias (customer code) of a product gets the product's result."). The
+  result is on its own SDS in every language, every alias SDS (one per alias
+  code; an alias SDS a run could not write is caught up by the next bulk
+  publish, see "Alias SDSs left behind" under Bulk publish) and its private
+  label SDSs (copies of the base), and its GHS labels: the English labels (every template) and
   the Mexico / South America label (signal word, H and P statements in
   Spanish). Never on a resale raw material's SDS or label, or on a private
   label item made from a raw material. A product whose hazard override is in
@@ -1474,12 +1537,19 @@ too."
   runs, waiting for a review or a component, held after a failed republish),
   Check text overrides, the alias and private label SDSs republished with
   them and the frozen private label items that keep their sheet (with
-  links). 500 rows on the page, every row in **Download as Excel**.
+  links). An **Aliases** column lists the codes each product's alias SDSs
+  print (one per alias group, 6 on the page then "and N more"; every code in
+  the Excel file). "Republished with them: N alias SDSs" counts the alias
+  groups bulk publish publishes with the products republished at the next
+  runs (not those waiting for a review or held after a failed republish);
+  the finished good's page names its alias codes too (10, then "and N
+  more"). 500 rows on the page, every row in **Download as Excel**.
   **Activate this rule** is on the preview only; its confirm repeats the
   count. An active rule's preview has **Deactivate this rule** (its count is
   what deactivating changes); its table and Excel file show two columns:
   "Change if you deactivate it" and "Change at the next bulk publish (rules
-  as they are now)". Changing an active rule: **Preview changes**
+  as they are now)". Excel columns: Product code, Description, Aliases,
+  Outcome, Reason, the change column(s), Note. Changing an active rule: **Preview changes**
   on the form, then **Save these changes** on the preview. Each button
   carries the rule's fingerprint: if someone changed the rule since the
   preview was shown, nothing is saved ("This rule was changed after its
@@ -1496,7 +1566,9 @@ too."
   the next hourly runs. A product whose new version failed waits 24 hours
   (as the 2-year republish); with a blank company emergency phone nothing is
   published for them. Their change summary is "Bulk publish (global hazard
-  rule)"; aliases and auto-republish private labels follow; frozen private
+  rule)"; aliases and auto-republish private labels follow (an alias SDS the
+  run could not write is published again by a later run, with the same
+  change summary: "Alias SDSs left behind" under Bulk publish); frozen private
   label items keep their sheets (the preview lists them). A rule edited
   while a run is under way (deactivated, an exemption added) is honoured:
   a planned product whose rule outcome is again the one its current SDS

@@ -13,10 +13,10 @@
     <li>Or its current SDS is <strong><?= e($agePeriod) ?> old or more</strong> (the 2-year republish, below): it gets a new version anyway, if it shipped in the last <?= (int) \SDS\Controllers\BulkPublishController::AGE_SHIPPED_YEARS ?> years.</li>
     <?php endif; ?>
     <?php if (!empty($hazardRulesAvailable)): ?>
-    <li>Or a <strong>global hazard rule</strong> now gives a finished good different hazards than its current SDS (Regulatory Data &rarr; Global Hazard Rules). Only those products are republished, at most <?= (int) ($ruleCap ?? 0) > 0 ? (int) $ruleCap : 'all' ?> per run<?= (int) ($ruleCap ?? 0) > 0 ? ' (Admin Settings)' : '' ?>, after the other products.</li>
+    <li>Or a <strong>global hazard rule</strong> now gives a finished good different hazards than its current SDS (Regulatory Data &rarr; Global Hazard Rules). Only those products are republished, <?= (int) ($ruleCap ?? 0) > 0 ? 'at most ' . (int) $ruleCap . ' per run' : 'all in one run' ?> (Admin Settings), after the other products.</li>
     <?php endif; ?>
 </ul>
-<p class="text-muted" style="margin-top: 0; margin-bottom: 0.75rem;">If a publish run is stopped or interrupted, products that already got their new English (or Spanish, German) sheets get the remaining languages at the same version on the next run.</p>
+<p class="text-muted" style="margin-top: 0; margin-bottom: 0.75rem;">If a publish run is stopped or interrupted, products that already got their new English (or Spanish, German) sheets get the remaining languages at the same version on the next run. An alias SDS older than its product's current SDS (an earlier publish could not write it) is published again, in every language, at its next number.</p>
 <p class="text-muted" style="margin-top: 0; margin-bottom: 0.75rem;">Resale raw materials marked <strong>No SDS required</strong> (non-chemicals such as pails, lids and colour guides) are skipped: they are never published here and are not listed as blocked.</p>
 <p class="text-muted" style="margin-top: 0; margin-bottom: 0.75rem;">Private label documents made from a raw material are built from that raw material's own data. No SDS is ever published under the raw material's own code for them. One is published here when it was never published, the raw material's data changed since, a language is missing, or it is due for the 2-year republish. The raw material must be reviewed, and have its composition entered unless the document was already published by hand.</p>
 
@@ -71,6 +71,13 @@
         <?php if (($incompleteCount ?? 0) > 0): ?>
         <tr><td><strong>Products missing languages or alias SDSs of their current version (completed at that version):</strong></td><td><?= (int) $incompleteCount ?></td></tr>
         <?php endif; ?>
+        <?php // Alias SDSs left behind by their product's current version (2026-12-22): BulkPublishController::aliasCatchUpReport(). ?>
+        <?php if (!empty($aliasCatchUp['due'])): ?>
+        <tr><td><strong>Alias SDSs behind their product's current version (<?= !empty($aliasCatchUp['phone_waiting']) ? 'waiting for the company emergency phone' : 'included above; published again at their next number, every language' ?>):</strong></td><td><?= count($aliasCatchUp['due']) ?></td></tr>
+        <?php endif; ?>
+        <?php if (!empty($aliasCatchUp['held'])): ?>
+        <tr><td><strong>Alias SDSs behind their product's current version, held after a failed publish (tried again after <?= (int) \SDS\Controllers\BulkPublishController::AGE_RETRY_HOURS ?> hours):</strong></td><td><?= count($aliasCatchUp['held']) ?></td></tr>
+        <?php endif; ?>
         <?php $ageDueTotal = (int) ($age['due_fg'] ?? 0) + (int) ($age['due_resale'] ?? 0) + (int) ($age['due_pl'] ?? 0); ?>
         <?php if ($ageDueTotal > 0): ?>
         <tr><td><strong>Due for the 2-year republish (included above):</strong></td><td><?= $ageDueTotal ?> (<?= (int) $age['due_fg'] ?> finished goods, <?= (int) $age['due_resale'] ?> resale items<?= (int) ($age['due_pl'] ?? 0) > 0 ? ', ' . (int) $age['due_pl'] . ' private label documents made from raw materials' : '' ?>)</td></tr>
@@ -120,6 +127,26 @@
             <?php endforeach; ?>
         </table>
         <?php if ((int) ($hazardRuleCount ?? 0) > count($hazardRuleList ?? []) || count($hazardRules['retry'] ?? []) > 200): ?>
+        <p class="text-muted">First 200 shown.</p>
+        <?php endif; ?>
+    </details>
+    <?php endif; ?>
+
+    <?php if (!empty($aliasCatchUp['due']) || !empty($aliasCatchUp['held'])): ?>
+    <details style="margin-top: 0.5rem;">
+        <summary>Alias SDSs behind their product's current version (<?= count($aliasCatchUp['due'] ?? []) + count($aliasCatchUp['held'] ?? []) ?>)</summary>
+        <p class="text-muted" style="margin: 0.5rem 0 0;">Each alias SDS below is older than its product's current SDS: an earlier publish could not write it. Bulk publish publishes it again in every language at its next number, with the product's current data. Customers who get SDSs when they change receive it with their next shipment.</p>
+        <table class="table table-sm" style="margin-top: 0.5rem;">
+            <tr><th>Alias SDS</th><th>Product</th><th>Note</th></tr>
+            <?php foreach (array_slice(array_merge($aliasCatchUp['due'] ?? [], $aliasCatchUp['held'] ?? []), 0, 200) as $r): ?>
+            <tr>
+                <td><?= e((string) $r['code']) ?></td>
+                <td><a href="<?= $r['type'] === 'resale' ? '/sds-review?rm_id=' . (int) $r['id'] : '/sds/' . (int) $r['id'] ?>"><?= e((string) $r['product']) ?></a></td>
+                <td class="text-muted"><?php if (array_key_exists('reason', $r)): ?>Held: its publish failed<?= !empty($r['failed_at']) ? ' ' . e(\SDS\Services\PublishClock::display((string) $r['failed_at'], 'm/d/Y H:i')) : '' ?> (<?= e((string) $r['reason']) ?>); tried again <?= (int) \SDS\Controllers\BulkPublishController::AGE_RETRY_HOURS ?> hours after the failure.<?php elseif (!empty($aliasCatchUp['phone_waiting'])): ?>Waiting for the company emergency phone.<?php else: ?>Published again at the next run.<?php endif; ?></td>
+            </tr>
+            <?php endforeach; ?>
+        </table>
+        <?php if (count($aliasCatchUp['due'] ?? []) + count($aliasCatchUp['held'] ?? []) > 200): ?>
         <p class="text-muted">First 200 shown.</p>
         <?php endif; ?>
     </details>

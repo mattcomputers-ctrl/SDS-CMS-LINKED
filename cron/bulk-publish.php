@@ -131,9 +131,12 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
     if ($rmPl !== [] || $rmPlPlan['blocked'] !== []) {
         echo "  Private label documents made from raw materials: " . count($rmPl) . " (blocked: " . count($rmPlPlan['blocked']) . ")\n";
     }
-    if ($incompleteFgs !== [] || $incompleteResale !== []) {
-        echo "  Missing languages to complete: " . count($incompleteFgs) . " finished goods, "
-            . count($incompleteResale) . " resale items\n";
+    // Sources brought only by alias SDSs left behind (2026-12-22) are named in their own lines below.
+    $completingFgs    = count(array_filter($incompleteFgs, static fn (array $e): bool => empty($e['catch_up_only'])));
+    $completingResale = count(array_filter($incompleteResale, static fn (array $e): bool => empty($e['catch_up_only'])));
+    if ($completingFgs > 0 || $completingResale > 0) {
+        echo "  Missing languages to complete: " . $completingFgs . " finished goods, "
+            . $completingResale . " resale items\n";
     }
     // 2-year republish (owner, 2026-12-15): due sources are in the counts
     // above; also what is over the age but not republished, and why. Log
@@ -152,6 +155,14 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
         BulkPublishController::hazardRuleReport($eligibility, $phoneError)
     ) as $ruleLine) {
         echo "  {$ruleLine}\n";
+    }
+    // Alias SDSs their product's current version left behind (owner, 2026-12-22):
+    // published again at their next number (in the completions above), and those
+    // held after a failed publish. Log only, like the lines above.
+    foreach (BulkPublishController::aliasCatchUpLogLines(
+        BulkPublishController::aliasCatchUpReport($eligibility, $resaleEligibility, $phoneError)
+    ) as $catchUpLine) {
+        echo "  {$catchUpLine}\n";
     }
 
     $stats = [

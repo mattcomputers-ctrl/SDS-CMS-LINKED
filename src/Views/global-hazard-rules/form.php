@@ -104,7 +104,8 @@ $json     = static fn($v): string => (string) json_encode($v, JSON_HEX_TAG | JSO
 
     <div class="card">
         <h3 style="margin-top:0">4. Only apply to</h3>
-        <p class="text-muted" style="margin-top:0">Leave it empty to apply the rule to every finished good. All conditions in one row must be true (<strong>and</strong>); a product needs to match one row (<strong>or</strong>). Upper and lower case do not matter; a code condition also matches the code without its pack size (E6391 matches E6391-50).</p>
+        <p class="text-muted" style="margin-top:0">Leave it empty to apply the rule to every finished good. All conditions in one row must be true (<strong>and</strong>); a product needs to match one row (<strong>or</strong>). Upper and lower case do not matter; a code condition also matches the code without its pack size (E6391 matches E6391-50).
+            <?php // Owner, 2026-12-22: aliases follow their product. ?>Conditions check our product code and description only. Every alias (customer code) of a product gets the product's result.</p>
         <div class="ghr-set" data-field="only_apply_json" data-kind="only" data-empty="Every finished good">
             <div class="ghr-rows"></div>
             <button type="button" class="btn btn-sm btn-outline ghr-add-row">+ Add a row of conditions</button>

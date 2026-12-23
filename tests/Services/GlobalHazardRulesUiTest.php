@@ -382,8 +382,10 @@ check($ps2['counts']['next'] === 2 && $ps2['counts']['runs'] === 2 && $ps2['cap'
 check(count(P::rowsFor($ps, 'upgrade')) === 1 && count(P::rowsFor($ps, 'all')) === 8 && count(P::rowsFor($ps, 'bogus')) === 8 && P::defaultFilter($ps) === 'gets',
     'filters: one bucket, every row, unknown filter = every row; opens on "Gets it"');
 $x = P::exportRows($ps);
-check(count($x) === 8 && count(P::EXPORT_HEADERS) === 6 && count($x[0]) === 6 && $x[array_search('E8', array_column($x, 0), true)][2] === 'Upgrade: removes H320, adds H319',
-    'Excel rows: every product, 6 columns (code, description, outcome, reason, change, note)');
+// 2026-12-22: an "Aliases" column after the description (GlobalHazardRulePreviewAliasesTest).
+check(count($x) === 8 && count(P::EXPORT_HEADERS) === 7 && count($x[0]) === 7 && $x[array_search('E8', array_column($x, 0), true)][3] === 'Upgrade: removes H320, adds H319'
+    && $x[0][2] === '',
+    'Excel rows: every product, 7 columns (code, description, aliases, outcome, reason, change, note)');
 
 // Deactivate mode: the saved active rule as it is now, and what deactivating it changes.
 $saved = $rule(5, 'Eye Irritation - Category 2B', $ink, $uv, 10);
@@ -401,14 +403,14 @@ check(in_array('now', $n1['buckets'], true) && $n1['change'] === '' && $pn['coun
 // Review finding: an active rule's preview (and its Excel file) names the column what deactivating changes,
 // with the next bulk publish's own change (the rules as they are now) beside it.
 $hd = P::exportHeaders(P::MODE_DEACTIVATE);
-check($hd === ['Product code', 'Description', 'Outcome', 'Reason', 'Change if you deactivate it', P::NOW_HEADER, 'Note'] && count(P::exportWidths(P::MODE_DEACTIVATE)) === 7
+check($hd === ['Product code', 'Description', 'Aliases', 'Outcome', 'Reason', 'Change if you deactivate it', P::NOW_HEADER, 'Note'] && count(P::exportWidths(P::MODE_DEACTIVATE)) === 8
     && P::exportHeaders(P::MODE_ACTIVATE) === P::EXPORT_HEADERS && P::exportWidths(P::MODE_ACTIVATE) === P::EXPORT_WIDTHS && P::changeHeader(P::MODE_SAVE) === 'Change at the next bulk publish',
     'Excel columns: an active rule\'s file says "Change if you deactivate it" and adds "Change at the next bulk publish (rules as they are now)"; a draft\'s as before', $hd);
 $xd = P::exportRows($pd);
 $xn = P::exportRows($pn);
 $xE1 = static fn (array $x): array => $x[array_search('E1', array_column($x, 0), true)];
-check(count($xd[0]) === 7 && $xE1($xd)[4] === 'removes Eye Irritation - Category 2B (H320)' && $xE1($xd)[5] === ''
-    && $xE1($xn)[4] === '' && $xE1($xn)[5] === 'adds Eye Irritation - Category 2B (H320)' && $n1['change_now'] === 'adds Eye Irritation - Category 2B (H320)',
+check(count($xd[0]) === 8 && $xE1($xd)[5] === 'removes Eye Irritation - Category 2B (H320)' && $xE1($xd)[6] === ''
+    && $xE1($xn)[5] === '' && $xE1($xn)[6] === 'adds Eye Irritation - Category 2B (H320)' && $n1['change_now'] === 'adds Eye Irritation - Category 2B (H320)',
     'deactivate rows: E1 on its SDS: deactivating removes it, the next run changes nothing; E1 not republished yet: the next run adds it, deactivating changes nothing', [$xE1($xd), $xE1($xn)]);
 check(str_contains($prev, '<th><?= e(GhrPreview::changeHeader($mode)) ?></th><?php if ($mode === GhrPreview::MODE_DEACTIVATE): ?><th><?= e(GhrPreview::NOW_HEADER) ?></th><?php endif; ?>')
     && str_contains($prev, "(string) (\$r['change_now'] ?? '')"), 'preview table: the same two columns for an active rule');

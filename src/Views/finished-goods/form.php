@@ -206,7 +206,8 @@ $selfId = $isEdit ? (int) $item['id'] : 0;
     <?php else: ?>
         <p class="text-muted" style="margin-top:0;">
             What each active rule does to this product<?= !empty($globalRules['published']) ? ', checked against its current SDS' : ' (not published yet: only "Only apply to" and the exemptions are decided now; the codes are checked when it is first published)' ?>.
-            The result is on its SDS in every language, its alias and private label SDSs and its labels.
+            <?php $ghrAliases = (array) ($globalRules['aliases'] ?? []); // the codes its alias SDSs print (2026-12-22) ?>
+            The result is on its SDS in every language, its alias SDSs<?= $ghrAliases !== [] ? ' (' . e(\SDS\Services\GlobalHazardRulePreview::aliasText($ghrAliases, 10)) . ')' : '' ?>, its private label SDSs and its labels.
         </p>
         <ul style="margin: 0 0 0.5rem 1.2rem;">
             <?php foreach ($globalRules['lines'] as $line): ?>

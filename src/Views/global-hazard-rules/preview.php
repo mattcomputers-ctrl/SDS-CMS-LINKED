@@ -217,7 +217,8 @@ $afterText = $changeN === 0
 <?php if ($changeN > 0): ?>
 <div class="card" style="max-width: 1000px;">
     <p style="margin:0;"><strong>Republished with them:</strong>
-        <?= $plural((int) ($also['alias_groups'] ?? 0), 'alias SDS', 'alias SDSs') ?> and <?= $plural((int) ($also['pl_items'] ?? 0), 'private label item', 'private label items') ?>, in <?= (int) ($also['languages'] ?? 0) ?> languages each.
+        <?= $plural((int) ($also['alias_groups'] ?? 0), 'alias SDS', 'alias SDSs') ?> and <?= $plural((int) ($also['pl_items'] ?? 0), 'private label item', 'private label items') ?>, in <?= (int) ($also['languages'] ?? 0) ?> languages each<?= $n('waiting') + $n('held') > 0 ? ' (for the products republished at the next runs; those of waiting or held products follow when they are republished)' : '' ?>.
+        Every alias (customer code) of a product gets the product's result (the Aliases column).
         Labels printed from the moment the change is made already follow it.
     </p>
     <?php if (!empty($also['frozen'])): ?>
@@ -304,12 +305,13 @@ $badge = static fn(string $result): string => match ($result) {
     <p class="text-muted">No product in "<?= e(GhrPreview::FILTERS[$show] ?? $show) ?>".</p>
 <?php else: ?>
 <table class="table table-sm">
-    <thead><tr><th>Code</th><th>Description</th><th>Outcome</th><th>Why</th><th><?= e(GhrPreview::changeHeader($mode)) ?></th><?php if ($mode === GhrPreview::MODE_DEACTIVATE): ?><th><?= e(GhrPreview::NOW_HEADER) ?></th><?php endif; ?><th>Note</th></tr></thead>
+    <thead><tr><th>Code</th><th>Description</th><th title="Every alias (customer code) of a product gets the product's result">Aliases</th><th>Outcome</th><th>Why</th><th><?= e(GhrPreview::changeHeader($mode)) ?></th><?php if ($mode === GhrPreview::MODE_DEACTIVATE): ?><th><?= e(GhrPreview::NOW_HEADER) ?></th><?php endif; ?><th>Note</th></tr></thead>
     <tbody>
     <?php foreach (array_slice($rows, 0, $limit) as $r): ?>
         <tr>
             <td style="white-space:nowrap"><a href="/finished-goods/<?= (int) $r['id'] ?>/edit"><?= e((string) $r['code']) ?></a><?php if ((int) $r['version'] > 0): ?> <small class="text-muted">v<?= (int) $r['version'] ?></small><?php endif; ?></td>
             <td><?= e((string) $r['description']) ?></td>
+            <td><?php $ghrAliases = (array) ($r['aliases'] ?? []); ?><?= $ghrAliases === [] ? '<span class="text-muted">&mdash;</span>' : '<small>' . e(GhrPreview::aliasText($ghrAliases, GhrPreview::ALIAS_LIMIT)) . '</small>' ?></td>
             <td><span class="badge <?= in_array('replaced', $r['buckets'], true) ? 'badge-muted' : $badge((string) $r['result']) ?>" style="white-space:nowrap" title="<?= e((string) $r['outcome']) ?>"><?= e(explode(':', (string) $r['outcome'], 2)[0]) ?></span></td>
             <td><?= e((string) $r['reason']) ?></td>
             <td><?= $r['change'] !== '' ? e(ucfirst((string) $r['change'])) : '<span class="text-muted">&mdash;</span>' ?></td>

@@ -720,10 +720,22 @@ class SDSController
                 error_log('SDSController::publish: global hazard rule state: ' . $e->getMessage());
             }
 
-            // Publish alias SDS documents
-            $aliasCount = $this->publishAliases(
-                $fg, $langData, $changeSummary, $now, $db
-            );
+            // Publish alias SDS documents. The base is published: an alias
+            // group that fails is named in a warning, never "Publish failed"
+            // (2026-12-22, AliasPublisher::notPublishedWarning()).
+            $aliasFailed  = [];
+            $aliasWarning = null;
+            try {
+                $aliasCount = $this->publishAliases(
+                    $fg, $langData, $changeSummary, $now, $db, $aliasFailed
+                );
+                // No review gate here (2026-12-22): never promise a bulk catch-up for a product bulk publish cannot complete.
+                $aliasFailed  = \SDS\Services\AliasPublisher::withBulkBlock($aliasFailed, $db, ['fg' => (int) $fg['id'], 'rm' => null]);
+                $aliasWarning = \SDS\Services\AliasPublisher::notPublishedWarning($aliasFailed, $languages);
+            } catch (\Throwable $aliasEx) {
+                $aliasCount   = 0;
+                $aliasWarning = 'Alias SDSs were not published: ' . rtrim($aliasEx->getMessage(), '. ') . '. Publish again to write them.';
+            }
 
             $msg = 'SDS v' . $nextVersion . ' published successfully: ' . implode(', ', $publishedVersions);
             if ($aliasCount > 0) {
@@ -753,6 +765,10 @@ class SDSController
                 $_SESSION['_flash']['warning'] = 'Private label SDS not regenerated: ' . $plEx->getMessage();
             }
 
+            if ($aliasWarning !== null) {
+                // Append: the private-label cascade above may already have set a warning.
+                $_SESSION['_flash']['warning'] = trim((string) ($_SESSION['_flash']['warning'] ?? '') . ' ' . $aliasWarning);
+            }
             if ($tscaWarning !== null) {
                 // Append: the private-label cascade above may already have set a warning.
                 $_SESSION['_flash']['warning'] = trim((string) ($_SESSION['_flash']['warning'] ?? '') . ' ' . $tscaWarning);
@@ -1119,14 +1135,28 @@ class SDSController
             }
 
             // Publish alias-branded variants for every alias that resolves
-            // to this RM via the resale path.
-            $aliasCount = $this->publishResaleAliases(
-                $rmId, $baseCode, $langData, $changeSummary, $now, $db
-            );
+            // to this RM via the resale path. The base is published: an alias
+            // group that fails is named in a warning (2026-12-22).
+            $aliasFailed  = [];
+            $aliasWarning = null;
+            try {
+                $aliasCount = $this->publishResaleAliases(
+                    $rmId, $baseCode, $langData, $changeSummary, $now, $db, $aliasFailed
+                );
+                // A resale item published here can still be one the resale rules keep out of bulk publish (2026-12-22).
+                $aliasFailed  = \SDS\Services\AliasPublisher::withBulkBlock($aliasFailed, $db, ['fg' => null, 'rm' => $rmId]);
+                $aliasWarning = \SDS\Services\AliasPublisher::notPublishedWarning($aliasFailed, $languages);
+            } catch (\Throwable $aliasEx) {
+                $aliasCount   = 0;
+                $aliasWarning = 'Alias SDSs were not published: ' . rtrim($aliasEx->getMessage(), '. ') . '. Publish again to write them.';
+            }
 
             $msg = 'Resale SDS v' . $nextVersion . ' published: ' . implode(', ', $publishedVersions);
             if ($aliasCount > 0) {
                 $msg .= ' (+ ' . $aliasCount . ' alias SDS' . ($aliasCount > 1 ? 'es' : '') . ')';
+            }
+            if ($aliasWarning !== null) {
+                $_SESSION['_flash']['warning'] = trim((string) ($_SESSION['_flash']['warning'] ?? '') . ' ' . $aliasWarning);
             }
             if ($tscaWarning !== null) {
                 // Append: an earlier step may already have set a warning.
@@ -1148,6 +1178,10 @@ class SDSController
      * base code exists. AliasResolver::resolveByAliasId re-verifies so a
      * half-set-up FG doesn't cause us to publish a resale version that
      * conflicts with the FG's own formula path.
+     *
+     * Owner, 2026-12-22: as publishAliases(), one group's failure no longer
+     * stops the others; $failed receives the groups with languages not
+     * written (AliasPublisher::unwrittenGroup()).
      */
     private function publishResaleAliases(
         int $rmId,
@@ -1155,8 +1189,10 @@ class SDSController
         array $langData,
         string $changeSummary,
         string $now,
-        Database $db
+        Database $db,
+        ?array &$failed = null
     ): int {
+        $failed = [];
         // Candidates: aliases whose base points at this RM. One per alias
         // group (the alias code without its pack size), the group's first
         // member by code, as for finished goods and bulk publish
@@ -1176,83 +1212,96 @@ class SDSController
         $count = 0;
 
         foreach ($aliases as $alias) {
-            // Re-verify resolution — if an FG with this base code has
-            // been created since the candidate query ran, the alias now
-            // belongs on the formula path, not the resale path. It must also
-            // resolve to THIS raw material: a pack sibling that is not the
-            // base's representative (lowest id) does not own the alias sheets,
-            // and the representative's own flag (migration 064) governs them.
-            $resolution = \SDS\Services\AliasResolver::resolveByAliasId((int) $alias['id']);
-            if ($resolution === null || $resolution['type'] !== 'resale' || (int) $resolution['rm']['id'] !== $rmId) {
-                continue;
-            }
-
-            // The code the alias group's sheet prints (pack extension list).
-            $displayCode = \SDS\Services\AliasPublisher::printedCode($alias, $db);
-
-            // Alias version first, stamped on meta so the PDFs are named
-            // {alias_code}_v{n}[_{lang}].pdf; the inserts below use the same
-            // number: the group's next one, under the group's sheet owner
-            // (AliasPublisher::nextWrite(), as every alias publisher).
-            $next          = \SDS\Services\AliasPublisher::nextWrite($alias, $db);
-            $nextVersion   = $next['version'];
-            $targetId      = $next['alias_id'];
-            $effectiveDate = \SDS\Services\PublishClock::localDateOfUtc($now);
-
-            $aliasLangData = [];
-            foreach ($langData as $lang => $sdsData) {
-                $aliasLangData[$lang] = SDSGenerator::createAliasVariant(
-                    $sdsData,
-                    $displayCode,
-                    (string) $alias['description']
-                );
-                $aliasLangData[$lang] = SDSGenerator::stampPublishedVersion($aliasLangData[$lang], $nextVersion, $effectiveDate);
-            }
-
-            $pdfResults = $this->generatePdfsInParallel($aliasLangData);
-
-            foreach ($aliasLangData as $lang => $aliasSds) {
-                if (!($pdfResults[$lang]['ok'] ?? false)) {
+            $next       = null;
+            $pdfResults = [];
+            $written    = [];   // language => true once its sds_versions row is in
+            try {
+                // Re-verify resolution — if an FG with this base code has
+                // been created since the candidate query ran, the alias now
+                // belongs on the formula path, not the resale path. It must also
+                // resolve to THIS raw material: a pack sibling that is not the
+                // base's representative (lowest id) does not own the alias sheets,
+                // and the representative's own flag (migration 064) governs them.
+                $resolution = \SDS\Services\AliasResolver::resolveByAliasId((int) $alias['id']);
+                if ($resolution === null || $resolution['type'] !== 'resale' || (int) $resolution['rm']['id'] !== $rmId) {
                     continue;
                 }
 
-                $relativePath = str_replace(\SDS\Core\App::basePath() . '/', '', $pdfResults[$lang]['pdf_path']);
+                // The code the alias group's sheet prints (pack extension list).
+                $displayCode = \SDS\Services\AliasPublisher::printedCode($alias, $db);
 
-                $versionId = $db->insert('sds_versions', [
-                    'finished_good_id' => null,
-                    'raw_material_id'  => $rmId,
-                    'alias_id'         => $targetId,
-                    'language'         => $lang,
-                    'version'          => $nextVersion,
-                    'status'           => 'published',
-                    'effective_date'   => $effectiveDate,
-                    'published_by'     => current_user_id(),
-                    'published_at'     => $now,
-                    'snapshot_json'    => \SDS\Services\SDSGenerator::snapshotJson($aliasSds),
-                    'pdf_path'         => $relativePath,
-                    'change_summary'   => $changeSummary ?: ('Resale alias of ' . $rmBaseCode),
-                    'created_by'       => current_user_id(),
-                ]);
+                // Alias version first, stamped on meta so the PDFs are named
+                // {alias_code}_v{n}[_{lang}].pdf; the inserts below use the same
+                // number: the group's next one, under the group's sheet owner
+                // (AliasPublisher::nextWrite(), as every alias publisher).
+                $next          = \SDS\Services\AliasPublisher::nextWrite($alias, $db);
+                $nextVersion   = $next['version'];
+                $targetId      = $next['alias_id'];
+                $effectiveDate = \SDS\Services\PublishClock::localDateOfUtc($now);
 
-                $traceData = array_merge(
-                    $aliasSds['hazard_result']['trace'] ?? [],
-                    $aliasSds['voc_result']['trace'] ?? []
-                );
-                $db->insert('sds_generation_trace', [
-                    'sds_version_id' => $versionId,
-                    'engine_version' => \SDS\Services\HazardEngine::ENGINE_VERSION,
-                    'trace_json'     => json_encode($traceData, JSON_UNESCAPED_UNICODE),
-                ]);
+                $aliasLangData = [];
+                foreach ($langData as $lang => $sdsData) {
+                    $aliasLangData[$lang] = SDSGenerator::createAliasVariant(
+                        $sdsData,
+                        $displayCode,
+                        (string) $alias['description']
+                    );
+                    $aliasLangData[$lang] = SDSGenerator::stampPublishedVersion($aliasLangData[$lang], $nextVersion, $effectiveDate);
+                }
 
-                AuditService::log('sds_version', $versionId, 'publish_resale_alias', [
-                    'raw_material_id' => $rmId,
-                    'alias_id'        => $targetId,
-                    'alias_code'      => $alias['customer_code'],
-                    'language'        => $lang,
-                    'version'         => $nextVersion,
-                ]);
+                $pdfResults = $this->generatePdfsInParallel($aliasLangData);
 
-                $count++;
+                foreach ($aliasLangData as $lang => $aliasSds) {
+                    if (!($pdfResults[$lang]['ok'] ?? false)) {
+                        continue;   // not written: in $failed below
+                    }
+
+                    $relativePath = str_replace(\SDS\Core\App::basePath() . '/', '', $pdfResults[$lang]['pdf_path']);
+
+                    $versionId = $db->insert('sds_versions', [
+                        'finished_good_id' => null,
+                        'raw_material_id'  => $rmId,
+                        'alias_id'         => $targetId,
+                        'language'         => $lang,
+                        'version'          => $nextVersion,
+                        'status'           => 'published',
+                        'effective_date'   => $effectiveDate,
+                        'published_by'     => current_user_id(),
+                        'published_at'     => $now,
+                        'snapshot_json'    => \SDS\Services\SDSGenerator::snapshotJson($aliasSds),
+                        'pdf_path'         => $relativePath,
+                        'change_summary'   => $changeSummary ?: ('Resale alias of ' . $rmBaseCode),
+                        'created_by'       => current_user_id(),
+                    ]);
+                    $written[$lang] = true;
+
+                    $traceData = array_merge(
+                        $aliasSds['hazard_result']['trace'] ?? [],
+                        $aliasSds['voc_result']['trace'] ?? []
+                    );
+                    $db->insert('sds_generation_trace', [
+                        'sds_version_id' => $versionId,
+                        'engine_version' => \SDS\Services\HazardEngine::ENGINE_VERSION,
+                        'trace_json'     => json_encode($traceData, JSON_UNESCAPED_UNICODE),
+                    ]);
+
+                    AuditService::log('sds_version', $versionId, 'publish_resale_alias', [
+                        'raw_material_id' => $rmId,
+                        'alias_id'        => $targetId,
+                        'alias_code'      => $alias['customer_code'],
+                        'language'        => $lang,
+                        'version'         => $nextVersion,
+                    ]);
+
+                    $count++;
+                }
+            } catch (\Throwable $e) {
+                error_log('SDSController::publishResaleAliases: ' . (string) $alias['customer_code'] . ': ' . $e->getMessage());
+                self::unlinkUnwrittenPdfs($pdfResults, $written);
+            }
+            $missing = array_values(array_diff(array_keys($langData), array_keys($written)));
+            if ($missing !== []) {
+                $failed[] = \SDS\Services\AliasPublisher::unwrittenGroup($alias, $missing, $written !== [], $next['ids'] ?? null, $db, ['fg' => null, 'rm' => $rmId]);
             }
         }
 
@@ -1265,6 +1314,12 @@ class SDSController
      * Each alias gets its own SDS per language, identical to the parent
      * except for product code and description in section 1.
      *
+     * Owner, 2026-12-22: one alias group's failure (a PDF, an error) no
+     * longer stops the other groups or hides. $failed receives one
+     * AliasPublisher::unwrittenGroup() entry per group with languages not
+     * written (the caller warns: AliasPublisher::notPublishedWarning()).
+     * The languages that rendered are written, as before.
+     *
      * @return int Number of alias SDS documents published.
      */
     private function publishAliases(
@@ -1272,8 +1327,10 @@ class SDSController
         array $langData,
         string $changeSummary,
         string $now,
-        Database $db
+        Database $db,
+        ?array &$failed = null
     ): int {
+        $failed  = [];
         $aliases = $this->getAliasesForFinishedGood($fg['product_code'], $db);
         if (empty($aliases)) {
             return 0;
@@ -1282,74 +1339,100 @@ class SDSController
         $count = 0;
 
         foreach ($aliases as $alias) {
-            // Determine next version for this alias group BEFORE rendering so
-            // the PDFs are named {alias_code}_v{n}[_{lang}].pdf (meta.sds_version):
-            // the group's next number, under the group's sheet owner
-            // (AliasPublisher::nextWrite(), as every alias publisher).
-            $next        = \SDS\Services\AliasPublisher::nextWrite($alias, $db);
-            $nextVersion = $next['version'];
-            $targetId    = $next['alias_id'];
-            $effectiveDate = \SDS\Services\PublishClock::localDateOfUtc($now);
+            $next       = null;
+            $pdfResults = [];
+            $written    = [];   // language => true once its sds_versions row is in
+            try {
+                // Determine next version for this alias group BEFORE rendering so
+                // the PDFs are named {alias_code}_v{n}[_{lang}].pdf (meta.sds_version):
+                // the group's next number, under the group's sheet owner
+                // (AliasPublisher::nextWrite(), as every alias publisher).
+                $next        = \SDS\Services\AliasPublisher::nextWrite($alias, $db);
+                $nextVersion = $next['version'];
+                $targetId    = $next['alias_id'];
+                $effectiveDate = \SDS\Services\PublishClock::localDateOfUtc($now);
 
-            // Build alias-specific SDS data per language, then generate PDFs
-            $aliasLangData = [];
-            foreach ($langData as $lang => $sdsData) {
-                $aliasLangData[$lang] = SDSGenerator::createAliasVariant(
-                    $sdsData,
-                    $alias['customer_code'],
-                    $alias['description']
-                );
-                $aliasLangData[$lang] = SDSGenerator::stampPublishedVersion($aliasLangData[$lang], $nextVersion, $effectiveDate);
-            }
-
-            // Generate PDFs for all languages
-            $pdfResults = $this->generatePdfsInParallel($aliasLangData);
-
-            foreach ($aliasLangData as $lang => $aliasSds) {
-                if (!($pdfResults[$lang]['ok'] ?? false)) {
-                    continue;
+                // Build alias-specific SDS data per language, then generate PDFs
+                $aliasLangData = [];
+                foreach ($langData as $lang => $sdsData) {
+                    $aliasLangData[$lang] = SDSGenerator::createAliasVariant(
+                        $sdsData,
+                        $alias['customer_code'],
+                        $alias['description']
+                    );
+                    $aliasLangData[$lang] = SDSGenerator::stampPublishedVersion($aliasLangData[$lang], $nextVersion, $effectiveDate);
                 }
 
-                $relativePath = str_replace(\SDS\Core\App::basePath() . '/', '', $pdfResults[$lang]['pdf_path']);
+                // Generate PDFs for all languages
+                $pdfResults = $this->generatePdfsInParallel($aliasLangData);
 
-                $versionId = $db->insert('sds_versions', [
-                    'finished_good_id' => (int) $fg['id'],
-                    'alias_id'         => $targetId,
-                    'language'         => $lang,
-                    'version'          => $nextVersion,
-                    'status'           => 'published',
-                    'effective_date'   => $effectiveDate,
-                    'published_by'     => current_user_id(),
-                    'published_at'     => $now,
-                    'snapshot_json'    => \SDS\Services\SDSGenerator::snapshotJson($aliasSds),
-                    'pdf_path'         => $relativePath,
-                    'change_summary'   => $changeSummary ?: ('Alias of ' . $fg['product_code']),
-                    'created_by'       => current_user_id(),
-                ]);
+                foreach ($aliasLangData as $lang => $aliasSds) {
+                    if (!($pdfResults[$lang]['ok'] ?? false)) {
+                        continue;   // not written: in $failed below
+                    }
 
-                $traceData = array_merge(
-                    $aliasSds['hazard_result']['trace'] ?? [],
-                    $aliasSds['voc_result']['trace'] ?? []
-                );
-                $db->insert('sds_generation_trace', [
-                    'sds_version_id' => $versionId,
-                    'engine_version' => \SDS\Services\HazardEngine::ENGINE_VERSION,
-                    'trace_json'     => json_encode($traceData, JSON_UNESCAPED_UNICODE),
-                ]);
+                    $relativePath = str_replace(\SDS\Core\App::basePath() . '/', '', $pdfResults[$lang]['pdf_path']);
 
-                AuditService::log('sds_version', $versionId, 'publish_alias', [
-                    'finished_good_id' => $fg['id'],
-                    'alias_id'         => $targetId,
-                    'alias_code'       => $alias['customer_code'],
-                    'language'         => $lang,
-                    'version'          => $nextVersion,
-                ]);
+                    $versionId = $db->insert('sds_versions', [
+                        'finished_good_id' => (int) $fg['id'],
+                        'alias_id'         => $targetId,
+                        'language'         => $lang,
+                        'version'          => $nextVersion,
+                        'status'           => 'published',
+                        'effective_date'   => $effectiveDate,
+                        'published_by'     => current_user_id(),
+                        'published_at'     => $now,
+                        'snapshot_json'    => \SDS\Services\SDSGenerator::snapshotJson($aliasSds),
+                        'pdf_path'         => $relativePath,
+                        'change_summary'   => $changeSummary ?: ('Alias of ' . $fg['product_code']),
+                        'created_by'       => current_user_id(),
+                    ]);
+                    $written[$lang] = true;
 
-                $count++;
+                    $traceData = array_merge(
+                        $aliasSds['hazard_result']['trace'] ?? [],
+                        $aliasSds['voc_result']['trace'] ?? []
+                    );
+                    $db->insert('sds_generation_trace', [
+                        'sds_version_id' => $versionId,
+                        'engine_version' => \SDS\Services\HazardEngine::ENGINE_VERSION,
+                        'trace_json'     => json_encode($traceData, JSON_UNESCAPED_UNICODE),
+                    ]);
+
+                    AuditService::log('sds_version', $versionId, 'publish_alias', [
+                        'finished_good_id' => $fg['id'],
+                        'alias_id'         => $targetId,
+                        'alias_code'       => $alias['customer_code'],
+                        'language'         => $lang,
+                        'version'          => $nextVersion,
+                    ]);
+
+                    $count++;
+                }
+            } catch (\Throwable $e) {
+                error_log('SDSController::publishAliases: ' . (string) $alias['customer_code'] . ': ' . $e->getMessage());
+                self::unlinkUnwrittenPdfs($pdfResults, $written);
+            }
+            $missing = array_values(array_diff(array_keys($langData), array_keys($written)));
+            if ($missing !== []) {
+                $failed[] = \SDS\Services\AliasPublisher::unwrittenGroup($alias, $missing, $written !== [], $next['ids'] ?? null, $db, ['fg' => (int) $fg['id'], 'rm' => null]);
             }
         }
 
         return $count;
+    }
+
+    /**
+     * After an alias group's error (2026-12-22): delete the PDFs it rendered
+     * but wrote no row for, so the next publish of that number gets the
+     * canonical file name.
+     *
+     * @param array<string,array> $pdfResults generatePdfsInParallel()
+     * @param array<string,true>  $written    language => its row was written
+     */
+    private static function unlinkUnwrittenPdfs(array $pdfResults, array $written): void
+    {
+        self::unlinkRenderedPdfs(array_diff_key($pdfResults, $written));
     }
 
     /**

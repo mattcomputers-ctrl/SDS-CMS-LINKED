@@ -1109,8 +1109,10 @@ class BulkPublishController
      * Judged by version, as the worker's superseded check is: a language whose
      * newest sheet that is not deleted is at or above the alias's run version
      * is done, whenever it was written, so nothing is flagged that the worker
-     * would then skip (both leave deleted sheets out, 2026-12-15). An alias with no sheet from that run (added later) is
-     * left to on-demand alias publishing, as before, unless aliasRepublishPlan() names it (2026-12-17: an alias code
+     * would then skip (both leave deleted sheets out, 2026-12-15). An alias group with no sheet from that run is not
+     * counted here: one whose sheets are all older than the run is left behind and published again at its next
+     * number (aliasesBehind(), owner 2026-12-22); one with no sheet at all (added later) is left to on-demand alias
+     * publishing, as before, unless aliasRepublishPlan() names it (2026-12-17: an alias code
      * that shared another's sheet, a sheet that prints another code, a newest sheet numbered below an older one or
      * level with another member's, or a newest sheet from another product: the per-language maxima here cannot see
      * that). Only sheets published from the product the group resolves to now count (aliasSheetData()). DB-free.
@@ -1131,8 +1133,9 @@ class BulkPublishController
 
     /**
      * The languages one alias still needs at its run version (aliasesIncomplete),
-     * with that version; [] when it is complete or has no sheet from the run.
-     * DB-free.
+     * with that version; [] when it is complete or has no sheet from the run
+     * ($runVersion 0: completionItems() then publishes it in every language
+     * at its next number, aliasesBehind()). DB-free.
      *
      * @param array<string, array{v: int, last: string}> $langs
      * @return string[]
@@ -1157,6 +1160,245 @@ class BulkPublishController
         return $missing;
     }
 
+    /* ------------------------------------------------------------------
+     *  Alias SDSs left behind (owner, 2026-12-22)
+     *
+     *  "It should also apply to all aliases of the items that are
+     *  impacted." A new version of a product publishes every alias group
+     *  with it, but a group can get no sheet at all from that version: all
+     *  its languages failed in the bulk worker, or a hand publish (the SDS
+     *  page, SDS Update Required) failed or stopped in its alias loop. Its
+     *  older sheet was then sent, zipped and downloaded for ever (the
+     *  senders publish only a missing language). Now such a group (sheets
+     *  from its current product, none since the product's current version
+     *  was first published) brings its product to 'incomplete', whatever
+     *  the new version was for, and completionItems() publishes it in every
+     *  language at its next number. Only fresh products the planner may
+     *  complete (every gate as for a missing language); a product held
+     *  after a failed new version (rule or 2-year) is not brought by it; a
+     *  group whose own publish failed in the last AGE_RETRY_HOURS hours
+     *  waits (listed as held), so a failing group is tried once a day and
+     *  never makes a new version every hour (nothing is written when it
+     *  fails; its next number stays the same). A group with no sheet at all
+     *  stays on demand, as before.
+     * ----------------------------------------------------------------*/
+
+    /**
+     * Pure: the alias groups of one source its current version left behind:
+     * groups with sheets from the source (aliasSheetData() 'times': only
+     * published, not deleted sheets of the product the group resolves to
+     * now, merged over every member) but none published at or after $since
+     * (when the source's current version was first published). Groups
+     * aliasRepublishPlan() names ($republish) are left out: they are
+     * published again anyway ('source', 'new', 'code', 'number'). A group
+     * with no sheet is left out (on demand, as before).
+     *
+     * @param array<int, array<string, array{v: int, last: string}>> $aliasSheets group (first member's id) => language => highest version, newest sheet time
+     * @param array<int, string> $republish aliasRepublishPlan() of the same base
+     * @return list<int> group ids
+     */
+    public static function aliasesBehind(array $aliasSheets, string $since, array $republish = []): array
+    {
+        $out = [];
+        foreach ($aliasSheets as $id => $langs) {
+            if ($langs === [] || isset($republish[(int) $id])) {
+                continue;
+            }
+            $newest = '';
+            foreach ($langs as $p) {
+                $newest = max($newest, (string) $p['last']);
+            }
+            if ($newest < $since) {
+                $out[] = (int) $id;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Pure: aliasesBehind() groups split into 'due' (their printed codes)
+     * and 'held': a group whose code failed in bulk publish in the last
+     * AGE_RETRY_HOURS hours, in any language ($failures:
+     * recentPublishFailures(); the worker records an alias item's failure
+     * under the code its sheet prints), with the newest failure.
+     *
+     * @param list<int> $ids
+     * @param array<int, string> $codes group id => printed code (aliasSheetData() 'codes')
+     * @param array<string, array<string, array{failed_at: string, message: string}>> $failures
+     * @return array{due: list<string>, held: list<array{code: string, failed_at: string, reason: string}>}
+     */
+    public static function aliasCatchUpSplit(array $ids, array $codes, array $failures): array
+    {
+        $out = ['due' => [], 'held' => []];
+        foreach ($ids as $id) {
+            $code    = (string) ($codes[(int) $id] ?? ('#' . (int) $id));
+            $failure = self::ageRetryFailure($failures[strtoupper(trim($code))] ?? [], []);
+            if ($failure === null) {
+                $out['due'][] = $code;
+            } else {
+                $out['held'][] = ['code' => $code, 'failed_at' => (string) $failure['failed_at'], 'reason' => (string) $failure['message']];
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * The printed codes of the alias groups one fresh source (an
+     * 'incomplete' candidate) brings to completionItems() because its
+     * current version left them behind (aliasesBehind()). $other: the
+     * source is completed anyway (a missing base language, an alias stopped
+     * part-way, aliasRepublishPlan()): every such group is published with
+     * it, as before (completionItems() publishes each group with no sheet
+     * since $since). Else these groups alone bring it ('catch_up_only'),
+     * unless $sourceHeld (its new version failed in the last
+     * AGE_RETRY_HOURS hours: listed under the rule or 2-year retry; its
+     * next new version publishes every group), and without the groups whose
+     * own publish failed in that time (aliasCatchUpSplit(), listed in
+     * $ctx['held'] with the source). Failures are read once per planner
+     * call, the first time a group is behind.
+     *
+     * @param array{failures: ?array, held: list<array>} $ctx
+     * @param array{times: array, codes: array, republish: array} $aliasData aliasSheetData()
+     * @param array<string, mixed> $entry the source's planner entry (its codes, for the held list)
+     * @return list<string>
+     */
+    private static function aliasCatchUp(Database $db, array &$ctx, array $aliasData, string $base, string $since, bool $other, bool $sourceHeld, array $entry): array
+    {
+        $ids = self::aliasesBehind($aliasData['times'][$base] ?? [], $since, $aliasData['republish'][$base] ?? []);
+        if ($ids === []) {
+            return [];
+        }
+        $codes = $aliasData['codes'][$base] ?? [];
+        if ($other) {
+            return self::aliasCatchUpSplit($ids, $codes, [])['due'];
+        }
+        if ($sourceHeld) {
+            return [];
+        }
+        $ctx['failures'] ??= self::recentPublishFailures($db, \SDS\Services\PublishClock::nowUtc(time() - self::AGE_RETRY_HOURS * 3600));
+        $split = self::aliasCatchUpSplit($ids, $codes, $ctx['failures']);
+        foreach ($split['held'] as $h) {
+            $ctx['held'][] = $entry + $h;
+        }
+        return $split['due'];
+    }
+
+    /**
+     * Pure: the alias catch-up of one bulk publish plan, for the Bulk SDS
+     * Publish page and the run log. 'due': every alias group the run
+     * publishes again because its product's current version left it behind
+     * (the 'aliases_behind' of both planners' 'incomplete' entries), with
+     * its product; 'held': those waiting after a failed publish
+     * ('alias_catch_up_held'); 'phone_waiting': a blank company phone keeps
+     * every completion back (buildWorkItems()).
+     *
+     * @return array{due: list<array{type: string, id: int, code: string, product: string}>,
+     *               held: list<array{type: string, id: int, code: string, product: string, failed_at: ?string, reason: string}>,
+     *               phone_waiting: bool}
+     */
+    public static function aliasCatchUpReport(array $fgPlan, array $resalePlan, ?string $companyPhoneError): array
+    {
+        $out = ['due' => [], 'held' => [], 'phone_waiting' => $companyPhoneError !== null];
+        $who = static fn (array $e, string $type): array => [
+            'type'    => $type,
+            'id'      => (int) ($type === 'resale' ? ($e['rm_id'] ?? 0) : ($e['id'] ?? 0)),
+            'product' => (string) ($type === 'resale' ? ($e['printed_code'] ?? $e['base_code'] ?? '') : ($e['product_code'] ?? '')),
+        ];
+        foreach (['fg' => $fgPlan, 'resale' => $resalePlan] as $type => $plan) {
+            foreach ((array) ($plan['incomplete'] ?? []) as $e) {
+                foreach ((array) ($e['aliases_behind'] ?? []) as $code) {
+                    $out['due'][] = $who($e, $type) + ['code' => (string) $code];
+                }
+            }
+            foreach ((array) ($plan['alias_catch_up_held'] ?? []) as $e) {
+                $out['held'][] = $who($e, $type) + ['code' => (string) ($e['code'] ?? ''), 'failed_at' => $e['failed_at'] ?? null, 'reason' => (string) ($e['reason'] ?? '')];
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Pure: the run log lines of an aliasCatchUpReport() ("CODE (product
+     * PCODE)", at most RULE_LOG_LIST of a list, then "... and N more");
+     * [] when nothing is behind.
+     *
+     * @return list<string>
+     */
+    public static function aliasCatchUpLogLines(array $report): array
+    {
+        $lines = [];
+        $list  = static function (array $rows, bool $why) use (&$lines): void {
+            foreach (array_slice($rows, 0, self::RULE_LOG_LIST) as $r) {
+                $lines[] = '  ' . $r['code'] . ' (product ' . $r['product'] . ')' . ($why ? ': ' . $r['reason'] : '');
+            }
+            if (count($rows) > self::RULE_LOG_LIST) {
+                $lines[] = '  ... and ' . (count($rows) - self::RULE_LOG_LIST) . ' more';
+            }
+        };
+        if ($report['due'] !== []) {
+            $lines[] = "Alias SDSs behind their product's current version: " . count($report['due'])
+                . (!empty($report['phone_waiting']) ? ' (waiting for the company emergency phone)' : ' (published again at their next number, every language)');
+            $list($report['due'], false);
+        }
+        if ($report['held'] !== []) {
+            $lines[] = "Alias SDSs behind their product's current version, held after a failed publish (retried " . self::AGE_RETRY_HOURS
+                . ' hours after the failure): ' . count($report['held']);
+            $list($report['held'], true);
+        }
+        return $lines;
+    }
+
+    /** aliasCatchUpBlock() for a finished good the planner may not complete. */
+    public const ALIAS_CATCH_UP_BLOCK_FG = 'a raw material in its formula is not reviewed, or a finished good in its formula has no published SDS';
+
+    /** aliasCatchUpBlock() for a resale raw material the resale rules block. */
+    public const ALIAS_CATCH_UP_BLOCK_RESALE = 'a raw material is not reviewed, or it has no composition';
+
+    /**
+     * Why bulk publish cannot catch up the alias groups a hand publish of
+     * one source did not write (aliasesBehind(), aliasesIncomplete()); null
+     * when it may (owner, 2026-12-22). The SDS page and SDS Update Required
+     * have no review gate, so they can publish a product the planner never
+     * completes: a finished good that is inactive or has no current formula,
+     * one the upstream mode blocks (Rule 1, as SDSAutoSendService::
+     * bulkHoldReasonFor() holds its sends), or a fresh one whose
+     * finished-good component is neither published nor publishable (Rule 3:
+     * 'components_waiting'); a resale raw material the resale rules block or
+     * that is no candidate (computeEligibleResaleItems() 'cleared'). Runs the
+     * planner in those modes: call it only when an alias group was not written.
+     * $cache keeps each list for the request (SDS Update Required asks once
+     * per product; publishing those published products changes neither list).
+     *
+     * @param array{fg:?int, rm:?int} $source
+     * @param array{fg?: array<int,true>, resale?: array<int,true>}|null $cache
+     */
+    public static function aliasCatchUpBlock(Database $db, array $source, ?array &$cache = null): ?string
+    {
+        $cache ??= [];
+        if (!empty($source['rm'])) {
+            $cache['resale'] ??= array_flip(array_map('intval', self::computeEligibleResaleItems($db, true)['cleared'] ?? []));
+            return isset($cache['resale'][(int) $source['rm']]) ? null : self::ALIAS_CATCH_UP_BLOCK_RESALE;
+        }
+        $fgId = (int) ($source['fg'] ?? 0);
+        if ($db->fetch(
+            'SELECT fg.id FROM finished_goods fg
+              INNER JOIN formulas f ON f.finished_good_id = fg.id AND f.is_current = 1
+              WHERE fg.id = ? AND fg.is_active = 1 LIMIT 1',
+            [$fgId]
+        ) === null) {
+            return 'it is inactive or has no current formula';
+        }
+        if (!isset($cache['fg'])) {
+            $plan = self::computeEligibleFinishedGoods($db, true);
+            $ids  = [];   // kept only once the planner has run (an error leaves the cache unset)
+            foreach (array_merge($plan['blocked'], $plan['components_waiting'] ?? []) as $b) {
+                $ids[(int) $b['id']] = true;
+            }
+            $cache['fg'] = $ids;
+        }
+        return isset($cache['fg'][$fgId]) ? self::ALIAS_CATCH_UP_BLOCK_FG : null;
+    }
+
     /**
      * Per alias base code (aliases.internal_code_base):
      *  'times': the alias groups bulk publish uses (deduplicateAliasesByBaseCode,
@@ -1165,6 +1407,8 @@ class BulkPublishController
      *    all its members (mergeAliasSheetTimes()). Deleted sheets do not
      *    count (owner, 2026-12-15): a deleted alias sheet of the run is
      *    missing and is published again.
+     *  'codes': the same groups' printed codes (the code their sheet prints,
+     *    dedupeRows(); 2026-12-22, for aliasCatchUp() and its run log lines).
      *  'republish': the alias groups to publish again although the run gave
      *    them nothing to complete (aliasRepublishPlan(): a group of its own
      *    since 2026-12-17 with no sheet yet, sheets that print another code,
@@ -1180,7 +1424,7 @@ class BulkPublishController
      * material indexes), the sources in two queries, and one read of the
      * newest sheet's file name and version per alias group.
      *
-     * @return array{times: array<string, array<int, array<string, array{v: int, last: string}>>>, republish: array<string, array<int, string>>}
+     * @return array{times: array<string, array<int, array<string, array{v: int, last: string}>>>, codes: array<string, array<int, string>>, republish: array<string, array<int, string>>}
      */
     private static function aliasSheetData(Database $db): array
     {
@@ -1225,14 +1469,16 @@ class BulkPublishController
             }
         }
 
-        $out = [];
+        $out   = [];
+        $codes = [];
         foreach ($groups as $base => $rows) {
             foreach (self::deduplicateAliasesByBaseCode($rows) as $rep) {
-                $out[$base][(int) $rep['id']] = self::mergeAliasSheetTimes($rep['member_ids'], $byAlias);
+                $out[$base][(int) $rep['id']]   = self::mergeAliasSheetTimes($rep['member_ids'], $byAlias);
+                $codes[$base][(int) $rep['id']] = (string) $rep['customer_code'];
             }
         }
         $resolvable = array_filter($groups, static fn(array $rows): bool => isset($srcOf[(int) $rows[0]['id']]));
-        return ['times' => $out, 'republish' => self::aliasRepublishByBase($db, $resolvable, $newest, $highest, $newestAny, $otherHigh)];
+        return ['times' => $out, 'codes' => $codes, 'republish' => self::aliasRepublishByBase($db, $resolvable, $newest, $highest, $newestAny, $otherHigh)];
     }
 
     /**
@@ -1429,7 +1675,9 @@ class BulkPublishController
      *         Those sheets are never sent; the group is published again
      *         from its product, at the group's next number (above them).
      * An alias group that never had a sheet and shares nothing is left to
-     * on-demand publishing, as before. Deleted sheets do not count.
+     * on-demand publishing, as before (one whose sheets are all older than
+     * its product's current version: aliasesBehind(), 2026-12-22). Deleted
+     * sheets do not count.
      *
      * @param list<array{id:int|string, customer_code:string}> $rows aliases of ONE internal base, customer_code order
      * @param array<int,int>    $newest    alias id => newest published, not deleted sheet id (of the product the base resolves to)
@@ -1600,6 +1848,8 @@ class BulkPublishController
         $age       = self::ageReport($eligibility, $resaleEligibility, $companyPhoneError, $rmPlPlan);
         // Global hazard rules (migration 078): what a rule change brings, holds or defers.
         $hazardRules = self::hazardRuleReport($eligibility, $companyPhoneError);
+        // Alias SDSs left behind by their product's current version (2026-12-22): aliasCatchUpReport().
+        $aliasCatchUp = self::aliasCatchUpReport($eligibility, $resaleEligibility, $companyPhoneError);
         $autoRow   = $db->fetch("SELECT `value` FROM settings WHERE `key` = 'cms_sync.auto_bulk_publish'");
         $cmsRow    = $db->fetch("SELECT `value` FROM settings WHERE `key` = 'cms_sync.enabled'");
 
@@ -1629,6 +1879,7 @@ class BulkPublishController
             'hazardRuleList'      => array_slice($hazardRules['due'], 0, 200),
             'hazardRulesAvailable' => \SDS\Services\GlobalHazardRuleStore::available($db),
             'ruleCap'             => self::maxRuleRepublishPerRun($db),
+            'aliasCatchUp'        => $aliasCatchUp,
             'autoBulkPublish'     => $autoRow === null || (string) $autoRow['value'] !== '0',
             'cmsSyncEnabled'      => $cmsRow === null || (string) $cmsRow['value'] !== '0',   // as cron/cms-sync.php reads it
         ]);
@@ -1660,6 +1911,15 @@ class BulkPublishController
      * whose current version is missing languages (missingLanguages()); the
      * run publishes just those languages at that version.
      *
+     * Alias SDSs left behind (owner, 2026-12-22; not in upstream mode): a
+     * fresh FG with an alias group that has sheets of it but none from its
+     * current version (aliasesBehind()) is 'incomplete' too; its entry names
+     * those groups ('aliases_behind', printed codes) and, when nothing else
+     * made it incomplete, carries 'catch_up_only' (completionItems() then
+     * publishes just those groups). Not for an FG held after a failed new
+     * version; a group whose own publish failed in the last AGE_RETRY_HOURS
+     * hours waits ('alias_catch_up_held', aliasCatchUp()).
+     *
      * 2-year republish (owner, 2026-12-15; not in upstream mode): a fresh FG
      * whose current version was first published on or before ageCutoff(),
      * shipped in the last AGE_SHIPPED_YEARS years and not failed in the last
@@ -1684,15 +1944,20 @@ class BulkPublishController
      * sheet carries — Rule 1's set plus raw-material lines the walker
      * re-routes into a finished good (Section 15 still reads those lines as
      * raw materials). That mode skips the missing-language / alias-sheet
-     * work, so its 'incomplete' is empty. $reviewedRms: the
+     * work, so its 'incomplete' is empty; it adds 'components_waiting'
+     * (2026-12-22, aliasCatchUpBlock()): the fresh finished goods the full
+     * mode would not complete because a finished-good component is neither
+     * published nor eligible (Rule 3 on 'incomplete'). $reviewedRms: the
      * loadReviewedRmIds() set when the caller already has it.
      *
      * @return array{eligible:   array<int,array{id:int,product_code:string,age_due?:bool}>,
      *               blocked:    array<int,array{id:int,product_code:string}>,
-     *               incomplete: array<int,array{id:int,product_code:string,version:int,missing:string[]}>,
+     *               incomplete: array<int,array{id:int,product_code:string,version:int,missing:string[],aliases_behind?:string[],catch_up_only?:bool}>,
      *               upstream_rms?: array<int,int[]>,
+     *               components_waiting?: list<array{id:int,product_code:string}>,
      *               age?: array{cutoff:string, due:array, blocked:array, retry:array, unshipped:int, frozen:array},
-     *               hazard_rules?: array{halted:?string, unchecked:int, unreadable:int, retry:array, deferred:int, cap:int}}
+     *               hazard_rules?: array{halted:?string, unchecked:int, unreadable:int, retry:array, deferred:int, cap:int},
+     *               alias_catch_up_held?: list<array{id:int,product_code:string,code:string,failed_at:string,reason:string}>}
      */
     public static function computeEligibleFinishedGoods(Database $db, bool $withUpstreamRms = false, ?array $reviewedRms = null): array
     {
@@ -1709,7 +1974,7 @@ class BulkPublishController
         );
 
         if (empty($fgs)) {
-            return ['eligible' => [], 'blocked' => []] + ($withUpstreamRms ? ['upstream_rms' => []] : []);
+            return ['eligible' => [], 'blocked' => []] + ($withUpstreamRms ? ['upstream_rms' => [], 'components_waiting' => []] : []);
         }
 
         // ── Batch-load every table needed for the recursion & rule checks ──
@@ -1799,8 +2064,9 @@ class BulkPublishController
             ];
         }
         $languages  = App::config('sds.supported_languages', ['en', 'es', 'fr', 'de']);
-        $aliasData  = $withUpstreamRms ? ['times' => [], 'republish' => []] : self::aliasSheetData($db);
+        $aliasData  = $withUpstreamRms ? ['times' => [], 'codes' => [], 'republish' => []] : self::aliasSheetData($db);
         $aliasTimes = $aliasData['times'];
+        $catchUp    = ['failures' => null, 'held' => []];   // alias groups left behind (2026-12-22): aliasCatchUp()
         // 2-year republish (owner, 2026-12-15): full mode only, so the upstream
         // mode (send holds, TSCA scope, the 2am lists) stays as it was.
         $ageCtx = self::ageContext($withUpstreamRms ? null : self::ageCutoff(time(), self::maxSheetAgeMonths($db)));
@@ -1908,6 +2174,7 @@ class BulkPublishController
         $blocked    = [];
         $incomplete = [];
         $upstreamByFg = [];
+        $freshUpstream = [];   // upstream mode: the fresh FGs, for 'components_waiting' (2026-12-22)
 
         foreach ($fgs as $fg) {
             $result      = $walk((int) $fg['formula_id'], []);
@@ -1951,6 +2218,7 @@ class BulkPublishController
             $lastPub = self::currentVersionPublishedAt($byLang, $languages);
             if ($lastPub !== null && $maxTs !== null && $lastPub >= $maxTs) {
                 if ($withUpstreamRms) {
+                    $freshUpstream[] = $entry;
                     continue;   // TSCA hold mode: 'incomplete' is not used
                 }
                 // Global hazard rules (migration 078): a fresh product whose
@@ -1960,6 +2228,7 @@ class BulkPublishController
                 // before the age check: one new version, with the rule change
                 // summary). Its new version failed in the last 24 hours: held
                 // (as the 2-year republish), then the checks below as before.
+                $held = false;   // its new version failed in the last 24 hours (rule or 2-year): no alias catch-up alone (2026-12-22)
                 if ($ruleCtx !== null) {
                     $curV   = self::currentVersion($byLang, $languages);
                     $change = \SDS\Services\GlobalHazardRuleStaleness::decide(
@@ -1979,6 +2248,7 @@ class BulkPublishController
                             continue;
                         }
                         $ruleCtx['retry'][] = $entry + $ruleInfo + ['change' => $change['change'], 'failed_at' => $failure['failed_at'], 'reason' => $failure['message']];
+                        $held = true;
                     }
                 }
                 // 2-year republish: a fresh product whose current version was
@@ -1994,13 +2264,22 @@ class BulkPublishController
                         continue;
                     }
                     self::noteAgeHold($ageCtx, $hold, $entry + $ageInfo, $failure);
+                    $held = $held || $hold === 'retry';
                 }
                 $gap = self::missingLanguages($byLang, $languages);
-                if ($gap === null && (self::aliasesIncomplete($aliasTimes[(string) $fg['product_code']] ?? [], $lastPub, $languages)
-                    || !empty($aliasData['republish'][(string) $fg['product_code']]))) {
+                $code  = (string) $fg['product_code'];
+                $other = $gap !== null || self::aliasesIncomplete($aliasTimes[$code] ?? [], $lastPub, $languages)
+                    || !empty($aliasData['republish'][(string) $fg['product_code']]);
+                // Alias groups this version left behind (owner, 2026-12-22): completed with it,
+                // or alone bring it here ('catch_up_only'), aliasCatchUp().
+                $behind = self::aliasCatchUp($db, $catchUp, $aliasData, $code, $lastPub, $other, $held, $entry);
+                if ($gap === null && ($other || $behind !== [])) {
                     $gap = ['version' => self::currentVersion($byLang, $languages), 'missing' => []];
                 }
                 if ($gap !== null) {
+                    if ($behind !== []) {
+                        $entry += ['aliases_behind' => $behind] + ($other ? [] : ['catch_up_only' => true]);
+                    }
                     $incomplete[] = $entry + $gap + ['since' => $lastPub];
                 }
                 continue;
@@ -2070,7 +2349,7 @@ class BulkPublishController
         // upstream FG component must be published or eligible. One that is
         // not waits for a later run (it is already published, so not blocked).
         $eligibleIds = array_flip(array_column($eligible, 'id'));
-        $incomplete  = array_values(array_filter($incomplete, function (array $entry) use ($fgToFormulaId, $walk, $lastPublishedByFg, $eligibleIds): bool {
+        $componentsReady = function (array $entry) use ($fgToFormulaId, $walk, $lastPublishedByFg, $eligibleIds): bool {
             $formulaId = $fgToFormulaId[$entry['id']] ?? null;
             if ($formulaId === null) {
                 return false;
@@ -2081,7 +2360,14 @@ class BulkPublishController
                 }
             }
             return true;
-        }));
+        };
+        $incomplete  = array_values(array_filter($incomplete, $componentsReady));
+        // Upstream mode (2026-12-22, aliasCatchUpBlock()): the fresh products
+        // this check would keep waiting. Fresh components are published, so
+        // the upstream mode's eligible set gives the same answer as the full one.
+        $componentsWaiting = $withUpstreamRms
+            ? array_values(array_filter($freshUpstream, static fn (array $e): bool => !$componentsReady($e)))
+            : [];
 
         // 2-year republish: blocked products (Rule 1 or 3) over the age and in
         // scope are listed with the reason, never republished; frozen
@@ -2116,7 +2402,7 @@ class BulkPublishController
         }
 
         return ['eligible' => $eligible, 'blocked' => $blocked, 'incomplete' => $incomplete]
-            + ($withUpstreamRms ? ['upstream_rms' => $upstreamByFg] : [])
+            + ($withUpstreamRms ? ['upstream_rms' => $upstreamByFg, 'components_waiting' => $componentsWaiting] : ['alias_catch_up_held' => $catchUp['held']])
             + ($ageCtx['cutoff'] !== null ? ['age' => self::ageResult($ageCtx, $eligible)] : [])
             // Global hazard rules (hazardRuleReport()): only when there was something to check.
             + ($ruleCtx !== null ? ['hazard_rules' => [
@@ -2194,7 +2480,9 @@ class BulkPublishController
      * this cron-path query working before migration 064 runs.
      *
      * 'incomplete': fresh RMs whose current version is missing languages, as
-     * in computeEligibleFinishedGoods().
+     * in computeEligibleFinishedGoods(); alias groups its current version
+     * left behind too (2026-12-22, the alias representative only:
+     * 'aliases_behind', 'catch_up_only', 'alias_catch_up_held', as there).
      *
      * 2-year republish (owner, 2026-12-15): as in computeEligibleFinishedGoods()
      * ('age_due' entries, 'age' report without frozen private labels). In
@@ -2206,7 +2494,8 @@ class BulkPublishController
      *
      * @return array{eligible:   array<int,array{rm_id:int,base_code:string,description:string}>,
      *               blocked:    array<int,array{rm_id:int,base_code:string,description:string}>,
-     *               incomplete: array<int,array{rm_id:int,base_code:string,description:string,version:int,missing:string[]}>}
+     *               incomplete: array<int,array{rm_id:int,base_code:string,description:string,version:int,missing:string[],aliases_behind?:string[],catch_up_only?:bool}>,
+     *               alias_catch_up_held?: list<array>}
      */
     public static function computeEligibleResaleItems(Database $db, bool $clearedOnly = false, ?array $reviewed = null): array
     {
@@ -2308,6 +2597,7 @@ class BulkPublishController
         $languages  = App::config('sds.supported_languages', ['en', 'es', 'fr', 'de']);
         $aliasData  = self::aliasSheetData($db);
         $aliasTimes = $aliasData['times'];
+        $catchUp    = ['failures' => null, 'held' => []];   // alias groups left behind (2026-12-22): aliasCatchUp()
         // 2-year republish (owner, 2026-12-15), as for finished goods. The
         // send-hold checks call this mode too: with nothing over the age it
         // reads one setting; the shipments and failures only when needed.
@@ -2354,6 +2644,7 @@ class BulkPublishController
                 // 2-year republish: a new version, as for finished goods (the
                 // worker keeps the resale change summary, so a sheet published
                 // by hand still lets an item without a composition publish).
+                $held = false;   // its 2-year republish failed in the last 24 hours: no alias catch-up alone (2026-12-22)
                 if (self::isAgeDue($lastPub, $ageCtx['cutoff'])) {
                     $ageInfo = ['first_published_at' => $lastPub, 'current_version' => self::currentVersion($byLang, $languages)];
                     $hold    = self::ageHold($db, $ageCtx, (string) $c['base_code'], null, $byLang, $languages, $failure);
@@ -2362,16 +2653,24 @@ class BulkPublishController
                         continue;
                     }
                     self::noteAgeHold($ageCtx, $hold, $entry + $ageInfo, $failure);
+                    $held = $hold === 'retry';
                 }
                 // Up to date — skip, not blocked — unless its current version
-                // is missing languages or alias sheets (completed at that version).
+                // is missing languages or alias sheets (completed at that version),
+                // or left alias groups behind (2026-12-22, aliasCatchUp(): the alias
+                // representative carries the alias sheets).
                 $gap = self::missingLanguages($byLang, $languages);
-                if ($gap === null && $entry['alias_representative']
-                    && (self::aliasesIncomplete($aliasTimes[(string) $c['base_code']] ?? [], $lastPub, $languages)
-                        || !empty($aliasData['republish'][(string) $c['base_code']]))) {
+                $code  = (string) $c['base_code'];
+                $other = $gap !== null || $entry['alias_representative'] && (self::aliasesIncomplete($aliasTimes[$code] ?? [], $lastPub, $languages)
+                    || !empty($aliasData['republish'][(string) $c['base_code']]));
+                $behind = $entry['alias_representative'] ? self::aliasCatchUp($db, $catchUp, $aliasData, $code, $lastPub, $other, $held, $entry) : [];
+                if ($gap === null && ($other || $behind !== [])) {
                     $gap = ['version' => self::currentVersion($byLang, $languages), 'missing' => []];
                 }
                 if ($gap !== null) {
+                    if ($behind !== []) {
+                        $entry += ['aliases_behind' => $behind] + ($other ? [] : ['catch_up_only' => true]);
+                    }
                     $incomplete[] = $entry + $gap + ['since' => $lastPub];
                 }
                 continue;
@@ -2381,6 +2680,7 @@ class BulkPublishController
         }
 
         return ['eligible' => $eligible, 'blocked' => $blocked, 'incomplete' => $incomplete]
+            + ['alias_catch_up_held' => $catchUp['held']]
             + ($ageCtx['cutoff'] !== null ? ['age' => self::ageResult($ageCtx, $eligible)] : []);
     }
 
@@ -2909,9 +3209,15 @@ class BulkPublishController
      *    language at the group's next one when aliasRepublishPlan() names
      *    the group ('source', 'new', 'code', 'number'). Only the alias
      *    sheets published from this source count (AliasPublisher::fromSource());
+     *    a group with sheets but none from that run (left behind, aliasesBehind())
+     *    is so published at its next number in every language;
      *  - for an FG, its active auto-republish private-label items that are
      *    not yet derived from this version in every configured language
      *    (including items never published, as a normal run would emit them).
+     * An entry only left-behind alias groups brought ('catch_up_only',
+     * 2026-12-22) gets just those groups ('aliases_behind'): its other alias
+     * groups (one never published stays on demand) and its private label
+     * items are left as they were.
      * Items carry 'completion' => true (counted in the runner's log), and
      * 'age_due' => true when the version is a 2-year republish (a finished
      * good whose version's first sheet has AGE_CHANGE_SUMMARY), and
@@ -2976,7 +3282,17 @@ class BulkPublishController
         // maxima below mix two members' sheets and say nothing about this run), or a newest sheet
         // from another product (a re-pointed alias).
         $republish = $aliases === [] ? [] : self::aliasRepublishFor($db, $code, $source);
+        // Only left-behind groups brought this source (2026-12-22): just those, matched by the
+        // code their sheet prints (the planner's group keys are dedupeRows()'s, as here).
+        $only   = !empty($entry['catch_up_only']);
+        $behind = [];
+        foreach ((array) ($entry['aliases_behind'] ?? []) as $printed) {
+            $behind[mb_strtoupper((string) $printed)] = true;
+        }
         foreach ($aliases as $alias) {
+            if ($only && !isset($behind[mb_strtoupper((string) $alias['customer_code'])])) {
+                continue;
+            }
             $aliasId = (int) $alias['id'];   // the group's first member by code (the plan's key)
             // The group's sheet owner, its next number and its members (AliasPublisher::nextWrite()):
             // the group is judged and written as one, whichever member its sheets sit under.
@@ -3015,7 +3331,7 @@ class BulkPublishController
             }
         }
 
-        if (!$isResale) {
+        if (!$isResale && !$only) {
             $plItems = \SDS\Models\PrivateLabelItem::forFinishedGood($srcId, true);
             $latest  = $plItems === [] ? [] : \SDS\Models\PrivateLabelItem::latestByItem(array_column($plItems, 'id'));
             foreach ($plItems as $pli) {

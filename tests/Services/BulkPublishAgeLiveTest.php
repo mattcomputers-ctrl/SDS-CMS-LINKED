@@ -355,8 +355,10 @@ try {
     check($got === $want, 'base and alias items at MAX+1, the auto private label, all with age_due; the frozen one not emitted; a stale one without age_due', $got);
 
     echo "\nNo loop\n";
-    // The republish of OLD succeeded: v4 in every language, now.
+    // The republish of OLD succeeded: v4 in every language, now, with its alias's v7 (2026-12-22:
+    // an alias group left on its older v6 would be caught up, BulkPublishController::aliasesBehind()).
     $sheets(['finished_good_id' => $oldFg], 4, $ago('-1 minute'), [], BP::AGE_CHANGE_SUMMARY);
+    $sheets(['finished_good_id' => $oldFg, 'alias_id' => $aOld], 7, $ago('-1 minute'), [], BP::AGE_CHANGE_SUMMARY);
     // An interrupted 2-year run of INC: only the first language's v4.
     $sv(['finished_good_id' => $inc], $first, 4, $ago('-1 minute'), 0, BP::AGE_CHANGE_SUMMARY);
     // DRM ships again; ALS's republish failed now.

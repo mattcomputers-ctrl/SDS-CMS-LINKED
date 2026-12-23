@@ -27,12 +27,12 @@ $canAddPl   = can_edit('private_label');
             <th>Address</th>
             <th>Phone</th>
             <th>Private label</th>
-            <th>Actions</th>
+            <th class="col-actions">Actions</th>
         </tr>
     </thead>
     <tbody>
     <?php if (empty($manufacturers)): ?>
-        <tr><td colspan="6" class="text-muted" style="text-align: center;">No manufacturers found. Add one to get started.</td></tr>
+        <tr><td colspan="6" class="table-empty">No manufacturers found. Add one to get started.</td></tr>
     <?php endif; ?>
     <?php foreach ($manufacturers as $m): ?>
         <tr>
@@ -84,7 +84,7 @@ $canAddPl   = can_edit('private_label');
                     <?php endif; ?>
                 <?php endif; ?>
             </td>
-            <td>
+            <td class="col-actions">
                 <a href="/manufacturers/<?= (int) $m['id'] ?>/edit" class="btn btn-sm">Edit</a>
                 <?php if (can_edit('manufacturers')): ?>
                     <form method="POST" action="/manufacturers/<?= (int) $m['id'] ?>/delete" style="display: inline;">

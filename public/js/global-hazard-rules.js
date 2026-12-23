@@ -291,15 +291,14 @@
 
         var rowEls = setEl.querySelectorAll('.ghr-row');
         Array.prototype.forEach.call(rowEls, function (rowEl, i) {
-            // "and" before every condition but the first; "or" before every row but the first.
+            // "where" before a row's first condition, "and" before the others; "or" before every row but the first.
             Array.prototype.forEach.call(rowEl.querySelectorAll('.ghr-and'), function (el, j) {
-                el.style.visibility = j === 0 ? 'hidden' : 'visible';
+                el.textContent = j === 0 ? 'where' : 'and';
             });
             var prev = rowEl.previousElementSibling;
             if (i > 0 && !(prev && prev.classList.contains('ghr-or'))) {
                 var or = document.createElement('div');
                 or.className = 'ghr-or text-muted';
-                or.style.cssText = 'font-weight:600; margin:0.15rem 0 0.15rem 0.5rem;';
                 or.textContent = 'or';
                 rowEl.parentNode.insertBefore(or, rowEl);
             }

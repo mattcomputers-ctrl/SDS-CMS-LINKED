@@ -85,17 +85,20 @@ $csvUrl = P65L::url(array_filter(['q' => $query, 'item' => $target, 'format' => 
                 <a href="/prop65-lookup" class="btn btn-outline">Clear</a>
             <?php endif; ?>
         </div>
-        <label class="inline-check" style="margin-top: 0.5rem; display: inline-block;">
+        <label class="inline-check" style="margin-top: 0.5rem;">
             <input type="checkbox" name="shipped" value="1" id="p65shipped" <?= $shipped ? 'checked' : '' ?>>
             Shipped in the last <?= (int) $years ?> years
         </label>
     </form>
+    <details class="help-details">
+    <summary>What is listed, and what the SDS Prop 65 warning column means</summary>
     <p class="text-muted" style="margin-top: 0;">
         A raw material lists a Prop 65 chemical when its edit page shows it: <em>Auto-detected (from composition)</em>
         (any percentage) or a <em>Manual entry</em>. The <strong>SDS Prop 65 warning</strong> column is what the item's SDS
         says today, worked out with the SDS rules from the current formula and raw material data (published or not):
         <em>Yes</em> when the warning names the chemical, otherwise why not.
     </p>
+    </details>
 
 <?php if (!empty($noCache)): ?>
     <div class="alert alert-warning">The Prop 65 Lookup result cache (migration 073) is missing, so every search runs all its items through the SDS rules again and can take minutes. Run <code>update.sh</code> to add it.</div>

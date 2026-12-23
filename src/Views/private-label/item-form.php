@@ -62,7 +62,6 @@ $initialPrint   = $identity !== null
     ? $identity['code'] . ((string) $identity['description'] !== '' ? ' — ' . $identity['description'] : '')
         . ' (' . ($sourceLabels[$identity['source']] ?? $identity['source']) . ')'
     : 'select a product';
-$radioLabelStyle = 'display: flex; align-items: flex-start; gap: 0.45rem; cursor: pointer; font-weight: normal; margin-bottom: 0.35rem;';
 ?>
 
 <p><a href="<?= e($backUrl) ?>">&larr; Back to <?= e($manufacturer['name']) ?></a></p>
@@ -74,15 +73,14 @@ $radioLabelStyle = 'display: flex; align-items: flex-start; gap: 0.45rem; cursor
             <input type="hidden" name="manufacturer_id" value="<?= $mid ?>">
         <?php endif; ?>
 
-        <h3>Manufacturer</h3>
-        <p>
-            <strong><?= e($manufacturer['name']) ?></strong>
-            <small class="text-muted">&mdash; this manufacturer's name, address, and contact details appear in Section 1 of the document.</small>
+        <p class="text-muted">
+            Manufacturer: <strong><?= e($manufacturer['name']) ?></strong>
+            &mdash; this manufacturer's name, address, and contact details appear in Section 1 of the document.
         </p>
 
-        <h3>Product</h3>
+        <h3 class="form-section-title">Product</h3>
         <div class="form-group">
-            <label for="product">Product <span class="text-danger">*</span></label>
+            <label for="product">Product<?php if (!$isEdit): ?> <span class="text-danger">*</span><?php endif; ?></label>
             <?php if ($isEdit): ?>
                 <input type="hidden" name="product" id="product"
                        value="<?= e($selectedKey) ?>"
@@ -113,22 +111,23 @@ $radioLabelStyle = 'display: flex; align-items: flex-start; gap: 0.45rem; cursor
             <?php endif; ?>
         </div>
 
-        <h3>Identity on the document</h3>
-        <div class="form-group">
-            <label style="<?= $radioLabelStyle ?>">
+        <h3 class="form-section-title">Identity on the document</h3>
+        <div class="choice-group">
+        <div class="form-group choice-card">
+            <label>
                 <input type="radio" name="identity_mode" value="base" <?= $currentMode === 'base' ? 'checked' : '' ?>>
-                <span><strong>Base product code and description</strong><br>
+                <span><strong>Base product code and description</strong>
                     <small class="text-muted">Prints the product's own code and description with this manufacturer's details.</small></span>
             </label>
         </div>
 
-        <div class="form-group">
-            <label style="<?= $radioLabelStyle ?>">
+        <div class="form-group choice-card">
+            <label>
                 <input type="radio" name="identity_mode" value="shared_alias" <?= $currentMode === 'shared_alias' ? 'checked' : '' ?>>
-                <span><strong>Shared alias from the main alias list</strong><br>
+                <span><strong>Shared alias from the main alias list</strong>
                     <small class="text-muted">Prints the alias code (pack-size suffix stripped) and the alias description.</small></span>
             </label>
-            <div id="sharedAliasFields" style="margin-left: 1.6rem;">
+            <div id="sharedAliasFields" class="choice-sub">
                 <select name="alias_id" id="alias_id">
                     <option value="">— Select a shared alias —</option>
                     <?php foreach ($initialAliases as $a): ?>
@@ -142,13 +141,13 @@ $radioLabelStyle = 'display: flex; align-items: flex-start; gap: 0.45rem; cursor
             </div>
         </div>
 
-        <div class="form-group">
-            <label style="<?= $radioLabelStyle ?>">
+        <div class="form-group choice-card">
+            <label>
                 <input type="radio" name="identity_mode" value="custom" <?= $currentMode === 'custom' ? 'checked' : '' ?>>
-                <span><strong>Manufacturer-specific code</strong><br>
+                <span><strong>Manufacturer-specific code</strong>
                     <small class="text-muted">A code that exists only for this manufacturer. It is never added to the main alias list.</small></span>
             </label>
-            <div id="customFields" style="margin-left: 1.6rem;">
+            <div id="customFields" class="choice-sub">
                 <div class="form-grid-2col">
                     <div class="form-group">
                         <label for="custom_code">Product code <span class="text-danger">*</span></label>
@@ -171,6 +170,7 @@ $radioLabelStyle = 'display: flex; align-items: flex-start; gap: 0.45rem; cursor
                 </div>
             </div>
         </div>
+        </div>
 
         <div class="form-group">
             <label for="custom_description">Description override</label>
@@ -182,7 +182,7 @@ $radioLabelStyle = 'display: flex; align-items: flex-start; gap: 0.45rem; cursor
             <strong>Will print as:</strong> <span id="willPrintText"><?= e($initialPrint) ?></span>
         </div>
 
-        <h3>Publishing</h3>
+        <h3 class="form-section-title">Publishing</h3>
         <div class="form-group">
             <label style="display: inline-flex; align-items: center; gap: 0.4rem; cursor: pointer; font-weight: normal;">
                 <input type="checkbox" name="auto_republish" value="1" <?= $autoRepublish ? 'checked' : '' ?>>
@@ -205,15 +205,16 @@ $radioLabelStyle = 'display: flex; align-items: flex-start; gap: 0.45rem; cursor
 
         <div class="form-actions">
             <button type="submit" class="btn btn-primary"><?= $isEdit ? 'Save changes' : 'Save item' ?></button>
-            <span class="inline-form">
-                <button type="button" id="livePreviewBtn" class="btn btn-outline" title="Opens a live preview with the current identity in a new tab">Preview</button>
-                <select id="preview_lang" style="width: auto;">
+            <a href="<?= e($backUrl) ?>" class="btn btn-outline">Cancel</a>
+            <span class="inline-form" style="margin-left: auto;">
+                <label for="preview_lang" class="text-muted" style="margin: 0; font-size: .85rem;">Preview in</label>
+                <select id="preview_lang">
                     <?php foreach ($languages as $lang): ?>
                         <option value="<?= e($lang) ?>"><?= e($langNames[$lang] ?? strtoupper($lang)) ?></option>
                     <?php endforeach; ?>
                 </select>
+                <button type="button" id="livePreviewBtn" class="btn btn-outline" title="Opens a live preview with the current identity in a new tab">Preview</button>
             </span>
-            <a href="<?= e($backUrl) ?>" class="btn btn-outline">Cancel</a>
         </div>
     </form>
 </div>

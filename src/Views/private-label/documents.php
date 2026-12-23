@@ -6,7 +6,7 @@
 
 <div class="toolbar">
     <form method="GET" action="/private-label/documents" class="search-form">
-        <input type="text" name="search" value="<?= e($search) ?>" placeholder="Search code, description, base product, or manufacturer...">
+        <input type="text" name="search" value="<?= e($search) ?>" placeholder="Search code, description, base product, or manufacturer..." style="width: 28rem;">
         <select name="manufacturer_id">
             <option value="">All Manufacturers</option>
             <?php foreach ($manufacturers as $m): ?>
@@ -49,13 +49,13 @@
                 <th>Version</th>
                 <th>Language</th>
                 <th>Published</th>
-                <th>Actions</th>
+                <th class="col-actions col-actions-wrap">Actions</th>
             </tr>
         </thead>
         <tbody>
         <?php foreach ($items as $doc): ?>
             <tr>
-                <td><strong><?= e($doc['display_code']) ?></strong></td>
+                <td class="nowrap"><strong><?= e($doc['display_code']) ?></strong></td>
                 <td><?= e($doc['display_description']) ?></td>
                 <?php $base = $doc['base']; ?>
                 <td>
@@ -82,14 +82,14 @@
                         <br><small class="text-muted">by <?= e($doc['published_by_name']) ?></small>
                     <?php endif; ?>
                 </td>
-                <td style="white-space: nowrap;">
+                <td class="col-actions col-actions-wrap"><div class="row-actions">
                     <?php if (!empty($doc['pdf_path'])): ?>
                         <a href="/private-label/<?= (int) $doc['id'] ?>/download" class="btn btn-sm btn-primary pdf-link">View PDF</a>
                     <?php else: ?>
                         <span class="badge badge-muted">no PDF</span>
                     <?php endif; ?>
                     <a href="/private-label/<?= (int) $doc['id'] ?>/preview" class="btn btn-sm btn-outline" target="_blank">Preview</a>
-                </td>
+                </div></td>
             </tr>
         <?php endforeach; ?>
         </tbody>

@@ -76,12 +76,12 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
     <?php endif; ?>
 
     <?php if ($nr['can_set']): ?>
-        <form method="POST" action="/raw-materials/<?= (int) $item['id'] ?>/sds-requirement" style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap;">
+        <form method="POST" action="/raw-materials/<?= (int) $item['id'] ?>/sds-requirement" class="setting-form">
             <?= csrf_field() ?>
             <input type="hidden" name="sds_not_required" value="0">
             <label style="margin: 0;"><input type="checkbox" name="sds_not_required" value="1" <?= $nr['flagged'] ? 'checked' : '' ?>>
                 <strong>No SDS required</strong> (not a chemical)</label>
-            <input type="text" name="note" maxlength="255" placeholder="Note (optional), e.g. 5-gallon pail" style="min-width: 260px;">
+            <input type="text" name="note" maxlength="255" placeholder="Note (optional), e.g. 5-gallon pail">
             <button type="submit" class="btn btn-sm btn-primary">Save SDS requirement</button>
         </form>
     <?php else: ?>
@@ -108,7 +108,7 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
     <?php endif; ?>
 
     <?php if ($tr['can_set']): ?>
-        <form method="POST" action="/determinations/tsca-rm" style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap;">
+        <form method="POST" action="/determinations/tsca-rm" class="setting-form">
             <?= csrf_field() ?>
             <input type="hidden" name="raw_material_id" value="<?= (int) $item['id'] ?>">
             <input type="hidden" name="back_to" value="raw_material">
@@ -117,7 +117,7 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
                     <option value="<?= e($val) ?>" <?= $tr['status'] === $val ? 'selected' : '' ?>><?= e($label) ?></option>
                 <?php endforeach; ?>
             </select>
-            <input type="text" name="tsca_note" maxlength="500" value="<?= e($tr['note']) ?>" placeholder="Basis (required for an override), e.g. Supplier SDS Section 15: all components listed on or exempt from TSCA" style="min-width: 360px; flex: 1;">
+            <input type="text" name="tsca_note" maxlength="500" value="<?= e($tr['note']) ?>" placeholder="Basis (required for an override), e.g. Supplier SDS Section 15: all components listed on or exempt from TSCA">
             <button type="submit" class="btn btn-sm btn-primary">Save TSCA status</button>
         </form>
     <?php else: ?>
@@ -144,7 +144,7 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
         <?php endif; ?>
         <div class="form-grid-2col">
             <div class="form-group">
-                <label for="internal_code">Internal Code *</label>
+                <label for="internal_code">Internal Code <span class="text-danger" aria-hidden="true">*</span></label>
                 <input type="text" id="internal_code" name="internal_code"
                        value="<?= e(old('internal_code', $item['internal_code'] ?? '')) ?>" required>
             </div>
@@ -192,7 +192,7 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
         </div>
 
         <!-- Supplier SDS Upload -->
-        <h3>Supplier SDS</h3>
+        <h3 class="form-section-title">Supplier SDS</h3>
         <div class="form-grid-2col">
             <div class="form-group full-width">
                 <?php
@@ -210,7 +210,7 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
                     ksort($sdsCurrentBySupplier);
                 ?>
                 <?php if ($isEdit && !empty($sdsCurrentBySupplier)): ?>
-                    <div style="margin-bottom: 0.5rem; padding: 0.5rem 0.75rem; background: #f0f4f8; border-radius: 4px;">
+                    <div class="subpanel">
                         <strong>Current SDS by supplier</strong>
                         <ul style="margin: 0.35rem 0 0; padding-left: 1.1rem;">
                         <?php foreach ($sdsCurrentBySupplier as $supKey => $cur): ?>
@@ -269,7 +269,7 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
         </div>
 
         <?php if ($isEdit && !empty($sdsCurrentBySupplier)): ?>
-            <div class="card" style="margin-top: 0.5rem; padding: 0.5rem 0.75rem; background: #f0f4f8;">
+            <div class="subpanel">
                 <strong>Supplier confirmation</strong>
                 <span class="text-muted" style="font-size: 0.85rem;">&mdash; when a vendor confirms their existing SDS is still current, record it here instead of re-uploading.</span>
                 <table class="table table-sm" style="margin: 0.4rem 0 0;">
@@ -304,7 +304,7 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
 
         <?php if ($isEdit && !empty($sdsHistory)): ?>
         <!-- SDS History -->
-        <h3>SDS History</h3>
+        <h3 class="form-section-title">SDS History</h3>
         <p class="text-muted" style="margin-top: -0.25rem;">Newest first. The most recent upload for each supplier is that supplier's <strong>current</strong> SDS.</p>
         <table class="table table-sm">
             <thead>
@@ -346,7 +346,7 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
         <?php endif; ?>
 
         <!-- Physical Properties -->
-        <h3>Physical Properties</h3>
+        <h3 class="form-section-title">Physical Properties</h3>
         <div class="form-grid-3col">
             <div class="form-group">
                 <label for="voc_wt">VOC wt%</label>
@@ -429,13 +429,15 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
                         Flash Point Greater than (&gt;)
                     </label>
                 </div>
-                <small class="text-muted">The SDS flash point is the weight-averaged flash point of the raw materials that carry one; raws left blank are left out of the average. Enter a high value (e.g. 100) for water and other non-flammable liquid raws so they count, and a flash point on every solvent. Ticking &quot;&gt;&quot; on any raw makes the product value a &quot;&gt; n&quot; value.</small>
+                <small class="text-muted">The SDS flash point is the weight-averaged flash point of the raw materials that carry one; raws left blank are left out of the average.</small>
+                <details class="field-help"><summary>More about this field</summary><p>Enter a high value (e.g. 100) for water and other non-flammable liquid raws so they count, and a flash point on every solvent. Ticking &quot;&gt;&quot; on any raw makes the product value a &quot;&gt; n&quot; value.</p></details>
             </div>
             <div class="form-group">
                 <label for="boiling_point_c">Initial Boiling Point (&deg;C)</label>
                 <input type="number" id="boiling_point_c" name="boiling_point_c" step="0.1"
                        value="<?= e(old('boiling_point_c', $item['boiling_point_c'] ?? '')) ?>">
-                <small class="text-muted"><span id="boiling_point_f"></span>Lowest-boiling component. Leave blank when not known (pigments, resins); the SDS prints the lowest value among the formula's raw materials, or "Not determined".</small>
+                <small class="text-muted"><span id="boiling_point_f"></span>Lowest-boiling component.</small>
+                <details class="field-help"><summary>More about this field</summary><p>Leave blank when not known (pigments, resins); the SDS prints the lowest value among the formula's raw materials, or "Not determined".</p></details>
             </div>
             <script>
             (function() {
@@ -465,7 +467,8 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
                         <option value="<?= e($cdVal) ?>" <?= (old('combustible_dust', $item['combustible_dust'] ?? 'not_assessed') === $cdVal) ? 'selected' : '' ?>><?= e($cdLabel) ?></option>
                     <?php endforeach; ?>
                 </select>
-                <small class="text-muted">From the vendor SDS Section 2 ("May form combustible dust concentrations in air"). A Powder or Solid product containing a material marked Yes is classified as a combustible dust (SDS Sections 2, 5, 7 and 15); changing to or from Yes bumps the material so affected SDSs republish. Not assessed only adds a preview / readiness warning on Powder or Solid products and never blocks publishing.</small>
+                <small class="text-muted">From the vendor SDS Section 2 ("May form combustible dust concentrations in air").</small>
+                <details class="field-help"><summary>More about this field</summary><p>A Powder or Solid product containing a material marked Yes is classified as a combustible dust (SDS Sections 2, 5, 7 and 15); changing to or from Yes bumps the material so affected SDSs republish. Not assessed only adds a preview / readiness warning on Powder or Solid products and never blocks publishing.</p></details>
             </div>
             <div class="form-group">
                 <label for="solubility">Solubility</label>
@@ -493,7 +496,8 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
                         <option value="<?= e($smVal) ?>" <?= (old('substance_mixture', $item['substance_mixture'] ?? 'auto') === $smVal) ? 'selected' : '' ?>><?= e($smLabel) ?></option>
                     <?php endforeach; ?>
                 </select>
-                <small class="text-muted">Mark Substance for a single-substance material. Used by this material's resale SDS and by any finished good whose formula is 100 % this material. Changing it bumps the material so affected SDSs republish.</small>
+                <small class="text-muted">Mark Substance for a single-substance material.</small>
+                <details class="field-help"><summary>More about this field</summary><p>Used by this material's resale SDS and by any finished good whose formula is 100 % this material. Changing it bumps the material so affected SDSs republish.</p></details>
             </div>
             <div class="form-group full-width">
                 <label for="notes">Notes</label>
@@ -502,7 +506,7 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
         </div>
 
         <!-- Manual GHS Classifications (for trade-secret vendor materials) -->
-        <h3>Manual GHS Classifications</h3>
+        <h3 class="form-section-title">Manual GHS Classifications</h3>
         <p class="text-muted">Use this section only when the vendor SDS provides hazard classifications but does NOT disclose CAS numbers (trade secret). When enabled, this raw material has no CAS constituents, and its GHS classifications flow into downstream SDSs as a combined "Trade Secret" component.</p>
 
         <div class="form-group">
@@ -572,18 +576,30 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
 
         <!-- CAS Constituents (inline) -->
         <div id="cas-constituents-section" style="display: <?= $hazNoCas ? 'none' : 'block' ?>;">
-        <h3>CAS Constituents</h3>
+        <h3 class="form-section-title">CAS Constituents</h3>
         <p class="text-muted">Enter the CAS numbers and concentrations from the supplier SDS. Chemical name will auto-populate when a valid CAS number is entered. Regulatory list membership and exposure limits are shown automatically.</p>
 
-        <table class="table" id="constituentsTable">
+        <div class="table-responsive">
+        <table class="table table-edit" id="constituentsTable">
+            <colgroup>
+                <col style="width: 9rem;">
+                <col>
+                <col style="width: 8rem;">
+                <col style="width: 8rem;">
+                <col style="width: 8rem;">
+                <col style="width: 8rem;">
+                <col style="width: 10rem;">
+                <col style="width: 10rem;">
+                <col style="width: 3.75rem;">
+            </colgroup>
             <thead>
                 <tr>
                     <th>CAS Number</th>
                     <th>Chemical Name</th>
-                    <th>% Min</th>
-                    <th>% Max</th>
-                    <th>% Exact</th>
-                    <th>Trade Secret</th>
+                    <th class="num">% Min</th>
+                    <th class="num">% Max</th>
+                    <th class="num">% Exact</th>
+                    <th class="text-center">Trade Secret</th>
                     <th>TS Description</th>
                     <th>TS H Codes</th>
                     <th></th>
@@ -604,7 +620,7 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
                     <td><input type="number" name="pct_min[<?= $i ?>]" value="<?= e((string) ($c['pct_min'] ?? '')) ?>" step="0.0001" class="input-xs"></td>
                     <td><input type="number" name="pct_max[<?= $i ?>]" value="<?= e((string) ($c['pct_max'] ?? '')) ?>" step="0.0001" class="input-xs"></td>
                     <td><input type="number" name="pct_exact[<?= $i ?>]" value="<?= e((string) ($c['pct_exact'] ?? '')) ?>" step="0.0001" class="input-xs"></td>
-                    <td><input type="checkbox" name="is_trade_secret[<?= $i ?>]" value="1" class="ts-checkbox" <?= ((int) ($c['is_trade_secret'] ?? 0)) ? 'checked' : '' ?>></td>
+                    <td class="text-center"><input type="checkbox" name="is_trade_secret[<?= $i ?>]" value="1" class="ts-checkbox" <?= ((int) ($c['is_trade_secret'] ?? 0)) ? 'checked' : '' ?>></td>
                     <td>
                         <input type="text" name="trade_secret_description[<?= $i ?>]" list="ts-desc-list" value="<?= e($c['trade_secret_description'] ?? '') ?>" placeholder="Type or select..." class="input-sm ts-desc-input" <?= ((int) ($c['is_trade_secret'] ?? 0)) ? '' : 'disabled' ?>>
                     </td>
@@ -613,7 +629,7 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
                         <span class="ts-hcodes-summary" style="font-size:0.8rem;"><?= e($c['trade_secret_h_codes'] ?? '') ?></span>
                         <button type="button" class="btn btn-sm ts-hcodes-btn" <?= ((int) ($c['is_trade_secret'] ?? 0)) ? '' : 'disabled' ?> style="margin-top:2px;">Select</button>
                     </td>
-                    <td><button type="button" class="btn btn-sm btn-danger remove-row">X</button></td>
+                    <td><button type="button" class="btn btn-sm btn-danger remove-row" aria-label="Remove row" title="Remove row">&times;</button></td>
                 </tr>
                 <?php endforeach; ?>
             <?php else: ?>
@@ -629,7 +645,7 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
                     <td><input type="number" name="pct_min[0]" step="0.0001" class="input-xs"></td>
                     <td><input type="number" name="pct_max[0]" step="0.0001" class="input-xs"></td>
                     <td><input type="number" name="pct_exact[0]" step="0.0001" class="input-xs"></td>
-                    <td><input type="checkbox" name="is_trade_secret[0]" value="1" class="ts-checkbox"></td>
+                    <td class="text-center"><input type="checkbox" name="is_trade_secret[0]" value="1" class="ts-checkbox"></td>
                     <td>
                         <input type="text" name="trade_secret_description[0]" list="ts-desc-list" placeholder="Type or select..." class="input-sm ts-desc-input" disabled>
                     </td>
@@ -638,13 +654,14 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
                         <span class="ts-hcodes-summary" style="font-size:0.8rem;"></span>
                         <button type="button" class="btn btn-sm ts-hcodes-btn" disabled style="margin-top:2px;">Select</button>
                     </td>
-                    <td><button type="button" class="btn btn-sm btn-danger remove-row">X</button></td>
+                    <td><button type="button" class="btn btn-sm btn-danger remove-row" aria-label="Remove row" title="Remove row">&times;</button></td>
                 </tr>
             <?php endif; ?>
             </tbody>
         </table>
+        </div>
 
-        <div style="margin-bottom: 1.5rem;">
+        <div class="table-add-row">
             <button type="button" id="addRow" class="btn btn-sm btn-outline">+ Add Row</button>
         </div>
 
@@ -692,7 +709,7 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
         </div><!-- /#cas-constituents-section -->
 
         <!-- California Proposition 65 — Auto (derived) + Manual (overrides) -->
-        <h3>California Proposition 65</h3>
+        <h3 class="form-section-title">California Proposition 65</h3>
 
         <?php
         // ── Prop 65 listing (Prop65TraceService, the one source of this
@@ -736,20 +753,20 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
                     <th>CAS</th>
                     <th>Chemical Name</th>
                     <th>Toxicity Type(s)</th>
-                    <th>Conc.</th>
+                    <th class="num">Conc.</th>
                     <th>Trace</th>
                 </tr>
             </thead>
             <tbody>
             <?php if (empty($p65AutoRows)): ?>
-                <tr><td colspan="5" class="text-muted" style="font-style: italic;">None detected from current composition.</td></tr>
+                <tr><td colspan="5" class="table-empty">None detected from current composition.</td></tr>
             <?php else: ?>
                 <?php foreach ($p65AutoRows as $ar): ?>
                 <tr>
                     <td><code><?= e($ar['cas_number']) ?></code><?php if (!empty($ar['is_trade_secret'])): ?> <span class="badge badge-error" title="Trade secret on the Prop 65 list: blocks SDS publishing">trade secret</span><?php endif; ?></td>
                     <td><?= e($ar['chemical_name']) ?></td>
                     <td><?= e($ar['toxicity_type']) ?></td>
-                    <td><?= $ar['effective_pct'] !== null ? e(number_format($ar['effective_pct'], 3)) . '%' : '—' ?></td>
+                    <td class="num"><?= $ar['effective_pct'] !== null ? e(number_format($ar['effective_pct'], 3)) . '%' : '—' ?></td>
                     <td><?= $ar['is_trace'] ? '<span class="badge badge-muted">trace</span>' : '—' ?></td>
                 </tr>
                 <?php endforeach; ?>
@@ -769,7 +786,14 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
             are pruned on save — let the Auto section handle those.
         </p>
 
-        <table class="table table-sm" id="prop65Table">
+        <table class="table table-sm table-edit" id="prop65Table">
+            <colgroup>
+                <col style="width: 9rem;">
+                <col>
+                <col>
+                <col style="width: 8rem;">
+                <col style="width: 2.75rem;">
+            </colgroup>
             <thead>
                 <tr>
                     <th>CAS Number</th>
@@ -810,19 +834,19 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
                         <label class="inline-check" style="font-size:0.85rem;"><input type="checkbox" class="p65-is-trace" name="p65_is_trace[<?= $pi ?>]" value="1" <?= !empty($p65['is_trace']) ? 'checked' : '' ?>> Trace</label>
                         <label class="inline-check" style="font-size:0.85rem;"><input type="checkbox" class="p65-is-override" name="p65_is_override[<?= $pi ?>]" value="1" <?= $entryOver ? 'checked' : '' ?>> Override</label>
                     </td>
-                    <td><button type="button" class="btn btn-sm btn-danger remove-p65">X</button></td>
+                    <td><button type="button" class="btn btn-sm btn-danger remove-p65" aria-label="Remove row" title="Remove row">&times;</button></td>
                 </tr>
                 <?php endforeach; ?>
             <?php endif; ?>
             </tbody>
         </table>
 
-        <div style="margin-bottom: 1.5rem;">
+        <div class="table-add-row">
             <button type="button" id="addProp65Row" class="btn btn-sm btn-outline">+ Add Prop 65 Chemical</button>
         </div>
 
         <!-- Hazardous Air Pollutants — Auto (derived) + Manual (overrides) -->
-        <h3>Hazardous Air Pollutants (HAPs)</h3>
+        <h3 class="form-section-title">Hazardous Air Pollutants (HAPs)</h3>
 
         <?php
         // ── Build the Auto section from this RM's constituents ─────
@@ -912,19 +936,19 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
                     <th>CAS</th>
                     <th>Chemical Name</th>
                     <th>Category</th>
-                    <th>Weight %</th>
+                    <th class="num">Weight %</th>
                 </tr>
             </thead>
             <tbody>
             <?php if (empty($hapAutoRows)): ?>
-                <tr><td colspan="4" class="text-muted" style="text-align:center;">No constituents on the HAP list.</td></tr>
+                <tr><td colspan="4" class="table-empty">No constituents on the HAP list.</td></tr>
             <?php else: ?>
                 <?php foreach ($hapAutoRows as $ar): ?>
                     <tr>
                         <td><?= e($ar['cas_number']) ?></td>
                         <td><?= e($ar['chemical_name']) ?></td>
                         <td><?= e($ar['category'] ?? '') ?: '<span class="text-muted">—</span>' ?></td>
-                        <td><?= $ar['effective_pct'] !== null ? number_format($ar['effective_pct'], 4) . '%' : '<span class="text-muted">—</span>' ?></td>
+                        <td class="num"><?= $ar['effective_pct'] !== null ? number_format($ar['effective_pct'], 4) . '%' : '<span class="text-muted">—</span>' ?></td>
                     </tr>
                 <?php endforeach; ?>
             <?php endif; ?>
@@ -939,12 +963,18 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
             is already in the Auto section above will be pruned on save.
         </p>
 
-        <table class="table table-sm" id="hapsTable">
+        <table class="table table-sm table-edit" id="hapsTable">
+            <colgroup>
+                <col>
+                <col style="width: 9rem;">
+                <col style="width: 8rem;">
+                <col style="width: 2.75rem;">
+            </colgroup>
             <thead>
                 <tr>
                     <th>HAP Chemical Name</th>
                     <th>CAS Number</th>
-                    <th>Weight % in RM</th>
+                    <th class="num">Weight % in RM</th>
                     <th></th>
                 </tr>
             </thead>
@@ -955,19 +985,19 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
                     <td><input type="text" name="hap_chemical_name[<?= $hi ?>]" value="<?= e($hap['chemical_name'] ?? '') ?>" class="input-sm" placeholder="e.g. Glycol ethers"></td>
                     <td><input type="text" name="hap_cas_number[<?= $hi ?>]" value="<?= e($hap['cas_number'] ?? '') ?>" class="input-sm" placeholder="(optional)"></td>
                     <td><input type="number" name="hap_weight_pct[<?= $hi ?>]" value="<?= e((string) ($hap['weight_pct'] ?? '')) ?>" step="0.01" min="0" max="100" class="input-xs"></td>
-                    <td><button type="button" class="btn btn-sm btn-danger remove-hap">X</button></td>
+                    <td><button type="button" class="btn btn-sm btn-danger remove-hap" aria-label="Remove row" title="Remove row">&times;</button></td>
                 </tr>
                 <?php endforeach; ?>
             <?php endif; ?>
             </tbody>
         </table>
 
-        <div style="margin-bottom: 1.5rem;">
+        <div class="table-add-row">
             <button type="button" id="addHapRow" class="btn btn-sm btn-outline">+ Add HAP</button>
         </div>
 
 
-        <div class="form-actions">
+        <div class="form-actions form-actions-sticky">
             <button type="submit" class="btn btn-primary"><?= $isEdit ? 'Update' : 'Create' ?> Raw Material</button>
             <a href="/raw-materials" class="btn btn-outline">Cancel</a>
         </div>
@@ -997,6 +1027,8 @@ if ($hasOld && isset($old['cas_number']) && is_array($old['cas_number'])) {
 <?php endif; ?>
 
 <style>
+/* Scrolls sideways (inside .table-responsive) rather than squeezing Chemical Name below ~13rem */
+#constituentsTable { min-width: 78rem; }
 .cas-reg-tags { margin-top: 3px; line-height: 1.6; }
 .cas-reg-tags .reg-tag {
     display: inline-block;
@@ -1105,10 +1137,10 @@ document.getElementById('addRow').addEventListener('click', function() {
         '<td><input type="number" name="pct_min[' + idx + ']" step="0.0001" class="input-xs"></td>' +
         '<td><input type="number" name="pct_max[' + idx + ']" step="0.0001" class="input-xs"></td>' +
         '<td><input type="number" name="pct_exact[' + idx + ']" step="0.0001" class="input-xs"></td>' +
-        '<td><input type="checkbox" name="is_trade_secret[' + idx + ']" value="1" class="ts-checkbox"></td>' +
+        '<td class="text-center"><input type="checkbox" name="is_trade_secret[' + idx + ']" value="1" class="ts-checkbox"></td>' +
         '<td><input type="text" name="trade_secret_description[' + idx + ']" list="ts-desc-list" placeholder="Type or select..." class="input-sm ts-desc-input" disabled></td>' +
         '<td><input type="hidden" name="trade_secret_h_codes[' + idx + ']" value="" class="ts-hcodes-hidden"><span class="ts-hcodes-summary" style="font-size:0.8rem;"></span><button type="button" class="btn btn-sm ts-hcodes-btn" disabled style="margin-top:2px;">Select</button></td>' +
-        '<td><button type="button" class="btn btn-sm btn-danger remove-row">X</button></td>';
+        '<td><button type="button" class="btn btn-sm btn-danger remove-row" aria-label="Remove row" title="Remove row">&times;</button></td>';
     tbody.appendChild(tr);
     // Attach CAS lookup to the new row
     attachCasLookup(tr.querySelector('.cas-input'));
@@ -1411,7 +1443,7 @@ document.getElementById('addProp65Row').addEventListener('click', function() {
             '<label class="inline-check" style="font-size:0.85rem;"><input type="checkbox" class="p65-is-trace" name="p65_is_trace[' + idx + ']" value="1" checked> Trace</label>' +
             '<label class="inline-check" style="font-size:0.85rem;"><input type="checkbox" class="p65-is-override" name="p65_is_override[' + idx + ']" value="1"> Override</label>' +
         '</td>' +
-        '<td><button type="button" class="btn btn-sm btn-danger remove-p65">X</button></td>';
+        '<td><button type="button" class="btn btn-sm btn-danger remove-p65" aria-label="Remove row" title="Remove row">&times;</button></td>';
     tbody.appendChild(tr);
 });
 
@@ -1526,7 +1558,7 @@ document.getElementById('addHapRow').addEventListener('click', function() {
     tr.innerHTML = '<td><input type="text" name="hap_chemical_name[' + idx + ']" class="input-sm" placeholder="e.g. Toluene"></td>' +
         '<td><input type="text" name="hap_cas_number[' + idx + ']" class="input-sm" placeholder="108-88-3"></td>' +
         '<td><input type="number" name="hap_weight_pct[' + idx + ']" step="0.01" min="0" max="100" class="input-xs"></td>' +
-        '<td><button type="button" class="btn btn-sm btn-danger remove-hap">X</button></td>';
+        '<td><button type="button" class="btn btn-sm btn-danger remove-hap" aria-label="Remove row" title="Remove row">&times;</button></td>';
     tbody.appendChild(tr);
 });
 

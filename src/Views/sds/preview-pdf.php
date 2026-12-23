@@ -14,20 +14,35 @@ $requestUri = (string) ($_SERVER['REQUEST_URI'] ?? '');
 $pdfUrl     = \SDS\Services\SDSPreviewResponse::pdfUrl($requestUri);
 $htmlUrl    = \SDS\Services\SDSPreviewResponse::htmlUrl($requestUri);
 $isDraft    = (int) ($sds['meta']['sds_version'] ?? 0) === 0;
+// Language switch only where the page is generated live and reads ?lang
+// (finished good, resale and private label live previews); a stored
+// private label version is one language.
+$langSwitch = !empty($finishedGood['id']) || !empty($isResale) || (isset($privateLabelId) && (int) $privateLabelId === 0);
+$langPath   = (string) (parse_url($requestUri, PHP_URL_PATH) ?: '');
 ?>
 
+<div class="d-flex align-center mb-1">
 <?php if (!empty($backUrl)): ?>
-    <p>
-        <a href="<?= e($backUrl) ?>">&larr; <?= e($backLabel ?? 'Back') ?></a>
-        <?php if (!empty($livePreviewUrl)): ?>
-            &nbsp;|&nbsp; <a href="<?= e($livePreviewUrl) ?>" title="Regenerate this document from current data (not the stored snapshot)">Live preview with current data</a>
-        <?php endif; ?>
-    </p>
+    <a href="<?= e($backUrl) ?>">&larr; <?= e($backLabel ?? 'Back') ?></a>
+    <?php if (!empty($livePreviewUrl)): ?>
+        <a href="<?= e($livePreviewUrl) ?>" title="Regenerate this document from current data (not the stored snapshot)">Live preview with current data</a>
+    <?php endif; ?>
 <?php elseif (!empty($finishedGood['id'])): ?>
-    <p><a href="/sds/<?= (int) $finishedGood['id'] ?>">&larr; Back to SDS Versions</a></p>
+    <a href="/sds/<?= (int) $finishedGood['id'] ?>">&larr; Back to SDS Versions</a>
 <?php elseif (!empty($privateLabelId)): ?>
-    <p><a href="/private-label">&larr; Back to Private Label SDS</a></p>
+    <a href="/private-label">&larr; Back to Private Label SDS</a>
 <?php endif; ?>
+<?php if ($langSwitch && $langPath !== ''): ?>
+    <div>
+        <span class="seg-label">Language</span>
+        <nav class="seg-tabs" aria-label="Preview language">
+            <?php foreach (\SDS\Core\App::config('sds.supported_languages', ['en', 'es', 'fr', 'de']) as $lc): ?>
+                <a href="<?= e($langPath . '?' . http_build_query(array_merge($_GET, ['lang' => (string) $lc]))) ?>"<?= (string) $lc === (string) $language ? ' class="active" aria-current="page"' : '' ?>><?= e(strtoupper((string) $lc)) ?></a>
+            <?php endforeach; ?>
+        </nav>
+    </div>
+<?php endif; ?>
+</div>
 
 <?php if (!empty($sds['warnings'])): ?>
 <div class="alert alert-warning">

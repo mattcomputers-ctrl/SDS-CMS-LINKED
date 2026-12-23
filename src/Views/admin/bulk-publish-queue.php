@@ -1,26 +1,26 @@
 <?php include dirname(__DIR__) . '/layouts/main.php'; ?>
 
-<div class="d-flex justify-between align-center mb-1">
-    <h2>Bulk Publish Queue</h2>
-    <div>
-        <a href="/bulk-publish" class="btn btn-outline">&larr; Bulk Publish</a>
-        <a href="/bulk-publish/queue" class="btn btn-outline">Refresh</a>
-    </div>
+<div class="page-actions">
+    <a href="/bulk-publish" class="btn btn-outline">&larr; Bulk Publish</a>
+    <a href="/bulk-publish/queue" class="btn btn-outline">Refresh</a>
 </div>
 
+<details class="help-details">
+<summary>How the queue works</summary>
 <p class="text-muted">
     Every bulk SDS publish trigger (hourly CMS sync, admin "Start Bulk Publish" click, CLI invocation)
     lands here as a queue row. One job runs at a time; concurrent triggers wait their turn. A job
     shown as <strong>running</strong> with <strong>0 active workers</strong> is stuck — use
     <em>Force fail</em> to clear it.
 </p>
-<p class="text-muted" style="margin-top:-0.25rem;">
+<p class="text-muted">
     Each job publishes English first, then Spanish, German and French. <strong>Languages</strong>
     shows when each language was finished; English sheets are ready to use from that time, while
     the run carries on with the other languages.
 </p>
+</details>
 
-<p class="text-muted" style="margin-top:-0.25rem;">
+<p class="text-muted">
     <strong>Active worker processes right now:</strong> <?= (int) ($activeWorkers ?? 0) ?>
 </p>
 
@@ -33,25 +33,25 @@
             <th style="width:50px;">#</th>
             <th style="width:90px;">Status</th>
             <th>Triggered</th>
-            <th style="width:160px;">Queued</th>
-            <th style="width:130px;">Started / Completed</th>
-            <th style="width:120px;">Duration</th>
-            <th style="width:220px;">Counts</th>
-            <th style="width:190px;">Languages</th>
+            <th>Queued</th>
+            <th>Started / Completed</th>
+            <th>Duration</th>
+            <th>Counts</th>
+            <th>Languages</th>
             <th>Error</th>
-            <th style="width:140px;">Actions</th>
+            <th>Actions</th>
         </tr>
     </thead>
     <tbody>
     <?php foreach ($jobs as $job): ?>
         <?php
             $status = $job['status'];
-            $badgeColor = [
-                'pending'   => '#6c757d',
-                'running'   => '#0d6efd',
-                'completed' => '#28a745',
-                'failed'    => '#dc3545',
-            ][$status] ?? '#6c757d';
+            $badgeClass = [
+                'pending'   => 'muted',
+                'running'   => 'running',
+                'completed' => 'success',
+                'failed'    => 'error',
+            ][$status] ?? 'muted';
 
             $trigger = $job['triggered_by'] ?? '';
             $user    = $job['user_name']    ?? null;
@@ -92,18 +92,16 @@
         <tr>
             <td><strong>#<?= (int) $job['id'] ?></strong></td>
             <td>
-                <span style="background:<?= $badgeColor ?>; color:#fff; border-radius:3px; padding:2px 8px; font-size:0.85rem; text-transform:uppercase;">
-                    <?= e($status) ?>
-                </span>
+                <span class="badge badge-<?= $badgeClass ?>"><?= e($status) ?></span>
             </td>
             <td><?= e($triggerLabel) ?></td>
-            <td><?= e(\SDS\Services\PublishClock::display((string) $queuedAt, 'Y-m-d H:i:s')) ?></td>
+            <td class="nowrap"><?= e(\SDS\Services\PublishClock::display((string) $queuedAt, 'm/d/Y H:i:s')) ?></td>
             <td>
                 <?php if ($startedAt): ?>
-                    <div style="font-size:0.85rem;">start <?= e(\SDS\Services\PublishClock::display((string) $startedAt, 'Y-m-d H:i:s')) ?></div>
+                    <div class="nowrap" style="font-size:0.85rem;">start <?= e(\SDS\Services\PublishClock::display((string) $startedAt, 'm/d/Y H:i:s')) ?></div>
                 <?php endif; ?>
                 <?php if ($completedAt): ?>
-                    <div style="font-size:0.85rem;">done <?= e(\SDS\Services\PublishClock::display((string) $completedAt, 'Y-m-d H:i:s')) ?></div>
+                    <div class="nowrap" style="font-size:0.85rem;">done <?= e(\SDS\Services\PublishClock::display((string) $completedAt, 'm/d/Y H:i:s')) ?></div>
                 <?php endif; ?>
                 <?php if (!$startedAt && !$completedAt): ?>
                     <span class="text-muted">—</span>
@@ -133,7 +131,7 @@
                 <?php if ($status === 'pending'): ?>
                     <form method="POST" action="/bulk-publish/queue/<?= (int) $job['id'] ?>/dismiss" style="display:inline;">
                         <?= csrf_field() ?>
-                        <button type="submit" class="btn btn-sm btn-outline"
+                        <button type="submit" class="btn btn-sm btn-outline-danger"
                                 onclick="return confirm('Dismiss pending job #<?= (int) $job['id'] ?>?');">Dismiss</button>
                     </form>
                 <?php elseif ($status === 'running'): ?>

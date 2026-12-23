@@ -21,10 +21,13 @@
             <th>SDS Mode</th>
             <th>Active Since</th>
             <th>Status</th>
-            <th>Actions</th>
+            <th class="col-actions">Actions</th>
         </tr>
     </thead>
     <tbody>
+    <?php if (empty($items)): ?>
+        <tr><td colspan="7" class="table-empty"><?php if (($filters['search'] ?? '') !== ''): ?>No customers match this search. <a href="/customers">Clear search</a><?php else: ?>No customers yet.<?php endif; ?></td></tr>
+    <?php endif; ?>
     <?php foreach ($items as $item): ?>
         <tr>
             <td><strong><?= e($item['ship_to']) ?></strong></td>
@@ -38,7 +41,7 @@
             </td>
             <td><?= !empty($item['sds_send_active_since']) ? e($item['sds_send_active_since']) : '<span class="text-muted">—</span>' ?></td>
             <td><?= (int) $item['is_active'] ? '<span class="badge badge-success">Active</span>' : '<span class="badge badge-muted">Inactive</span>' ?></td>
-            <td>
+            <td class="col-actions">
                 <a href="/customers/<?= (int) $item['id'] ?>/edit" class="btn btn-sm">Edit</a>
             </td>
         </tr>

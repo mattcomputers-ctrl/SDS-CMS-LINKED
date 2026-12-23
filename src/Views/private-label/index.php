@@ -41,7 +41,7 @@
                 <th title="Items with at least one published document">Published</th>
                 <th>Stale</th>
                 <th>Last published</th>
-                <th>Actions</th>
+                <th class="col-actions">Actions</th>
             </tr>
         </thead>
         <tbody>
@@ -89,14 +89,14 @@
                         <span class="text-muted">&mdash;</span>
                     <?php endif; ?>
                 </td>
-                <td>
+                <td class="nowrap">
                     <?php if (!empty($m['last_published'])): ?>
                         <?= \SDS\Services\PublishClock::display((string) $m['last_published'], 'm/d/Y g:i A') ?>
                     <?php else: ?>
                         <span class="text-muted">&mdash;</span>
                     <?php endif; ?>
                 </td>
-                <td style="white-space: nowrap;">
+                <td class="col-actions">
                     <a href="<?= e($openUrl) ?>" class="btn btn-sm btn-primary">Open</a>
                     <?php if (can_edit('manufacturers')): ?>
                         <a href="/manufacturers/<?= $mid ?>/edit" class="btn btn-sm btn-outline">Edit manufacturer</a>

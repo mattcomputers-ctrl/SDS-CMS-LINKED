@@ -3,16 +3,26 @@
 <p><a href="/finished-goods/<?= (int) $finishedGood['id'] ?>/edit">&larr; Back to <?= e($finishedGood['product_code']) ?></a></p>
 
 <div class="toolbar">
-    <div>
-        <a href="/sds/<?= (int) $finishedGood['id'] ?>/preview" class="btn btn-outline">Preview (EN)</a>
-        <a href="/sds/<?= (int) $finishedGood['id'] ?>/preview?lang=es" class="btn btn-outline">Preview (ES)</a>
-        <a href="/sds/<?= (int) $finishedGood['id'] ?>/preview?lang=fr" class="btn btn-outline">Preview (FR)</a>
-        <a href="/sds/<?= (int) $finishedGood['id'] ?>/preview?lang=de" class="btn btn-outline">Preview (DE)</a>
+    <div class="d-flex align-center">
+        <div>
+            <span class="seg-label">Preview</span>
+            <nav class="seg-tabs" aria-label="Preview the SDS">
+                <a href="/sds/<?= (int) $finishedGood['id'] ?>/preview" title="Preview the English SDS">EN</a>
+                <a href="/sds/<?= (int) $finishedGood['id'] ?>/preview?lang=es" title="Preview the Spanish SDS">ES</a>
+                <a href="/sds/<?= (int) $finishedGood['id'] ?>/preview?lang=fr" title="Preview the French SDS">FR</a>
+                <a href="/sds/<?= (int) $finishedGood['id'] ?>/preview?lang=de" title="Preview the German SDS">DE</a>
+            </nav>
+        </div>
         <?php if (can_edit('sds')): ?>
-            | <a href="/sds/<?= (int) $finishedGood['id'] ?>/edit" class="btn btn-outline">Edit (EN)</a>
-            <a href="/sds/<?= (int) $finishedGood['id'] ?>/edit?lang=es" class="btn btn-outline">Edit (ES)</a>
-            <a href="/sds/<?= (int) $finishedGood['id'] ?>/edit?lang=fr" class="btn btn-outline">Edit (FR)</a>
-            <a href="/sds/<?= (int) $finishedGood['id'] ?>/edit?lang=de" class="btn btn-outline">Edit (DE)</a>
+        <div>
+            <span class="seg-label">Edit text</span>
+            <nav class="seg-tabs" aria-label="Edit the SDS text">
+                <a href="/sds/<?= (int) $finishedGood['id'] ?>/edit" title="Edit the English SDS text">EN</a>
+                <a href="/sds/<?= (int) $finishedGood['id'] ?>/edit?lang=es" title="Edit the Spanish SDS text">ES</a>
+                <a href="/sds/<?= (int) $finishedGood['id'] ?>/edit?lang=fr" title="Edit the French SDS text">FR</a>
+                <a href="/sds/<?= (int) $finishedGood['id'] ?>/edit?lang=de" title="Edit the German SDS text">DE</a>
+            </nav>
+        </div>
         <?php endif; ?>
     </div>
     <?php if (can_edit('sds')): ?>
@@ -29,7 +39,8 @@
         <p class="text-muted">No SDS versions published yet. Use "Preview" to review, then "Publish" to create the first version.</p>
     </div>
 <?php else: ?>
-    <h3>Product SDS Versions</h3>
+    <div class="card">
+    <h3 class="card-title">Product SDS Versions</h3>
     <?php
         // Group versions by version number
         $grouped = [];
@@ -68,7 +79,7 @@
                                 continue;
                             }
                             if ($group['languages'][$langCode]['pdf_path']) {
-                                $links[] = '<a href="/sds/version/' . (int) $group['languages'][$langCode]['id'] . '/download" class="btn btn-sm pdf-link">' . $langName . ' PDF</a>';
+                                $links[] = '<a href="/sds/version/' . (int) $group['languages'][$langCode]['id'] . '/download" class="btn btn-sm btn-outline pdf-link">' . $langName . ' PDF</a>';
                             } else {
                                 $links[] = '<span class="badge badge-muted">' . $langName . ' — ARCHIVED</span>';
                             }
@@ -87,6 +98,7 @@
         <?php endforeach; ?>
         </tbody>
     </table>
+    </div>
 <?php endif; ?>
 
 <?php
@@ -135,8 +147,8 @@
             // alias the rows are stored under.
             $displayAliasDescription = ($aliasPrintDescriptions ?? [])[(int) $aliasId] ?? (string) $aliasInfo['alias_description'];
         ?>
-        <div class="card" style="margin-bottom: 1rem;">
-            <h4 style="margin-top: 0;"><?= e($displayAliasCode) ?> — <?= e($displayAliasDescription) ?></h4>
+        <div class="card">
+            <h4 class="card-title"><?= e($displayAliasCode) ?> — <?= e($displayAliasDescription) ?></h4>
             <table class="table">
                 <thead>
                     <tr><th>Version</th><th>Status</th><th>Published By</th><th>Date</th><th>Downloads</th><th>Actions</th></tr>
@@ -157,7 +169,7 @@
                                         continue;
                                     }
                                     if ($group['languages'][$langCode]['pdf_path']) {
-                                        $links[] = '<a href="/sds/version/' . (int) $group['languages'][$langCode]['id'] . '/download" class="btn btn-sm pdf-link">' . $langName . ' PDF</a>';
+                                        $links[] = '<a href="/sds/version/' . (int) $group['languages'][$langCode]['id'] . '/download" class="btn btn-sm btn-outline pdf-link">' . $langName . ' PDF</a>';
                                     } else {
                                         $links[] = '<span class="badge badge-muted">' . $langName . ' — ARCHIVED</span>';
                                     }

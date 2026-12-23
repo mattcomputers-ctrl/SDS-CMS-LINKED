@@ -54,6 +54,14 @@
         }
     });
 
+    // Scroll the active menu item into view (long menu, short window)
+    var nav = document.querySelector('.sidebar-nav');
+    var act = nav && nav.querySelector('a.active');
+    if (act) {
+        var y = act.offsetTop - nav.offsetTop;
+        if (y + act.offsetHeight > nav.clientHeight) nav.scrollTop = y - nav.clientHeight / 3;
+    }
+
     // ── Wrap tables for horizontal scrolling on mobile ────
     document.querySelectorAll('.table').forEach(function(table) {
         if (table.parentElement.classList.contains('table-responsive')) return;
@@ -83,7 +91,10 @@
     }
 
     // Error and warning alerts get a close button (x) when they have none.
+    // .alert-static marks a permanent in-page note (e.g. a "cannot be
+    // undone" warning, or a box holding a confirmation checkbox): no x.
     document.querySelectorAll('.alert-danger, .alert-warning').forEach(function(alert) {
+        if (alert.classList.contains('alert-static')) return;
         if (alert.querySelector('.btn-close') || hiddenAtLoad(alert)) return;
         var btn = document.createElement('button');
         btn.setAttribute('type', 'button');
@@ -165,8 +176,8 @@
     if (sortCol) {
         document.querySelectorAll('th a').forEach(function(a) {
             if (a.href && a.href.includes('sort=' + sortCol)) {
-                a.style.fontWeight = '700';
-                a.style.color = '#1a5276';
+                a.classList.add('is-sorted');
+                a.dataset.dir = params.get('dir') === 'desc' ? 'desc' : 'asc';
             }
         });
     }

@@ -110,11 +110,10 @@ $exposureLimits = json_decode($det['exposure_limits'] ?? ($old['exposure_limits_
     <form method="POST" action="<?= $mode === 'create' ? '/determinations' : '/determinations/' . (int)$item['id'] ?>" id="determination-form">
         <?= csrf_field() ?>
 
-        <h2><?= $mode === 'create' ? 'New CAS Number Determination' : 'Edit CAS Determination' ?></h2>
         <p class="text-muted mb-1">Define hazard classification for a CAS number. Select hazard statements to auto-populate H/P codes, pictograms, and signal words. You can also manually add H/P codes and exposure limits.</p>
 
         <?php if ($mode === 'create' && !empty($det['basis']) && str_contains($det['basis'], 'federal')): ?>
-        <div style="background: #d1ecf1; border: 1px solid #bee5eb; color: #0c5460; padding: 0.75rem 1rem; border-radius: 4px; margin-bottom: 1rem;">
+        <div class="alert alert-info alert-static">
             <strong>Federal data pre-loaded.</strong> Hazard classifications, H/P codes, and exposure limits from federal sources have been filled in below. Review and adjust as needed before saving.
         </div>
         <?php endif; ?>
@@ -149,7 +148,7 @@ $exposureLimits = json_decode($det['exposure_limits'] ?? ($old['exposure_limits_
                             <th style="width:120px;">Code</th>
                             <th>Supplier</th>
                             <th>Supplier Product</th>
-                            <th style="width:90px;">In Formula</th>
+                            <th style="width:110px;">In Formula</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -230,13 +229,17 @@ $exposureLimits = json_decode($det['exposure_limits'] ?? ($old['exposure_limits_
                     </span>
                     <?php if ($entry['signal_word']): ?>
                         <span class="hazard-signal hazard-signal-<?= strtolower($entry['signal_word']) ?>"><?= e($entry['signal_word']) ?></span>
+                    <?php else: ?>
+                        <span class="hazard-signal"></span>
                     <?php endif; ?>
+                    <span class="hazard-pictos">
                     <?php foreach ($entry['pictograms'] as $pic):
                         $picWebPath = \SDS\Services\PictogramHelper::getWebPath($pic);
                         if (!$picWebPath) $picWebPath = '/assets/pictograms/' . $pic . '.svg';
                     ?>
                         <img src="<?= e($picWebPath) ?>" alt="<?= e($pic) ?>" class="hazard-picto-icon" title="<?= e(\SDS\Services\GHSStatements::pictogramName($pic)) ?>">
                     <?php endforeach; ?>
+                    </span>
                 </label>
                 <?php endforeach; ?>
             </div>
@@ -506,7 +509,7 @@ $exposureLimits = json_decode($det['exposure_limits'] ?? ($old['exposure_limits_
         </div>
 
         <div class="form-group">
-            <label>Rationale (required)</label>
+            <label>Rationale</label>
             <textarea name="rationale_text" rows="5" required placeholder="Explain why this determination was made and what sources were consulted..."><?= e($item['rationale_text'] ?? ($old['rationale_text'] ?? '')) ?></textarea>
         </div>
 
@@ -521,8 +524,9 @@ $exposureLimits = json_decode($det['exposure_limits'] ?? ($old['exposure_limits_
         </div>
         <?php endif; ?>
 
-        <div class="form-actions">
+        <div class="form-actions form-actions-sticky">
             <button type="submit" class="btn btn-primary"><?= $mode === 'create' ? 'Create Determination' : 'Update' ?></button>
+            <a href="/determinations" class="btn btn-outline">Cancel</a>
         </div>
     </form>
 </div>

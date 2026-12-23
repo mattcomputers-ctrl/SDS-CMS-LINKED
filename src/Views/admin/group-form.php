@@ -12,7 +12,7 @@ $permissions = $group['permissions'] ?? [];
 
         <div class="form-grid-2col">
             <div class="form-group">
-                <label for="name">Group Name *</label>
+                <label for="name">Group Name</label>
                 <input type="text" id="name" name="name"
                        value="<?= e(old('name', $group['name'] ?? '')) ?>" required>
             </div>
@@ -36,7 +36,18 @@ $permissions = $group['permissions'] ?? [];
             Set the access level for each page. Admin groups automatically have full access regardless of these settings.
         </p>
 
-        <table class="table" style="max-width: 700px;">
+        <p class="text-muted perm-admin-note">Admin groups have full access; these settings are ignored.</p>
+
+        <div class="d-flex align-center" style="margin-bottom: 0.75rem;">
+            <span class="text-muted" style="font-size: 0.85rem;">Set every page to:</span>
+            <span>
+            <?php foreach ($accessLevels as $level => $levelLabel): ?>
+                <button type="button" class="btn btn-sm btn-outline" data-perm-level="<?= e($level) ?>"><?= e($levelLabel) ?></button>
+            <?php endforeach; ?>
+            </span>
+        </div>
+
+        <table class="table perm-table" style="max-width: 700px;">
             <thead>
                 <tr>
                     <th>Page / Function</th>
@@ -82,5 +93,15 @@ $permissions = $group['permissions'] ?? [];
         </div>
     </form>
 </div>
+
+<script>
+// "Set every page to": sets each page's Access Level select (nothing is saved until the form is submitted)
+document.querySelectorAll('[data-perm-level]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+        var level = btn.getAttribute('data-perm-level');
+        document.querySelectorAll('select[name^="permissions["]').forEach(function (sel) { sel.value = level; });
+    });
+});
+</script>
 
 <?php include dirname(__DIR__) . '/layouts/footer.php'; ?>

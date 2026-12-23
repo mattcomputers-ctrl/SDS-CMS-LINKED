@@ -31,22 +31,22 @@
             <th>CAS Number</th>
             <th>Chemical Name</th>
             <th>Category</th>
-            <th>De Minimis %</th>
+            <th class="num">De Minimis %</th>
             <th>PBT</th>
-            <th>PBT Threshold %</th>
-            <th style="width: 140px;">Actions</th>
+            <th class="num">PBT Threshold %</th>
+            <th class="col-actions">Actions</th>
         </tr>
     </thead>
     <tbody>
     <?php if (empty($items)): ?>
-        <tr><td colspan="7" class="text-muted" style="text-align: center;">No SARA 313 chemicals found.</td></tr>
+        <tr><td colspan="7" class="table-empty">No SARA 313 chemicals found.</td></tr>
     <?php endif; ?>
     <?php foreach ($items as $item): ?>
         <tr>
             <td><strong><?= e($item['cas_number']) ?></strong></td>
             <td><?= e($item['chemical_name']) ?></td>
             <td><?= e($item['category_code'] ?? '-') ?></td>
-            <td><?= e(rtrim(rtrim(number_format((float) $item['deminimis_pct'], 4), '0'), '.')) ?>%</td>
+            <td class="num"><?= e(rtrim(rtrim(number_format((float) $item['deminimis_pct'], 4), '0'), '.')) ?>%</td>
             <td>
                 <?php if ((int) $item['is_pbt']): ?>
                     <span class="badge badge-admin">PBT</span>
@@ -54,14 +54,14 @@
                     <span class="text-muted">No</span>
                 <?php endif; ?>
             </td>
-            <td>
+            <td class="num">
                 <?php if ($item['pbt_threshold_pct'] !== null): ?>
                     <?= e(rtrim(rtrim(number_format((float) $item['pbt_threshold_pct'], 4), '0'), '.')) ?>%
                 <?php else: ?>
                     <span class="text-muted">-</span>
                 <?php endif; ?>
             </td>
-            <td>
+            <td class="col-actions">
                 <a href="/admin/sara313/<?= (int) $item['id'] ?>/edit" class="btn btn-sm">Edit</a>
                 <form method="POST" action="/admin/sara313/<?= (int) $item['id'] ?>/delete" style="display: inline;">
                     <?= csrf_field() ?>

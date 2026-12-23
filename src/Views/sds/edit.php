@@ -14,10 +14,30 @@ $isResaleEdit = ($editTarget['kind'] ?? 'fg') === 'rm';
 
 <p><a href="<?= e($editTarget['back_url']) ?>">&larr; <?= e($editTarget['back_label']) ?></a></p>
 
-<h2><?= $isResaleEdit ? 'Edit Resale SDS' : 'Edit SDS' ?>: <?= e($finishedGood['product_code']) ?></h2>
+<?php $editUrl = (string) ($editTarget['edit_url'] ?? ('/sds/' . (int) $finishedGood['id'] . '/edit')); ?>
+<div class="d-flex align-center mb-1">
+    <div>
+        <span class="seg-label">Language</span>
+        <nav class="seg-tabs" aria-label="Language of the overrides" id="sds-edit-lang">
+            <?php foreach (\SDS\Core\App::config('sds.supported_languages', ['en', 'es', 'fr', 'de']) as $lc): ?>
+                <a href="<?= e($editUrl . '?lang=' . rawurlencode((string) $lc)) ?>"<?= $lc === $language ? ' class="active" aria-current="page"' : '' ?>><?= e(strtoupper((string) $lc)) ?></a>
+            <?php endforeach; ?>
+        </nav>
+    </div>
+    <div>
+        <span class="seg-label">Jump to section</span>
+        <nav class="seg-tabs" aria-label="Jump to section" style="flex-wrap: wrap; max-width: 100%;">
+            <?php foreach ($sds['sections'] as $jumpNum => $jumpSection): ?>
+                <a href="#section-<?= (int) $jumpNum ?>" title="<?= e((string) ($jumpSection['title'] ?? '')) ?>"><?= (int) $jumpNum ?></a>
+            <?php endforeach; ?>
+        </nav>
+    </div>
+</div>
 <?php if ($isResaleEdit): ?>
 <p class="text-muted">Resale item: these edits are stored on the raw material. They apply to its resale SDS and to every resale alias SDS built from it, not to finished goods that use this raw material.</p>
 <?php endif; ?>
+<details class="help-details">
+<summary>How overrides work</summary>
 <p class="text-muted">
     Every field below is <strong>automatic</strong> unless you type into it. The grey text is what the generated SDS
     prints right now from formula, hazard and regulatory data, with this product's other saved edits applied; leave a field blank to keep following that data.
@@ -26,6 +46,7 @@ $isResaleEdit = ($editTarget['kind'] ?? 'fg') === 'rm';
     Text identical to the automatic value is not stored. &ldquo;Reset to automatic&rdquo; blanks a field; the
     stored override is removed when you save.
 </p>
+</details>
 
 <form method="POST" action="<?= e($editTarget['save_url']) ?>" id="sds-edit-form">
     <?= csrf_field() ?>
@@ -62,8 +83,12 @@ $isResaleEdit = ($editTarget['kind'] ?? 'fg') === 'rm';
         }
         $h .= '<div class="ov-hint"><span class="ov-hint-label">Automatic:</span> '
             . ($auto !== '' ? e($auto) : '<em>(nothing printed)</em>')
-            . ' <button type="button" class="btn btn-outline ov-reset" data-ov-reset>Reset to automatic</button></div>';
-        if ($help !== '') {
+            . ' <button type="button" class="btn btn-sm btn-outline ov-reset" data-ov-reset>Reset to automatic</button></div>';
+        if ($help !== '' && mb_strlen($help) > 240) {
+            // Long notes fold away so the fields stay close together.
+            $h .= '<details class="field-help"><summary>' . (str_starts_with($help, 'Automatic:') ? 'How this value is worked out' : 'About this field')
+                . '</summary><div>' . e($help) . '</div></details>';
+        } elseif ($help !== '') {
             $h .= '<small class="text-muted">' . e($help) . '</small>';
         }
         $h .= '</div>';
@@ -72,10 +97,8 @@ $isResaleEdit = ($editTarget['kind'] ?? 'fg') === 'rm';
     ?>
 
     <?php foreach ($sds['sections'] as $num => $section): ?>
-    <div class="card" style="margin-bottom: 1rem; border: 1px solid #ddd; padding: 1rem;">
-        <h3 style="background: #003366; color: #fff; padding: 0.5rem; margin: -1rem -1rem 1rem -1rem;">
-            SECTION <?= $num ?>: <?= e(strtoupper($section['title'] ?? '')) ?>
-        </h3>
+    <div class="sds-section" id="section-<?= (int) $num ?>">
+        <h3 class="sds-section-title">SECTION <?= $num ?>: <?= e(strtoupper($section['title'] ?? '')) ?></h3>
 
         <?php if ($num === 1): ?>
             <p class="text-muted">Section 1 is auto-populated from product and company settings.</p>
@@ -111,9 +134,9 @@ $isResaleEdit = ($editTarget['kind'] ?? 'fg') === 'rm';
                 $hasPPE = !empty($ppe['respiratory']) || !empty($ppe['hand_protection']) || !empty($ppe['eye_protection']) || !empty($ppe['skin_protection']);
             ?>
             <?php if ($hasPPE): ?>
-                <div style="margin: 0.5rem 0; padding: 0.5rem; background: #f0f4f8; border-left: 3px solid #003366;">
+                <div style="margin: 0.5rem 0; padding: 0.5rem; background: #f0f4f8; border-left: 3px solid var(--primary);">
                     <strong>Recommended PPE (auto-derived from H/P codes):</strong>
-                    <ul style="margin: 0.3rem 0 0 0; font-size: 0.9rem;">
+                    <ul style="margin: 0.3rem 0 0 0; padding-left: 1.25rem; font-size: 0.9rem;">
                     <?php if (!empty($ppe['respiratory'])): ?>
                         <li><strong>Respiratory:</strong> <?= e($ppe['respiratory']) ?></li>
                     <?php endif; ?>
@@ -182,6 +205,7 @@ $isResaleEdit = ($editTarget['kind'] ?? 'fg') === 'rm';
             <?= $field(8, 'skin_protection', 'Skin Protection') ?>
 
         <?php elseif ($num === 9): ?>
+            <div class="form-grid-2col">
             <?= $field(9, 'appearance', 'Appearance', 'input', 1, 'Automatic: finished-good colour + physical state (the physical state alone when no colour is set). Resale sheets use the raw material\'s appearance.') ?>
             <?= $field(9, 'odor', 'Odor', 'input', 1, 'Automatic: the dominant (highest wt%) raw material\'s odor; "Not determined" prints when no raw material carries one.') ?>
             <?= $field(9, 'boiling_point', 'Initial Boiling Point', 'input', 1, 'Automatic: the lowest raw material boiling point in the formula; "Not determined" prints when no raw material carries one. An edit must be a temperature with its unit, degree sign optional (e.g. "> 150 °C", "300 F"). It is display only: the classification (Flammable Liquids Category 1 vs 2, Section 14 packing group I) always follows the formula value, and an edit that contradicts it is not printed (the preview shows a warning). Text without a temperature is not saved.') ?>
@@ -200,6 +224,7 @@ $isResaleEdit = ($editTarget['kind'] ?? 'fg') === 'rm';
             <?= $field(9, 'auto_ignition_temp', 'Auto-Ignition Temperature', 'input', 1, 'No formula data: the sheet prints "Not determined" unless a tested value is typed here.') ?>
             <?= $field(9, 'decomposition_temp', 'Decomposition Temperature', 'input', 1, 'No formula data: the sheet prints "Not determined" unless a tested value is typed here.') ?>
             <?= $field(9, 'viscosity', 'Viscosity', 'input', 1, 'No formula data: the sheet prints "Not determined" unless a tested value is typed here.') ?>
+            </div>
             <p class="text-muted">VOC, specific gravity, and solids are auto-calculated from the formula (normalised to the formula total; raw materials missing specific gravity or VOC are listed in the preview warnings).</p>
 
         <?php elseif ($num === 10): ?>
@@ -229,11 +254,13 @@ $isResaleEdit = ($editTarget['kind'] ?? 'fg') === 'rm';
 
         <?php elseif ($num === 14): ?>
             <p class="text-muted">Transport data is derived from the flash point, boiling point and hazard classification (audit #27). Leave a field blank to use the derived value shown as its placeholder; anything typed here wins. To replace the derived classification, enter all four of UN Number, Proper Shipping Name, Hazard Class and Packing Group (a value that matches the derived one is kept as part of the full override). A Packing Group and/or Proper Shipping Name edit may stand alone only when the derived classification is regulated; otherwise publishing is blocked. Overrides are saved per language: repeat them on every language tab.</p>
+            <div class="form-grid-2col">
             <?= $field(14, 'un_number', 'UN Number', 'input', 1) ?>
             <?= $field(14, 'proper_shipping_name', 'Proper Shipping Name', 'input', 1) ?>
             <?= $field(14, 'hazard_class', 'Hazard Class', 'input', 1) ?>
             <?= $field(14, 'packing_group', 'Packing Group', 'input', 1) ?>
             <?= $field(14, 'environmental_hazards', 'Environmental Hazards', 'input', 1) ?>
+            </div>
             <?= $field(14, 'special_precautions', 'Special Precautions for User', 'textarea', 3, 'Automatic: the standard transport sentence, plus a fragment for each that applies: flammable (Class 3 in the printed hazard class), corrosive (Class 8), marine pollutant (Environmental Hazards = Yes), and UV/EB-curable (UV family). Text typed here replaces the whole line on this language tab only. It does not change the transport classification or the publish gate.') ?>
 
         <?php elseif ($num === 15): ?>
@@ -246,18 +273,15 @@ $isResaleEdit = ($editTarget['kind'] ?? 'fg') === 'rm';
     </div>
     <?php endforeach; ?>
 
-    <div class="toolbar" style="position: sticky; bottom: 0; background: #fff; padding: 1rem 0; border-top: 2px solid #003366;">
+    <div class="form-actions form-actions-sticky is-standalone" id="sds-edit-savebar">
         <button type="submit" class="btn btn-primary">Save Edits</button>
         <a href="<?= e($editTarget['preview_url']) ?>" class="btn btn-outline">Preview</a>
         <a href="<?= e($editTarget['back_url']) ?>" class="btn btn-outline">Cancel</a>
+        <span class="savebar-status" id="sds-edit-status">Editing <?= e(strtoupper($language)) ?> overrides</span>
     </div>
 </form>
 
 <style>
-.form-group { margin-bottom: 0.75rem; }
-.form-group label { display: block; font-weight: bold; margin-bottom: 0.25rem; font-size: 0.9rem; }
-.form-group textarea, .form-group input[type="text"] { width: 100%; padding: 0.4rem; border: 1px solid #ccc; border-radius: 3px; font-size: 0.9rem; }
-.form-group textarea:focus, .form-group input:focus { border-color: #003366; outline: none; }
 .ov-field .ov-badge { font-size: 0.7rem; font-weight: normal; padding: 0.05rem 0.4rem; border-radius: 3px; margin-left: 0.4rem; vertical-align: middle; }
 .ov-field .ov-badge-over { display: none; background: #f39c12; color: #fff; }
 .ov-field .ov-badge-auto { display: inline-block; background: #e5e9ef; color: #555; }
@@ -285,6 +309,28 @@ document.querySelectorAll('[data-ov-field]').forEach(function (wrap) {
     }
     sync();
 });
+// The save bar says when there are unsaved edits (presentation only).
+(function () {
+    var form = document.getElementById('sds-edit-form');
+    var bar = document.getElementById('sds-edit-savebar');
+    var status = document.getElementById('sds-edit-status');
+    if (!form || !bar || !status) { return; }
+    var mark = function () {
+        bar.classList.add('is-dirty');
+        status.textContent = 'Unsaved changes (<?= e(strtoupper($language)) ?> overrides)';
+    };
+    form.addEventListener('input', mark);
+    form.querySelectorAll('[data-ov-reset]').forEach(function (b) { b.addEventListener('click', mark); });
+    // Switching language reloads the page, so typed edits would be lost: ask first.
+    document.querySelectorAll('#sds-edit-lang a').forEach(function (a) {
+        a.addEventListener('click', function (e) {
+            if (bar.classList.contains('is-dirty')
+                && !confirm('You have unsaved <?= e(strtoupper($language)) ?> edits. Leave this page without saving them?')) {
+                e.preventDefault();
+            }
+        });
+    });
+})();
 </script>
 
 <?php include dirname(__DIR__) . '/layouts/footer.php'; ?>

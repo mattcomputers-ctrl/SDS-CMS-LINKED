@@ -4,20 +4,20 @@
     <h2>Current Network Configuration</h2>
     <p class="text-muted mb-1">Detected settings for interface <strong><?= e($network['interface']) ?></strong>. Method: <strong><?= e($network['method']) ?></strong>.</p>
 
-    <table class="table" style="max-width: 500px; margin-bottom: 2rem;">
+    <table class="table table-props" style="max-width: 500px; margin-bottom: 2rem;">
         <tbody>
-            <tr><td style="width: 150px;"><strong>Interface</strong></td><td><?= e($network['interface']) ?></td></tr>
-            <tr><td><strong>IP Address</strong></td><td><?= e($network['ip_address'] ?: '(not detected)') ?></td></tr>
-            <tr><td><strong>Subnet Mask</strong></td><td><?= e($network['subnet_mask']) ?> (<?= '/'. $network['cidr'] ?>)</td></tr>
-            <tr><td><strong>Gateway</strong></td><td><?= e($network['gateway'] ?: '(not detected)') ?></td></tr>
-            <tr><td><strong>DNS Servers</strong></td><td><?= e(implode(', ', $network['dns_servers'] ?: ['(none)'])) ?></td></tr>
-            <tr><td><strong>Hostname</strong></td><td><?= e($network['hostname']) ?></td></tr>
+            <tr><td>Interface</td><td><?= e($network['interface']) ?></td></tr>
+            <tr><td>IP Address</td><td><?= e($network['ip_address'] ?: '(not detected)') ?></td></tr>
+            <tr><td>Subnet Mask</td><td><?= e($network['subnet_mask']) ?> (<?= '/'. $network['cidr'] ?>)</td></tr>
+            <tr><td>Gateway</td><td><?= e($network['gateway'] ?: '(not detected)') ?></td></tr>
+            <tr><td>DNS Servers</td><td><?= e(implode(', ', $network['dns_servers'] ?: ['(none)'])) ?></td></tr>
+            <tr><td>Hostname</td><td><?= e($network['hostname']) ?></td></tr>
         </tbody>
     </table>
 
     <h2>Change Network Settings</h2>
 
-    <div style="margin-bottom: 1.5rem; padding: 1rem; background: #fff3cd; border: 1px solid #ffc107; border-radius: 4px; color: #856404;">
+    <div class="alert alert-warning alert-static">
         <strong>Warning:</strong> Changing the IP address, subnet, or gateway will immediately apply new network settings to this server.
         <strong>You may lose your connection</strong> and need to reconnect using the new IP address.
         Make sure you have console or physical access to this server before making changes.
@@ -76,15 +76,15 @@
             </div>
         </div>
 
-        <div style="margin: 1.5rem 0; padding: 0.75rem 1rem; background: #f8d7da; border: 1px solid #f5c6cb; border-radius: 4px; color: #721c24;">
-            <label style="font-weight: normal; cursor: pointer;">
-                <input type="checkbox" name="confirm_network" value="1" id="confirm_check" style="margin-right: 0.5rem;">
+        <div class="alert alert-danger alert-static" style="margin-top: 1.5rem;">
+            <label class="check" for="confirm_check">
+                <input type="checkbox" name="confirm_network" value="1" id="confirm_check">
                 <strong>I understand that applying these changes may disconnect my current session</strong> and I have alternative access (console, physical, or IPMI) to this server if needed.
             </label>
         </div>
 
         <div class="form-actions">
-            <button type="submit" class="btn btn-primary" id="apply_btn" disabled>Apply Network Settings</button>
+            <button type="submit" class="btn btn-danger" id="apply_btn" disabled>Apply Network Settings</button>
         </div>
     </form>
 </div>

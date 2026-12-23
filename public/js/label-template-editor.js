@@ -83,6 +83,7 @@ LabelTemplateEditor.prototype.init = function() {
     var clearBtn = document.getElementById('clearAllFields');
     if (clearBtn) {
         clearBtn.addEventListener('click', function() {
+            if (!confirm('Remove every field from this label? Nothing is saved until you save the template.')) return;
             self.fields = {};
             self.renderFields();
             self.syncHiddenInput();

@@ -4,18 +4,18 @@
     <h2 class="card-title">Data Sources</h2>
     <table class="table">
         <thead>
-            <tr><th>Source</th><th>Records</th><th>Last Refresh</th><th>Actions</th></tr>
+            <tr><th>Source</th><th class="num">Records</th><th>Last Refresh</th><th class="col-actions">Actions</th></tr>
         </thead>
         <tbody>
         <?php if (empty($sources)): ?>
-            <tr><td colspan="4" class="text-muted">No federal data loaded yet.</td></tr>
+            <tr><td colspan="4" class="table-empty">No federal data loaded yet.</td></tr>
         <?php else: ?>
             <?php foreach ($sources as $src): ?>
             <tr>
                 <td><strong><?= e($src['source_name']) ?></strong></td>
-                <td><?= number_format((int) $src['record_count']) ?></td>
+                <td class="num"><?= number_format((int) $src['record_count']) ?></td>
                 <td><?= $src['last_refresh'] ? format_date($src['last_refresh'], 'm/d/Y H:i') : 'Never' ?></td>
-                <td>
+                <td class="col-actions">
                     <form method="POST" action="/admin/federal-data/refresh" class="inline-form">
                         <?= csrf_field() ?>
                         <input type="hidden" name="source" value="<?= e(strtolower($src['source_name'])) ?>">
@@ -53,7 +53,7 @@
     <?php else: ?>
         <table class="table table-sm">
             <thead>
-                <tr><th>Source</th><th>Started</th><th>Finished</th><th>Status</th><th>Processed</th><th>Updated</th></tr>
+                <tr><th>Source</th><th>Started</th><th>Finished</th><th>Status</th><th class="num">Processed</th><th class="num">Updated</th></tr>
             </thead>
             <tbody>
             <?php foreach ($refreshLog as $log): ?>
@@ -62,8 +62,8 @@
                     <td><?= format_date($log['started_at'], 'm/d/Y H:i') ?></td>
                     <td><?= $log['finished_at'] ? format_date($log['finished_at'], 'H:i:s') : '—' ?></td>
                     <td><span class="badge badge-<?= $log['status'] ?>"><?= e($log['status']) ?></span></td>
-                    <td><?= (int) $log['records_processed'] ?></td>
-                    <td><?= (int) $log['records_updated'] ?></td>
+                    <td class="num"><?= (int) $log['records_processed'] ?></td>
+                    <td class="num"><?= (int) $log['records_updated'] ?></td>
                 </tr>
             <?php endforeach; ?>
             </tbody>

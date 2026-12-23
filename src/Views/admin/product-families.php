@@ -1,9 +1,8 @@
 <?php include dirname(__DIR__) . '/layouts/main.php'; ?>
 
-<div class="d-flex justify-between align-center mb-1">
-    <h2>Product Families</h2>
+<div class="d-flex mb-1" style="justify-content: flex-end;">
     <div>
-        <a href="/admin/product-families/recompute" class="btn">Recompute now</a>
+        <a href="/admin/product-families/recompute" class="btn btn-outline">Recompute now</a>
         <a href="/admin/product-families/create" class="btn btn-primary">+ Add Family</a>
     </div>
 </div>
@@ -20,7 +19,7 @@
     <?php if ($n > 0): ?>
         <div class="alert alert-warning"><strong><?= $n ?></strong> item(s) would change family (<?= (int) $pending['reassigned'] ?> reassignment(s)). <a href="/admin/product-families/recompute">Review and apply</a>.</div>
     <?php else: ?>
-        <p class="text-muted">All items are up to date with the current rules.</p>
+        <div class="alert alert-success">All items are up to date with the current rules.</div>
     <?php endif; ?>
 <?php endif; ?>
 
@@ -50,17 +49,17 @@
     </thead>
     <tbody>
     <?php if (empty($families)): ?>
-        <tr><td colspan="8" class="text-muted" style="text-align:center;">No product families yet.</td></tr>
+        <tr><td colspan="8" class="table-empty">No product families yet.</td></tr>
     <?php endif; ?>
     <?php foreach ($families as $f): $u = $usage[(int) $f['id']] ?? ['raw_materials' => 0, 'finished_goods' => 0, 'manual_rm' => 0, 'manual_fg' => 0, 'rules' => 0]; ?>
-        <tr>
+        <tr<?= !empty($f['is_active']) ? '' : ' class="row-inactive"' ?>>
             <td><strong><?= e($f['name']) ?></strong></td>
-            <td><?= !empty($f['is_uv']) ? 'Yes' : '—' ?></td>
+            <td><?= !empty($f['is_uv']) ? '<span class="badge badge-info">Yes</span>' : '—' ?></td>
             <td><?= (int) $u['rules'] ?></td>
             <td><?= (int) $u['raw_materials'] ?><?= $u['manual_rm'] > 0 ? ' <small class="text-muted">(' . (int) $u['manual_rm'] . ' manual)</small>' : '' ?></td>
             <td><?= (int) $u['finished_goods'] ?><?= $u['manual_fg'] > 0 ? ' <small class="text-muted">(' . (int) $u['manual_fg'] . ' manual)</small>' : '' ?></td>
             <td><?php $ps = \SDS\Models\ProductFamily::profileSummary($f); ?><?= $ps !== '' ? '<small>' . e($ps) . '</small>' : '—' ?></td>
-            <td><?= !empty($f['is_active']) ? 'Yes' : 'No' ?></td>
+            <td><?= !empty($f['is_active']) ? '<span class="badge badge-success">Yes</span>' : '<span class="badge badge-muted">No</span>' ?></td>
             <td>
                 <a href="/admin/product-families/<?= (int) $f['id'] ?>/edit" class="btn btn-sm">Edit</a>
                 <?php if ($u['manual_rm'] + $u['manual_fg'] === 0): ?>

@@ -135,7 +135,7 @@ check(str_contains($main, "<?php if (can_read('cas_determinations') || can_read(
 check(before($main, '</span> CAS Determinations</a></li>', '</span> Global Hazard Rules</a></li>')
     && before($main, '</span> Global Hazard Rules</a></li>', '</span> Exempt VOC Library</a></li>')
     && str_contains($main, "<?php if (can_read('global_hazard_rules')): // 2026-12-22, migration 078 ?>")
-    && str_contains($main, "href=\"/global-hazard-rules\" class=\"<?= str_starts_with(\$_SERVER['REQUEST_URI'] ?? '', '/global-hazard-rules') ? 'active' : '' ?>\""),
+    && str_contains($main, "href=\"/global-hazard-rules\" class=\"<?= \$navOn('/global-hazard-rules') ? 'active' : '' ?>\""),
     'menu: Global Hazard Rules after CAS Determinations, for read access, active on its pages');
 check(str_contains($src('src/Views/admin/audit-log.php'), "'global_hazard_rule'"), 'Audit Log: entity filter offers global_hazard_rule');
 

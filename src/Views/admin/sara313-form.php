@@ -24,7 +24,7 @@
                 <input type="number" name="deminimis_pct" step="0.0001" min="0" max="100" value="<?= e((string) ($item['deminimis_pct'] ?? ($_SESSION['_flash']['_old_input']['deminimis_pct'] ?? '1.0'))) ?>" required>
                 <small class="text-muted">Standard: 1.0%. PBT chemicals typically use 0.1%.</small>
             </div>
-            <div class="form-group">
+            <div class="form-group form-group-check">
                 <label style="display: flex; align-items: center; gap: 0.5rem;">
                     <input type="checkbox" name="is_pbt" value="1" <?= !empty($item['is_pbt']) || !empty($_SESSION['_flash']['_old_input']['is_pbt']) ? 'checked' : '' ?>>
                     Persistent Bioaccumulative Toxic (PBT)
@@ -42,6 +42,7 @@
 
         <div class="form-actions">
             <button type="submit" class="btn btn-primary"><?= $mode === 'create' ? 'Add to SARA 313 List' : 'Update' ?></button>
+            <a href="/admin/sara313" class="btn btn-outline">Cancel</a>
         </div>
     </form>
 </div>

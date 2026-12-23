@@ -60,14 +60,14 @@
             </select>
         </div>
 
-        <div id="preview-area" style="display: none; background: #f8f9fa; border: 1px solid #dee2e6; border-radius: 4px; padding: 1rem; margin-bottom: 1.25rem;">
+        <div id="preview-area" class="alert alert-info" style="display: none;">
             <strong>Summary:</strong>
             <p id="preview-text" style="margin: 0.5rem 0 0;"></p>
         </div>
 
         <div class="form-actions">
             <button type="submit" class="btn btn-primary" id="submit-btn" disabled>Submit Replacement</button>
-            <a href="/" class="btn btn-outline" style="margin-left: 0.5rem;">Cancel</a>
+            <a href="/" class="btn btn-outline">Cancel</a>
         </div>
     </form>
 </div>

@@ -1,11 +1,13 @@
 <?php include dirname(__DIR__) . '/layouts/main.php'; ?>
 
 <div class="d-flex justify-between align-center mb-1">
-    <h2 style="margin:0;">Bulk SDS Publish</h2>
+    <p class="page-intro" style="margin:0">Generate and publish a new SDS version for every eligible finished good <em>and</em> resale item (all languages, English first).</p>
     <a href="/bulk-publish/queue" class="btn btn-outline">View Queue</a>
 </div>
 
-<p class="text-muted mb-1">Generate and publish a new SDS version for every eligible finished good <em>and</em> resale item (all languages, English first: every worker publishes its English sheets before Spanish, German and French). An item is eligible only when:</p>
+<details class="help-details">
+<summary>Which items are published, and when</summary>
+<p class="text-muted mb-1">Every worker publishes its English sheets before Spanish, German and French. An item is eligible only when:</p>
 <ul class="text-muted" style="margin-top: 0; margin-bottom: 0.75rem;">
     <li><strong>Every</strong> raw material in its formula (or for a resale item, the source raw material itself) has been edited by a user at least once (any audit-log entry qualifies — even just adding a note). RMs that have only been imported from CMS and never reviewed block their item. A resale item also needs its composition entered, or a first resale SDS published by hand from the SDS Creation Readiness Check; otherwise its sheet would say it is not hazardous.</li>
     <li>The item <strong>doesn't already have an up-to-date SDS</strong>. If the latest published SDS was published after the most recent change to the formula, raws, constituents, or CAS determinations, there's nothing to republish and it's skipped.</li>
@@ -19,13 +21,14 @@
 <p class="text-muted" style="margin-top: 0; margin-bottom: 0.75rem;">If a publish run is stopped or interrupted, products that already got their new English (or Spanish, German) sheets get the remaining languages at the same version on the next run. An alias SDS older than its product's current SDS (an earlier publish could not write it) is published again, in every language, at its next number.</p>
 <p class="text-muted" style="margin-top: 0; margin-bottom: 0.75rem;">Resale raw materials marked <strong>No SDS required</strong> (non-chemicals such as pails, lids and colour guides) are skipped: they are never published here and are not listed as blocked.</p>
 <p class="text-muted" style="margin-top: 0; margin-bottom: 0.75rem;">Private label documents made from a raw material are built from that raw material's own data. No SDS is ever published under the raw material's own code for them. One is published here when it was never published, the raw material's data changed since, a language is missing, or it is due for the 2-year republish. The raw material must be reviewed, and have its composition entered unless the document was already published by hand.</p>
+</details>
 
 <?php $totalEligible = (int) $fgCount + (int) ($resaleCount ?? 0); ?>
 <?php $totalAliases  = (int) ($aliasCount ?? 0) + (int) ($resaleAliasCount ?? 0); ?>
 <?php $totalPlItems  = (int) ($plItemCount ?? 0); ?>
 
 <?php if (!empty($companyPhoneError)): ?>
-<div class="alert alert-danger" style="max-width: 700px;">
+<div class="alert alert-danger">
     <strong>Standard, alias and resale SDSs will not be published:</strong> <?= e($companyPhoneError) ?>
     Private label SDSs (they print the manufacturer's own number) are still published, except for products due only for the 2-year republish: those wait for the phone.
     <?php if ((int) ($hazardRules['phone_waiting'] ?? 0) > 0): ?>So do products a global hazard rule change brings.<?php endif; ?>
@@ -34,42 +37,43 @@
 <?php endif; ?>
 
 <?php if (!empty($hazardRules['halted'])): ?>
-<div class="alert alert-danger" style="max-width: 700px;">
+<div class="alert alert-danger">
     <strong>Global hazard rules are stopped:</strong> <?= e((string) $hazardRules['halted']) ?>
     No product is republished for a rule until this is fixed.
     <a href="/global-hazard-rules">Open Global Hazard Rules &rarr;</a>
 </div>
 <?php endif; ?>
 
-<div class="card" style="max-width: 700px;">
+<div class="grid-2col" style="align-items: start;">
+<div class="card" style="min-width: 0;">
     <h2>Publish Summary</h2>
-    <table class="table table-sm" style="max-width: 500px;">
-        <tr><td><strong>Eligible Finished Goods (all raws user-reviewed):</strong></td><td><?= (int) $fgCount ?></td></tr>
+    <table class="table table-sm kv-table">
+        <tr><td>Eligible Finished Goods (all raws user-reviewed):</td><td><?= (int) $fgCount ?></td></tr>
         <?php if (($blockedCount ?? 0) > 0): ?>
-        <tr><td><strong>Blocked FGs (at least one raw is unreviewed):</strong></td><td><?= (int) $blockedCount ?></td></tr>
+        <tr class="kv-warn"><td>Blocked FGs (at least one raw is unreviewed):</td><td><?= (int) $blockedCount ?></td></tr>
         <?php endif; ?>
         <?php if (($aliasCount ?? 0) > 0): ?>
-        <tr><td><strong>Aliases (for eligible FGs):</strong></td><td><?= (int) $aliasCount ?></td></tr>
+        <tr><td>Aliases (for eligible FGs):</td><td><?= (int) $aliasCount ?></td></tr>
         <?php endif; ?>
         <?php if ($totalPlItems > 0): ?>
-        <tr><td><strong>Private label documents (for eligible products):</strong></td><td><?= $totalPlItems ?></td></tr>
+        <tr><td>Private label documents (for eligible products):</td><td><?= $totalPlItems ?></td></tr>
         <?php endif; ?>
         <?php if ((int) ($rmPlBlockedCount ?? 0) > 0): ?>
-        <tr><td><strong>Private label documents made from raw materials that cannot be published:</strong></td><td><?= (int) $rmPlBlockedCount ?></td></tr>
+        <tr class="kv-warn"><td>Private label documents made from raw materials that cannot be published:</td><td><?= (int) $rmPlBlockedCount ?></td></tr>
         <?php endif; ?>
         <?php if (($resaleCount ?? 0) > 0 || ($resaleBlockedCount ?? 0) > 0 || ($resaleAliasCount ?? 0) > 0): ?>
-        <tr><td colspan="2" style="padding-top: 0.75rem; font-weight: 600;">Resale items (sold as-is, 100% of source RM):</td></tr>
-        <tr><td><strong>&nbsp;&nbsp;Eligible resale RMs:</strong></td><td><?= (int) ($resaleCount ?? 0) ?></td></tr>
+        <tr><td colspan="2" style="text-align: left; padding-left: 0.75rem; padding-top: 0.75rem; font-weight: 600;">Resale items (sold as-is, 100% of source RM):</td></tr>
+        <tr><td style="padding-left: 1.75rem;">Eligible resale RMs:</td><td><?= (int) ($resaleCount ?? 0) ?></td></tr>
             <?php if (($resaleBlockedCount ?? 0) > 0): ?>
-        <tr><td><strong>&nbsp;&nbsp;Blocked resale RMs (unreviewed, or no composition):</strong></td><td><?= (int) $resaleBlockedCount ?></td></tr>
+        <tr class="kv-warn"><td style="padding-left: 1.75rem;">Blocked resale RMs (unreviewed, or no composition):</td><td><?= (int) $resaleBlockedCount ?></td></tr>
             <?php endif; ?>
             <?php if (($resaleAliasCount ?? 0) > 0): ?>
-        <tr><td><strong>&nbsp;&nbsp;Resale aliases:</strong></td><td><?= (int) $resaleAliasCount ?></td></tr>
+        <tr><td style="padding-left: 1.75rem;">Resale aliases:</td><td><?= (int) $resaleAliasCount ?></td></tr>
             <?php endif; ?>
         <?php endif; ?>
-        <tr><td><strong>Languages (publish order):</strong></td><td><?= (int) $langCount ?> (<?= e(strtoupper(implode(', ', $publishOrder ?? $languages))) ?>)</td></tr>
+        <tr><td>Languages (publish order):</td><td><?= (int) $langCount ?> (<?= e(strtoupper(implode(', ', $publishOrder ?? $languages))) ?>)</td></tr>
         <?php if (($incompleteCount ?? 0) > 0): ?>
-        <tr><td><strong>Products missing languages or alias SDSs of their current version (completed at that version):</strong></td><td><?= (int) $incompleteCount ?></td></tr>
+        <tr><td>Products missing languages or alias SDSs of their current version (completed at that version):</td><td><?= (int) $incompleteCount ?></td></tr>
         <?php endif; ?>
         <?php // Alias SDSs left behind by their product's current version (2026-12-22): BulkPublishController::aliasCatchUpReport(). ?>
         <?php if (!empty($aliasCatchUp['due'])): ?>
@@ -80,29 +84,29 @@
         <?php endif; ?>
         <?php $ageDueTotal = (int) ($age['due_fg'] ?? 0) + (int) ($age['due_resale'] ?? 0) + (int) ($age['due_pl'] ?? 0); ?>
         <?php if ($ageDueTotal > 0): ?>
-        <tr><td><strong>Due for the 2-year republish (included above):</strong></td><td><?= $ageDueTotal ?> (<?= (int) $age['due_fg'] ?> finished goods, <?= (int) $age['due_resale'] ?> resale items<?= (int) ($age['due_pl'] ?? 0) > 0 ? ', ' . (int) $age['due_pl'] . ' private label documents made from raw materials' : '' ?>)</td></tr>
+        <tr><td>Due for the 2-year republish (included above):</td><td><?= $ageDueTotal ?> (<?= (int) $age['due_fg'] ?> finished goods, <?= (int) $age['due_resale'] ?> resale items<?= (int) ($age['due_pl'] ?? 0) > 0 ? ', ' . (int) $age['due_pl'] . ' private label documents made from raw materials' : '' ?>)</td></tr>
         <?php endif; ?>
         <?php // Global hazard rules (migration 078): BulkPublishController::hazardRuleReport(). ?>
         <?php if ((int) ($hazardRuleCount ?? 0) > 0): ?>
-        <tr><td><strong>Global hazard rule changes (finished goods, included above; published after the others):</strong></td><td><?= (int) $hazardRuleCount ?></td></tr>
+        <tr><td>Global hazard rule changes (finished goods, included above; published after the others):</td><td><?= (int) $hazardRuleCount ?></td></tr>
         <?php endif; ?>
         <?php if ((int) ($hazardRules['deferred'] ?? 0) > 0): ?>
-        <tr><td><strong>Global hazard rule changes waiting for the next runs (at most <?= (int) $hazardRules['cap'] ?> per run, Admin Settings):</strong></td><td><?= (int) $hazardRules['deferred'] ?></td></tr>
+        <tr class="kv-warn"><td>Global hazard rule changes waiting for the next runs (at most <?= (int) $hazardRules['cap'] ?> per run, Admin Settings):</td><td><?= (int) $hazardRules['deferred'] ?></td></tr>
         <?php endif; ?>
         <?php if (!empty($hazardRules['retry'])): ?>
-        <tr><td><strong>Global hazard rule changes held after a failed republish (tried again after <?= (int) \SDS\Controllers\BulkPublishController::AGE_RETRY_HOURS ?> hours):</strong></td><td><?= count($hazardRules['retry']) ?></td></tr>
+        <tr class="kv-warn"><td>Global hazard rule changes held after a failed republish (tried again after <?= (int) \SDS\Controllers\BulkPublishController::AGE_RETRY_HOURS ?> hours):</td><td><?= count($hazardRules['retry']) ?></td></tr>
         <?php endif; ?>
         <?php if ((int) ($hazardRules['phone_waiting'] ?? 0) > 0): ?>
-        <tr><td><strong>Global hazard rule changes waiting for the company emergency phone (nothing is published for them until it is entered):</strong></td><td><?= (int) $hazardRules['phone_waiting'] ?></td></tr>
+        <tr class="kv-warn"><td>Global hazard rule changes waiting for the company emergency phone (nothing is published for them until it is entered):</td><td><?= (int) $hazardRules['phone_waiting'] ?></td></tr>
         <?php endif; ?>
         <?php if ((int) ($hazardRules['unchecked'] ?? 0) > 0): ?>
-        <tr><td><strong>Published products not checked against the global hazard rules yet (their SDS is being read):</strong></td><td><?= (int) $hazardRules['unchecked'] ?></td></tr>
+        <tr><td>Published products not checked against the global hazard rules yet (their SDS is being read):</td><td><?= (int) $hazardRules['unchecked'] ?></td></tr>
         <?php endif; ?>
         <?php if ((int) ($hazardRules['unreadable'] ?? 0) > 0): ?>
-        <tr><td><strong>Published products that could not be checked against the global hazard rules (their current SDS has no stored Section 2; a republish records them):</strong></td><td><?= (int) $hazardRules['unreadable'] ?></td></tr>
+        <tr class="kv-warn"><td>Published products that could not be checked against the global hazard rules (their current SDS has no stored Section 2; a republish records them):</td><td><?= (int) $hazardRules['unreadable'] ?></td></tr>
         <?php endif; ?>
         <?php // A blank company phone: only the private label documents are generated (buildWorkItems). ?>
-        <tr><td><strong>Total PDFs to Generate:</strong></td><td><?= (!empty($companyPhoneError) ? $totalPlItems : $totalEligible + $totalAliases + $totalPlItems) * (int) $langCount ?><?= ($incompleteCount ?? 0) > 0 ? ' + missing languages' : '' ?></td></tr>
+        <tr class="kv-total"><td>Total PDFs to Generate:</td><td class="nowrap"><?= (!empty($companyPhoneError) ? $totalPlItems : $totalEligible + $totalAliases + $totalPlItems) * (int) $langCount ?><?= ($incompleteCount ?? 0) > 0 ? ' + missing languages' : '' ?></td></tr>
     </table>
 
     <?php if (!empty($hazardRuleList) || !empty($hazardRules['retry'])): ?>
@@ -206,20 +210,20 @@
         <p class="text-muted">No eligible items. Edit the raw materials used in your formulas (any save counts) to make them eligible. Resale items also need their composition entered.</p>
     <?php else: ?>
 
-        <form id="publish-form" style="margin-top: 1rem;">
+        <form id="publish-form" class="form-actions">
             <?= csrf_field() ?>
             <button type="submit" class="btn btn-primary" id="start-btn">Publish All SDS</button>
         </form>
 
         <!-- Progress bar area (hidden initially) -->
         <div id="publish-progress" style="display: none; margin-top: 1.5rem;">
-            <div style="margin-bottom: 0.5rem;">
-                <strong>Publish Progress</strong>
-                <button type="button" id="stop-btn" class="btn btn-sm btn-danger" style="float: right; margin-left: 0.75rem;">Stop</button>
-                <span id="progress-pct" style="float: right;">0%</span>
+            <div class="progress-head">
+                <strong>Publish progress</strong>
+                <span id="progress-pct" class="progress-pct">0%</span>
+                <button type="button" id="stop-btn" class="btn btn-sm btn-danger">Stop</button>
             </div>
-            <div style="background: #e9ecef; border-radius: 4px; overflow: hidden; height: 24px; position: relative;">
-                <div id="progress-bar" style="background: #003366; height: 100%; width: 0%; transition: width 0.3s ease; border-radius: 4px;"></div>
+            <div class="progress">
+                <div id="progress-bar" class="progress-bar"></div>
             </div>
             <p id="progress-message" class="text-muted" style="margin-top: 0.5rem; font-size: 0.85rem;">Preparing...</p>
         </div>
@@ -282,7 +286,7 @@ $ageLists = [
     'frozen'  => ['Frozen private label documents over ' . ($agePeriod ?? '2 years') . ' old', 'Frozen private label documents over ' . ($agePeriod ?? '2 years') . ' old', '"Automatically republish with the base product" is off for these (Frozen), so bulk publish never republishes them. Use the Republish button on the item, or tick that box. Private label documents are not emailed to customers.'],
 ];
 ?>
-<div class="card" id="age-republish" style="max-width: 700px;">
+<div class="card" id="age-republish" style="min-width: 0;">
     <h2>2-year republish</h2>
     <?php if ((int) ($ageMonths ?? 0) <= 0): ?>
     <p class="text-muted">Off. Admin Settings &rarr; <strong>Republish SDSs older than (months)</strong> is 0.</p>
@@ -297,15 +301,15 @@ $ageLists = [
         <?php endif; ?>
     </div>
     <?php endif; ?>
-    <table class="table table-sm" style="max-width: 500px;">
-        <tr><td><strong>Due now:</strong></td><td><?= (int) ($age['due_fg'] ?? 0) + (int) ($age['due_resale'] ?? 0) + (int) ($age['due_pl'] ?? 0) ?></td></tr>
+    <table class="table table-sm kv-table">
+        <tr><td>Due now:</td><td><?= (int) ($age['due_fg'] ?? 0) + (int) ($age['due_resale'] ?? 0) + (int) ($age['due_pl'] ?? 0) ?></td></tr>
         <?php if ((int) ($age['phone_waiting'] ?? 0) > 0): ?>
-        <tr><td><strong>Waiting for the company emergency phone (not published until it is entered):</strong></td><td><?= (int) $age['phone_waiting'] ?></td></tr>
+        <tr class="kv-warn"><td>Waiting for the company emergency phone (not published until it is entered):</td><td><?= (int) $age['phone_waiting'] ?></td></tr>
         <?php endif; ?>
-        <tr><td><strong><?= e($ageLists['blocked'][0]) ?>:</strong></td><td><?= count($age['blocked'] ?? []) ?></td></tr>
-        <tr><td><strong><?= e($ageLists['retry'][0]) ?>:</strong></td><td><?= count($age['retry'] ?? []) ?></td></tr>
-        <tr><td><strong><?= e($ageLists['frozen'][0]) ?>:</strong></td><td><?= count($age['frozen'] ?? []) ?></td></tr>
-        <tr><td><strong>Over <?= e($agePeriod) ?> old, not shipped in the last <?= (int) \SDS\Controllers\BulkPublishController::AGE_SHIPPED_YEARS ?> years (left as they are):</strong></td><td><?= (int) ($age['unshipped'] ?? 0) ?></td></tr>
+        <tr<?= count($age['blocked'] ?? []) > 0 ? ' class="kv-warn"' : '' ?>><td><?= e($ageLists['blocked'][0]) ?>:</td><td><?= count($age['blocked'] ?? []) ?></td></tr>
+        <tr<?= count($age['retry'] ?? []) > 0 ? ' class="kv-warn"' : '' ?>><td><?= e($ageLists['retry'][0]) ?>:</td><td><?= count($age['retry'] ?? []) ?></td></tr>
+        <tr><td><?= e($ageLists['frozen'][0]) ?>:</td><td><?= count($age['frozen'] ?? []) ?></td></tr>
+        <tr><td>Over <?= e($agePeriod) ?> old, not shipped in the last <?= (int) \SDS\Controllers\BulkPublishController::AGE_SHIPPED_YEARS ?> years (left as they are):</td><td><?= (int) ($age['unshipped'] ?? 0) ?></td></tr>
     </table>
     <?php foreach ($ageLists as $key => [$short, $title, $note]): ?>
         <?php $rows = $age[$key] ?? []; if ($rows === []) { continue; } ?>
@@ -333,6 +337,7 @@ $ageLists = [
     <?php endforeach; ?>
     <?php endif; ?>
 </div>
+</div><?php // .grid-2col ?>
 
 <script>
 (function() {
@@ -377,7 +382,7 @@ $ageLists = [
         logsEl.style.display     = 'none';
         msgEl.textContent = 'Queuing job...';
         barEl.style.width = '0%';
-        barEl.style.background = '#003366';
+        barEl.className = 'progress-bar';
         pctEl.textContent = '0%';
 
         var formData = new FormData(form);
@@ -452,7 +457,7 @@ $ageLists = [
                     var hasProblem = (status === 'failed') || failed > 0;
 
                     barEl.style.width = '100%';
-                    barEl.style.background = hasProblem ? '#dc3545' : '#28a745';
+                    barEl.className = 'progress-bar ' + (hasProblem ? 'is-danger' : 'is-success');
                     pctEl.textContent = '100%';
 
                     completeHeading.textContent = (status === 'failed') ? 'Bulk Publish Failed' : 'Bulk Publish Complete!';

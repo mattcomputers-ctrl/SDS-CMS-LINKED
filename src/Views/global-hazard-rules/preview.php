@@ -50,12 +50,14 @@ $hiddenFields = static function () use ($hidden): string {
 };
 // A filter: a link for a saved rule, a button re-posting the definition for an unsaved one.
 $filter = static function (string $show, string $label, string $current) use ($unsaved, $rid, $base): string {
-    $style = $show === $current ? 'font-weight:700;' : '';
+    $cls = $show === $current ? 'btn btn-sm btn-primary" aria-current="true' : 'btn btn-sm btn-outline';
     if ($unsaved) {
-        return '<button type="submit" form="ghr-refilter" name="show" value="' . e($show) . '" class="btn btn-sm btn-outline" style="' . $style . '">' . e($label) . '</button>';
+        return '<button type="submit" form="ghr-refilter" name="show" value="' . e($show) . '" class="' . $cls . '">' . e($label) . '</button>';
     }
-    return '<a href="' . $base . '/' . $rid . '/preview?show=' . e($show) . '" class="btn btn-sm btn-outline" style="' . $style . '">' . e($label) . '</a>';
+    return '<a href="' . $base . '/' . $rid . '/preview?show=' . e($show) . '" class="' . $cls . '">' . e($label) . '</a>';
 };
+// The stat card whose Show filter is the one being listed.
+$cur = static fn(string $k): string => $k === $show ? ' is-current' : '';
 $changeN  = $n('change');
 $capText  = $cap > 0 ? 'at most ' . $cap . ' per run' : 'with no limit per run';
 $afterText = $changeN === 0
@@ -117,7 +119,7 @@ $afterText = $changeN === 0
         <p><strong>Adds:</strong> <?= e($key) ?></p>
     <?php endif; ?>
     <p style="margin:0.2rem 0;"><strong>Unless the product already has:</strong>
-        <?php foreach (GhrRules::builtInBlockingCodes($key) as $cc): ?><span class="code-tag" style="opacity:.6" title="Built in"><?= e($cc) ?></span><?php endforeach; ?>
+        <?php foreach (GhrRules::builtInBlockingCodes($key) as $cc): ?><span class="code-tag code-tag-builtin" title="Built in"><?= e($cc) ?></span><?php endforeach; ?>
         <?php foreach ((array) ($rule['unless_codes'] ?? []) as $cc): ?><span class="code-tag"><?= e((string) $cc) ?></span><?php endforeach; ?>
     </p>
     <p style="margin:0.2rem 0;"><strong>Only apply to:</strong> <?= e(GhrRules::describeRows((array) ($rule['only_apply'] ?? []), 'every finished good')) ?></p>
@@ -129,8 +131,8 @@ $afterText = $changeN === 0
     <div class="alert alert-success" style="max-width: 1000px;"><strong>No product changes:</strong> only the name or the notes differ. Saving changes no SDS or label.</div>
 <?php endif; ?>
 
-<div class="stats-grid">
-    <div class="stat-card">
+<div class="stats-grid" style="grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));">
+    <div class="stat-card<?= $cur('gets') ?>">
         <div class="stat-label">Gets it</div>
         <div class="stat-value"><?= $n('gets') ?></div>
         <small class="text-muted"><?= $n('new') ?> new on the SDS &middot; <?= $n('already') ?> already on it</small><br>
@@ -138,52 +140,52 @@ $afterText = $changeN === 0
         <?= $filter('gets', 'Show', $show) ?>
     </div>
     <?php if ($n('upgrade') > 0 || ($d['upgrades'] ?? []) !== []): ?>
-    <div class="stat-card">
+    <div class="stat-card<?= $cur('upgrade') ?>">
         <div class="stat-label">Upgrades (a milder code replaced)</div>
         <div class="stat-value"><?= $n('upgrade') ?></div>
         <?php foreach ($by['upgrades'] ?? [] as $label => $cnt): ?><small class="text-muted">Upgrades: <?= e((string) $label) ?>: <?= (int) $cnt ?></small><br><?php endforeach; ?>
         <?= $filter('upgrade', 'Show', $show) ?>
     </div>
     <?php endif; ?>
-    <div class="stat-card">
+    <div class="stat-card<?= $cur('has') ?>">
         <div class="stat-label">Already has a listed or built-in code</div>
         <div class="stat-value"><?= $n('has') ?></div>
         <?php foreach (array_slice($by['has'] ?? [], 0, 6, true) as $label => $cnt): ?><small class="text-muted"><?= e((string) $label) ?>: <?= (int) $cnt ?></small><br><?php endforeach; ?>
         <?= $filter('has', 'Show', $show) ?>
     </div>
-    <div class="stat-card">
+    <div class="stat-card<?= $cur('exempt') ?>">
         <div class="stat-label">Exempt</div>
         <div class="stat-value"><?= $n('exempt') ?></div>
         <?php foreach ($by['exempt'] ?? [] as $row => $cnt): ?><small class="text-muted">Row <?= (int) $row ?>: <?= (int) $cnt ?></small><br><?php endforeach; ?>
         <?= $filter('exempt', 'Show', $show) ?>
     </div>
-    <div class="stat-card">
+    <div class="stat-card<?= $cur('outside') ?>">
         <div class="stat-label">Outside "Only apply to"</div>
         <div class="stat-value"><?= $n('outside') ?></div>
         <?= $filter('outside', 'Show', $show) ?>
     </div>
     <?php if ($n('replace') > 0): ?>
-    <div class="stat-card">
+    <div class="stat-card<?= $cur('replace') ?>">
         <div class="stat-label">Skipped: hazard override in Replace mode</div>
         <div class="stat-value"><?= $n('replace') ?></div>
         <?= $filter('replace', 'Show', $show) ?>
     </div>
     <?php endif; ?>
-    <div class="stat-card">
+    <div class="stat-card<?= $cur('pending') ?>">
         <div class="stat-label">Not published yet</div>
         <div class="stat-value"><?= $n('pending') ?></div>
         <small class="text-muted">Decided when first published</small><br>
         <?= $filter('pending', 'Show', $show) ?>
     </div>
     <?php if ($n('unknown') > 0): ?>
-    <div class="stat-card">
+    <div class="stat-card<?= $cur('unknown') ?>">
         <div class="stat-label">Could not be checked</div>
         <div class="stat-value"><?= $n('unknown') ?></div>
         <small class="text-muted">Their current SDS has not been read yet (or has no stored Section 2). Run <code>scripts/backfill-global-hazard-rule-state.php</code>, or let bulk publish read them.</small><br>
         <?= $filter('unknown', 'Show', $show) ?>
     </div>
     <?php endif; ?>
-    <div class="stat-card" style="border-color: var(--primary);">
+    <div class="stat-card<?= $cur('change') ?>" style="border-color: var(--primary);">
         <div class="stat-label">Change at the next bulk publish<?= $mode === GhrPreview::MODE_DEACTIVATE ? ' if you deactivate it' : ($unsaved && !$isActive ? ' (once active)' : ($unsaved ? ' with your changes' : ' once active')) ?></div>
         <div class="stat-value"><?= $changeN ?></div>
         <?php if ($changeN > 0): ?>
@@ -196,7 +198,7 @@ $afterText = $changeN === 0
         <?= $filter('change', 'Show', $show) ?>
     </div>
     <?php if ($n('now') > 0 && ($mode === GhrPreview::MODE_DEACTIVATE || ($unsaved && $isActive))): ?>
-    <div class="stat-card">
+    <div class="stat-card<?= $cur('now') ?>">
         <div class="stat-label">Not republished yet</div>
         <div class="stat-value"><?= $n('now') ?></div>
         <small class="text-muted">The active rules already give these products different hazards than their current SDS. Their labels already follow; the next bulk publish republishes their SDSs.</small><br>
@@ -204,7 +206,7 @@ $afterText = $changeN === 0
     </div>
     <?php endif; ?>
     <?php if ($n('overrides') > 0): ?>
-    <div class="stat-card">
+    <div class="stat-card<?= $cur('overrides') ?>">
         <div class="stat-label">Check text overrides</div>
         <div class="stat-value"><?= $n('overrides') ?></div>
         <small class="text-muted">They get the rule, but a typed SDS text keeps its old words there</small><br>
@@ -234,7 +236,7 @@ $afterText = $changeN === 0
 <?php endif; ?>
 
 <?php // Actions: the only places a rule changes documents. ?>
-<div class="card" style="max-width: 1000px;">
+<div class="card" style="max-width:1000px; display:flex; align-items:center; gap:.75rem 1rem; flex-wrap:wrap">
     <?php if (!$canEdit): ?>
         <p class="text-muted" style="margin:0;">Only admins and users with full access to Global Hazard Rules can activate, deactivate or save rules.</p>
     <?php elseif ($unsaved): ?>
@@ -247,7 +249,7 @@ $afterText = $changeN === 0
             <button type="submit" class="btn btn-primary"><?= $saved === null ? 'Save as draft' : 'Save these changes' ?></button>
         </form>
         <button type="submit" form="ghr-refilter" name="back" value="1" class="btn btn-outline">Back to the form</button>
-        <span class="text-muted"><?= $saved === null || !$isActive ? 'A draft changes nothing until it is activated from its preview.' : 'Saving applies the changes at once.' ?></span>
+        <span class="text-muted" style="flex:1 1 320px"><?= $saved === null || !$isActive ? 'A draft changes nothing until it is activated from its preview.' : 'Saving applies the changes at once.' ?></span>
     <?php elseif ($mode === GhrPreview::MODE_ACTIVATE): ?>
         <?php if (!empty($p['problem'])): ?>
             <p style="margin:0;">Fix the rule before it can be activated. <a href="<?= $base . '/' . $rid ?>/edit">Edit it</a></p>
@@ -258,7 +260,7 @@ $afterText = $changeN === 0
             <input type="hidden" name="fingerprint" value="<?= e((string) ($fingerprint ?? '')) ?>">
             <button type="submit" class="btn btn-primary">Activate this rule</button>
         </form>
-        <span class="text-muted">Labels follow at once; run Bulk SDS Publish afterwards (or let the hourly run do it).</span>
+        <span class="text-muted" style="flex:1 1 320px">Labels follow at once; run Bulk SDS Publish afterwards (or let the hourly run do it).</span>
         <?php endif; ?>
     <?php else: ?>
         <form method="POST" action="<?= $base . '/' . $rid ?>/deactivate" style="display:inline"
@@ -267,7 +269,7 @@ $afterText = $changeN === 0
             <input type="hidden" name="fingerprint" value="<?= e((string) ($fingerprint ?? '')) ?>">
             <button type="submit" class="btn btn-danger">Deactivate this rule</button>
         </form>
-        <span class="text-muted">"Gets it" and the other counts are for the rule as it is now; "Change at the next bulk publish if you deactivate it" is what deactivating it changes.</span>
+        <span class="text-muted" style="flex:1 1 320px">"Gets it" and the other counts are for the rule as it is now; "Change at the next bulk publish if you deactivate it" is what deactivating it changes.</span>
     <?php endif; ?>
 </div>
 

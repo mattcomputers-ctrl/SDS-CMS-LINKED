@@ -1,6 +1,6 @@
 <?php include dirname(__DIR__) . '/layouts/main.php'; ?>
 
-<p class="lead" style="margin-top: -0.5rem; margin-bottom: 0.5rem;">
+<p class="lead" style="margin-bottom: 0.5rem;">
     Which raw materials still need info?
 </p>
 <p class="text-muted mb-1">
@@ -18,7 +18,7 @@
                autofocus autocomplete="off" spellcheck="false">
         <button type="submit" class="btn btn-primary">Check Readiness</button>
         <?php if ($q !== '' || $review !== null): ?>
-            <a href="/sds-review" class="btn btn-outline" style="margin-left: 0.25rem;">Clear</a>
+            <a href="/sds-review" class="btn btn-outline">Clear</a>
         <?php endif; ?>
     </div>
 </form>
@@ -59,7 +59,7 @@
                 <a href="/raw-materials/<?= (int) $review['resale_rm']['id'] ?>/edit#sds-requirement">Open raw material &rarr;</a>
             </div>
         <?php elseif (!empty($review['is_resale'])): ?>
-            <div class="alert alert-muted" style="background:#eef; border-left:3px solid #99c;">
+            <div class="alert alert-info">
                 <strong>Resale item.</strong> This product has no formula — it's sold
                 as-is under the alias. The SDS will be derived 100 % from the source
                 raw material <strong><?= e($review['resale_rm']['internal_code']) ?></strong>.
@@ -182,7 +182,7 @@
                             <?php endforeach; ?>
                         </td>
                         <td style="white-space: nowrap;">
-                            <a href="/raw-materials/<?= (int) $rm['id'] ?>/edit" class="btn btn-sm">Edit RM</a>
+                            <a href="/raw-materials/<?= (int) $rm['id'] ?>/edit" class="btn btn-sm btn-primary">Edit RM</a>
                             <a href="/raw-materials/<?= (int) $rm['id'] ?>/constituents" class="btn btn-sm btn-outline">Constituents</a>
                         </td>
                     </tr>
@@ -258,7 +258,7 @@
                         </td>
                         <td>v<?= (int) $v['version'] ?></td>
                         <td><?= strtoupper(e($v['language'])) ?></td>
-                        <td><?= e(\SDS\Services\PublishClock::display($v['published_at'], 'Y-m-d H:i')) ?></td>
+                        <td><?= e(\SDS\Services\PublishClock::display($v['published_at'], 'm/d/Y H:i')) ?></td>
                         <td>
                             <a href="/lookup/download/<?= (int) $v['id'] ?>" class="btn btn-sm btn-outline pdf-link">View PDF</a>
                         </td>

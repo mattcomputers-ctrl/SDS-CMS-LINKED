@@ -24,11 +24,7 @@ $rmN       = (int) ($plan['inUseRmCount'] ?? 0);
 
 <p><a href="/determinations?tab=descriptions">&larr; Back to CAS Determinations (CAS Descriptions)</a></p>
 
-<div class="d-flex justify-between align-center mb-1">
-    <h2>Seed Element Flags &mdash; Preview</h2>
-</div>
-
-<div style="background:#eff6ff; border:1px solid #3b82f6; color:#1e3a8a; padding:0.6rem 0.9rem; border-radius:4px; margin-bottom:1rem;">
+<div class="alert alert-info alert-static">
     <strong>Dry run &mdash; nothing has been written yet.</strong>
     This is the same result as <code>scripts/seed-cas-element-flags.php</code> without <code>--confirm</code>.
     For every CAS in the registry the nitrogen / sulfur / halogen flags are inferred from the molecular formula when one is
@@ -61,21 +57,11 @@ $rmN       = (int) ($plan['inUseRmCount'] ?? 0);
 </div>
 
 <div class="card" style="margin-bottom: 1rem;">
-    <form method="POST" action="/determinations/element-flags/apply" style="display: flex; align-items: flex-end; gap: 1.25rem; flex-wrap: wrap;"
+    <form method="POST" action="/determinations/element-flags/apply" style="display: flex; align-items: center; gap: 1.25rem 2rem; flex-wrap: wrap;"
           onsubmit="var b=this.querySelector('button[type=submit]'); b.disabled=true; b.textContent='Applying…'; return true;">
         <?= csrf_field() ?>
-        <div class="form-group" style="margin-bottom: 0;">
-            <label style="display:inline-flex; align-items:center; gap:0.35rem; font-weight:normal;">
-                <input type="checkbox" name="no_queue" value="1">
-                Do not queue SDS-update rows (raw materials are still bumped)
-            </label>
-        </div>
-        <div class="form-group" style="margin-bottom: 0;">
-            <label style="display:inline-flex; align-items:center; gap:0.35rem; font-weight:normal;">
-                <input type="checkbox" name="force" value="1" <?= $force ? 'checked' : '' ?>>
-                Also overwrite manually set flags (<code>--force</code>)
-            </label>
-        </div>
+        <label class="check"><input type="checkbox" name="no_queue" value="1"> <span>Do not queue SDS-update rows (raw materials are still bumped)</span></label>
+        <label class="check"><input type="checkbox" name="force" value="1" <?= $force ? 'checked' : '' ?>> <span>Also overwrite manually set flags (<code>--force</code>)</span></label>
         <button type="submit" class="btn btn-primary" id="efApply"
                 data-changed="<?= (int) $changedN ?>" data-rms="<?= (int) $rmN ?>" data-manual="<?= (int) $manualN ?>" data-previewed-force="<?= $force ? '1' : '0' ?>"
                 <?= ($changedN === 0 && ($force || $manualN === 0)) ? 'disabled' : '' ?>>Apply seed</button>
@@ -90,7 +76,7 @@ $rmN       = (int) ($plan['inUseRmCount'] ?? 0);
 <div class="card">
     <div class="d-flex justify-between align-center" style="flex-wrap: wrap; gap: 0.5rem;">
         <h3 style="margin: 0;">CAS that would change <span class="text-muted" style="font-weight: normal; font-size: 0.9rem;">(<?= $fmt($changedN) ?>)</span></h3>
-        <input type="text" id="efFilter" placeholder="Filter by CAS, name, basis or source..." style="max-width: 360px;" <?= $rows === [] ? 'disabled' : '' ?>>
+        <input type="text" id="efFilter" placeholder="Filter by CAS, name, basis or source..." style="flex:0 1 360px" <?= $rows === [] ? 'disabled' : '' ?>>
     </div>
     <p class="text-muted" style="font-size: 0.85rem; margin: 0.5rem 0;">
         Current &rarr; proposed flags; a highlighted pill marks the flag that changes. Rows whose basis starts with

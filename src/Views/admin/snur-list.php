@@ -14,11 +14,11 @@
         <h3 style="margin-top: 0;">Add SNUR Entry</h3>
         <div class="form-grid-2col">
             <div class="form-group">
-                <label>CAS Number *</label>
+                <label>CAS Number <span class="text-danger" aria-hidden="true">*</span></label>
                 <input type="text" name="cas_number" id="snur-cas-number" required placeholder="e.g. 68084-62-8" style="font-family: monospace;">
             </div>
             <div class="form-group">
-                <label>Chemical Name *</label>
+                <label>Chemical Name <span class="text-danger" aria-hidden="true">*</span></label>
                 <input type="text" name="chemical_name" id="snur-chemical-name" required placeholder="e.g. Acrylonitrile-styrene copolymer">
             </div>
             <div class="form-group">

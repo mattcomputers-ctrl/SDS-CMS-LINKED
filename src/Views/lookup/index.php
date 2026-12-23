@@ -8,7 +8,7 @@
                    autofocus autocomplete="off">
             <button type="submit" class="btn btn-primary">Search</button>
             <?php if ($query !== ''): ?>
-                <a href="/lookup" class="btn btn-outline" style="margin-left: 0.25rem;">Clear</a>
+                <a href="/lookup" class="btn btn-outline">Clear</a>
             <?php endif; ?>
         </div>
     </form>
@@ -28,10 +28,10 @@
                     <th>Family</th>
                     <th>Status</th>
                     <th>Latest Version</th>
-                    <th>EN</th>
-                    <th>ES</th>
-                    <th>FR</th>
-                    <th>DE</th>
+                    <th class="text-center">EN</th>
+                    <th class="text-center">ES</th>
+                    <th class="text-center">FR</th>
+                    <th class="text-center">DE</th>
                 </tr>
             </thead>
             <tbody>
@@ -50,17 +50,17 @@
                     <td><?= e($r['family'] ?? '—') ?></td>
                     <td><?= (int) $r['is_active'] ? '<span class="badge badge-success">Active</span>' : '<span class="badge badge-muted">Inactive</span>' ?></td>
                     <td><?= $r['latest_version'] ? 'v' . (int) $r['latest_version'] . ' (' . \SDS\Services\PublishClock::display($r['latest_date'], 'm/d/Y') . ')' : '—' ?></td>
-                    <td><?php if ($r['has_en'] && !empty($r['sds_id_en'])): ?>
-                        <a href="/lookup/download/<?= (int) $r['sds_id_en'] ?>" class="badge badge-success pdf-link" title=" English SDS v<?= (int) $r['ver_en'] ?>">PDF</a>
+                    <td class="text-center"><?php if ($r['has_en'] && !empty($r['sds_id_en'])): ?>
+                        <a href="/lookup/download/<?= (int) $r['sds_id_en'] ?>" class="btn btn-sm btn-outline pdf-link" title=" English SDS v<?= (int) $r['ver_en'] ?>">PDF</a>
                     <?php else: ?>—<?php endif; ?></td>
-                    <td><?php if ($r['has_es'] && !empty($r['sds_id_es'])): ?>
-                        <a href="/lookup/download/<?= (int) $r['sds_id_es'] ?>" class="badge badge-success pdf-link" title=" Spanish SDS v<?= (int) $r['ver_es'] ?>">PDF</a>
+                    <td class="text-center"><?php if ($r['has_es'] && !empty($r['sds_id_es'])): ?>
+                        <a href="/lookup/download/<?= (int) $r['sds_id_es'] ?>" class="btn btn-sm btn-outline pdf-link" title=" Spanish SDS v<?= (int) $r['ver_es'] ?>">PDF</a>
                     <?php else: ?>—<?php endif; ?></td>
-                    <td><?php if ($r['has_fr'] && !empty($r['sds_id_fr'])): ?>
-                        <a href="/lookup/download/<?= (int) $r['sds_id_fr'] ?>" class="badge badge-success pdf-link" title=" French SDS v<?= (int) $r['ver_fr'] ?>">PDF</a>
+                    <td class="text-center"><?php if ($r['has_fr'] && !empty($r['sds_id_fr'])): ?>
+                        <a href="/lookup/download/<?= (int) $r['sds_id_fr'] ?>" class="btn btn-sm btn-outline pdf-link" title=" French SDS v<?= (int) $r['ver_fr'] ?>">PDF</a>
                     <?php else: ?>—<?php endif; ?></td>
-                    <td><?php if ($r['has_de'] && !empty($r['sds_id_de'])): ?>
-                        <a href="/lookup/download/<?= (int) $r['sds_id_de'] ?>" class="badge badge-success pdf-link" title=" German SDS v<?= (int) $r['ver_de'] ?>">PDF</a>
+                    <td class="text-center"><?php if ($r['has_de'] && !empty($r['sds_id_de'])): ?>
+                        <a href="/lookup/download/<?= (int) $r['sds_id_de'] ?>" class="btn btn-sm btn-outline pdf-link" title=" German SDS v<?= (int) $r['ver_de'] ?>">PDF</a>
                     <?php else: ?>—<?php endif; ?></td>
                 </tr>
             <?php endforeach; ?>

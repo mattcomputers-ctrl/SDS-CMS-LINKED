@@ -27,7 +27,7 @@ if ($currentSource === 'manual') {
         <?= csrf_field() ?>
 
         <?php if ($mode === 'edit' && $currentSource !== 'manual'): ?>
-            <div style="background:#fef3c7; border:1px solid #f59e0b; color:#78350f; padding:0.5rem 0.75rem; border-radius:4px; margin-bottom:1rem;">
+            <div class="alert alert-warning alert-static">
                 <strong>Note:</strong> this entry is currently tagged <code><?= e($sourceLabel) ?></code>
                 (<?= e((string) ($currentSource ?? '')) ?>). Saving will re-tag it as <strong>Manual</strong>.
             </div>

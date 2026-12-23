@@ -1,6 +1,6 @@
 <?php include dirname(__DIR__) . '/layouts/main.php'; ?>
 
-<div class="toolbar" style="display: flex; align-items: center; gap: 1rem; flex-wrap: wrap;">
+<div class="toolbar">
     <div style="flex: 1;">
         <span class="text-muted">
             <?= (int) $pendingCount ?> product(s) pending review
@@ -28,29 +28,25 @@
     <form id="updateForm" method="POST">
         <?= csrf_field() ?>
 
-        <div class="card" style="margin-bottom: 1rem; padding: 1rem;">
-            <div style="display: flex; align-items: center; gap: 1rem; flex-wrap: wrap;">
-                <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer;">
-                    <input type="checkbox" id="selectAll"> <strong>Select All</strong>
-                </label>
-                <span class="text-muted" id="selectedCount">0 selected</span>
-                <div style="margin-left: auto; display: flex; gap: 0.5rem;">
-                    <?php if (can_edit('sds_updates')): ?>
-                        <button type="button" class="btn btn-primary" onclick="submitAction('/sds-updates/republish')"
-                                title="Republish standard SDS (+ aliases + private labels) for selected products">
-                            Republish Selected
-                        </button>
-                        <button type="button" class="btn btn-outline" onclick="submitAction('/sds-updates/republish-private-label')"
-                                title="Re-brand only (e.g. after a manufacturer address/logo change). Republish Selected already regenerates private labels.">
-                            Republish Private Labels Only
-                        </button>
-                        <button type="button" class="btn btn-sm" style="color: #888;" onclick="submitAction('/sds-updates/dismiss')"
-                                title="Dismiss selected items without republishing">
-                            Dismiss
-                        </button>
-                    <?php endif; ?>
-                </div>
-            </div>
+        <div class="bulk-bar">
+            <label class="inline-check" style="color: var(--text);">
+                <input type="checkbox" id="selectAll"> <strong>Select All</strong>
+            </label>
+            <span class="text-muted bulk-count" id="selectedCount">0 selected</span>
+            <?php if (can_edit('sds_updates')): ?>
+                <button type="button" class="btn btn-primary bulk-action" onclick="submitAction('/sds-updates/republish')"
+                        title="Republish standard SDS (+ aliases + private labels) for selected products">
+                    Republish Selected
+                </button>
+                <button type="button" class="btn btn-outline bulk-action" onclick="submitAction('/sds-updates/republish-private-label')"
+                        title="Re-brand only (e.g. after a manufacturer address/logo change). Republish Selected already regenerates private labels.">
+                    Republish Private Labels Only
+                </button>
+                <button type="button" class="btn btn-outline-danger bulk-action" onclick="submitAction('/sds-updates/dismiss')"
+                        title="Dismiss selected items without republishing">
+                    Dismiss
+                </button>
+            <?php endif; ?>
         </div>
 
         <table class="table">
@@ -121,10 +117,18 @@
         var selectAll = document.getElementById('selectAll');
         var checkboxes = document.querySelectorAll('.fg-checkbox');
         var countEl = document.getElementById('selectedCount');
+        var actionBtns = document.querySelectorAll('.bulk-action');
 
+        // The count, the Select All box (ticked / part-ticked) and the bulk
+        // buttons (disabled until a row is ticked) follow the row boxes.
         function updateCount() {
             var checked = document.querySelectorAll('.fg-checkbox:checked').length;
             countEl.textContent = checked + ' selected';
+            actionBtns.forEach(function(b) { b.disabled = checked === 0; });
+            if (selectAll) {
+                selectAll.checked = checked > 0 && checked === checkboxes.length;
+                selectAll.indeterminate = checked > 0 && checked < checkboxes.length;
+            }
         }
 
         if (selectAll) {
@@ -137,6 +141,8 @@
         checkboxes.forEach(function(cb) {
             cb.addEventListener('change', updateCount);
         });
+
+        updateCount();
     })();
 
     function submitAction(action) {

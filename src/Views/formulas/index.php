@@ -18,7 +18,7 @@
 
         <table class="table">
             <thead>
-                <tr><th>#</th><th>Component</th><th>Supplier / Product</th><th>Wt%</th></tr>
+                <tr><th>#</th><th>Component</th><th>Supplier / Product</th><th class="num">Wt%</th></tr>
             </thead>
             <tbody>
             <?php
@@ -41,14 +41,14 @@
                         <td><a href="/raw-materials/<?= (int) $line['raw_material_id'] ?>/edit"><?= e($line['internal_code'] ?? 'RM-' . $line['raw_material_id']) ?></a></td>
                         <td><?= e($line['supplier_product_name'] ?? '') ?></td>
                     <?php endif; ?>
-                    <td><?= number_format((float) $line['pct'], 2) ?>%</td>
+                    <td class="num"><?= number_format((float) $line['pct'], 2) ?>%</td>
                 </tr>
             <?php endforeach; ?>
             </tbody>
             <tfoot>
                 <tr>
                     <th colspan="3" class="text-right">Total:</th>
-                    <th class="<?= abs($totalPct - 100) > 0.1 ? 'text-danger' : '' ?>"><?= number_format($totalPct, 2) ?>%</th>
+                    <th class="num<?= abs($totalPct - 100) > 0.1 ? ' text-danger' : '' ?>"><?= number_format($totalPct, 2) ?>%</th>
                 </tr>
             </tfoot>
         </table>

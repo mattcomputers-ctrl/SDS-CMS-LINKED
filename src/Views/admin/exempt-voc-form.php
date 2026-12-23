@@ -27,6 +27,7 @@
 
         <div class="form-actions">
             <button type="submit" class="btn btn-primary"><?= $mode === 'create' ? 'Add Exempt VOC' : 'Update' ?></button>
+            <a href="/exempt-vocs" class="btn btn-outline">Cancel</a>
         </div>
     </form>
 </div>

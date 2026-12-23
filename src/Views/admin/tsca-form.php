@@ -35,7 +35,7 @@ if ($currentSource === 'manual') {
         <?= csrf_field() ?>
 
         <?php if ($mode === 'edit' && $currentSource !== 'manual'): ?>
-            <div style="background:#fef3c7; border:1px solid #f59e0b; color:#78350f; padding:0.5rem 0.75rem; border-radius:4px; margin-bottom:1rem;">
+            <div class="alert alert-warning alert-static">
                 <strong>Note:</strong> this entry is currently tagged <code><?= e($sourceLabel) ?></code>.
                 Saving re-tags it as <strong>Manual</strong>, protecting it from future EPA imports.
             </div>
@@ -57,7 +57,7 @@ if ($currentSource === 'manual') {
                 <label>Chemical Name</label>
                 <input type="text" name="chemical_name" value="<?= e($nameVal) ?>" required>
             </div>
-            <div class="form-group">
+            <div class="form-group form-group-check">
                 <label style="display:inline-flex; align-items:center; gap:0.35rem; font-weight:normal;">
                     <input type="checkbox" name="is_active_inventory" value="1" <?= $activeVal ? 'checked' : '' ?>>
                     Active on the EPA inventory (unchecked = INACTIVE, still listed)

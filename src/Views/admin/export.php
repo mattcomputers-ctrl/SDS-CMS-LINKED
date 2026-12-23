@@ -1,31 +1,31 @@
 <?php include dirname(__DIR__) . '/layouts/main.php'; ?>
 
-<p class="text-muted mb-1">Export the most recent published SDS (all languages) for every finished good as downloadable ZIP files — one per language. Large languages are automatically split into numbered parts (<?= (int) \SDS\Controllers\ExportController::MAX_FILES_PER_ZIP ?> files per ZIP max). Exports are automatically deleted after 2 hours to save disk space.</p>
+<p class="text-muted page-intro">Export the most recent published SDS (all languages) for every finished good as downloadable ZIP files — one per language. Large languages are automatically split into numbered parts (<?= (int) \SDS\Controllers\ExportController::MAX_FILES_PER_ZIP ?> files per ZIP max). Exports are automatically deleted after 2 hours to save disk space.</p>
 
 <div class="card" style="max-width: 900px;">
     <h2>Export Summary</h2>
-    <table class="table table-sm" style="max-width: 400px;">
-        <tr><td><strong>Finished Goods with SDSs:</strong></td><td><?= (int) $fgCount ?></td></tr>
-        <tr><td><strong>Total PDF files:</strong></td><td><?= (int) $pdfCount ?></td></tr>
+    <table class="table table-sm kv-table" style="max-width: 420px;">
+        <tr><td>Finished Goods with SDSs:</td><td><?= (int) $fgCount ?></td></tr>
+        <tr class="kv-total"><td>Total PDF files:</td><td><?= (int) $pdfCount ?></td></tr>
     </table>
 
     <?php if ($pdfCount === 0): ?>
         <p class="text-muted">No published SDS PDFs are available to export.</p>
     <?php else: ?>
 
-        <form id="export-form" style="margin-top: 1rem;">
+        <form id="export-form" class="form-actions">
             <?= csrf_field() ?>
             <button type="submit" class="btn btn-primary" id="start-export-btn">Generate New Export</button>
         </form>
 
         <!-- Overall progress -->
         <div id="export-progress" style="display: none; margin-top: 1.5rem;">
-            <div style="margin-bottom: 0.5rem;">
-                <strong>Overall Progress</strong>
-                <span id="progress-pct" style="float: right;">0%</span>
+            <div class="progress-head">
+                <strong>Overall progress</strong>
+                <span id="progress-pct" class="progress-pct">0%</span>
             </div>
-            <div style="background: #e9ecef; border-radius: 4px; overflow: hidden; height: 24px;">
-                <div id="progress-bar" style="background: #003366; height: 100%; width: 0%; transition: width 0.3s ease; border-radius: 4px;"></div>
+            <div class="progress">
+                <div id="progress-bar" class="progress-bar"></div>
             </div>
             <p id="progress-message" class="text-muted" style="margin-top: 0.5rem; font-size: 0.85rem;">Preparing...</p>
 
@@ -76,16 +76,16 @@
         if (langPanelRefs[lang]) return langPanelRefs[lang];
 
         var container = document.createElement('div');
-        container.style.cssText = 'margin-top: 0.75rem; padding: 0.6rem 0.75rem; background: #f6f8fa; border-radius: 4px;';
+        container.className = 'lang-panel';
 
         var header = document.createElement('div');
         header.style.cssText = 'display: flex; justify-content: space-between; font-size: 0.9rem; margin-bottom: 4px;';
         header.innerHTML = '<strong>' + lang.toUpperCase() + '</strong><span class="lang-status">0 / ' + total + '</span>';
 
         var barWrap = document.createElement('div');
-        barWrap.style.cssText = 'background: #e9ecef; border-radius: 3px; overflow: hidden; height: 14px;';
+        barWrap.className = 'progress progress-sm';
         var bar = document.createElement('div');
-        bar.style.cssText = 'background: #0069d9; height: 100%; width: 0%; transition: width 0.3s ease;';
+        bar.className = 'progress-bar';
         barWrap.appendChild(bar);
 
         var links = document.createElement('div');
@@ -116,6 +116,7 @@
         errorEl.style.display    = 'none';
         langPanels.innerHTML     = '';
         langPanelRefs            = {};
+        barEl.className          = 'progress-bar';
 
         var formData = new FormData(form);
 
@@ -165,7 +166,7 @@
                     var langPct = state.total > 0 ? Math.round((state.progress / state.total) * 1000) / 10 : 0;
                     ref.bar.style.width = langPct + '%';
                     if (state.done) {
-                        ref.bar.style.background = state.error ? '#dc3545' : '#28a745';
+                        ref.bar.className = 'progress-bar ' + (state.error ? 'is-danger' : 'is-success');
                     }
 
                     var statusText = (state.progress || 0) + ' / ' + (state.total || 0);
@@ -198,7 +199,7 @@
                 if (data.complete) {
                     clearInterval(interval);
                     barEl.style.width = '100%';
-                    barEl.style.background = data.error ? '#dc3545' : '#28a745';
+                    barEl.className = 'progress-bar ' + (data.error ? 'is-danger' : 'is-success');
                     pctEl.textContent = '100%';
                     if (!data.error) {
                         completeEl.style.display = 'block';

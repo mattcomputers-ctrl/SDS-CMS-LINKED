@@ -33,35 +33,35 @@ $supplierTds = static function (array $rm): string {
 ?>
 
 <!-- Tab Navigation -->
-<div class="tab-nav" style="display: flex; gap: 0; border-bottom: 2px solid #003366; margin-bottom: 1rem;">
-    <button class="tab-btn active" data-tab="incomplete" style="padding: 0.5rem 1.2rem; border: 2px solid #003366; border-bottom: none; background: #003366; color: #fff; cursor: pointer; border-radius: 4px 4px 0 0; font-weight: bold; margin-right: 2px;">
+<div class="tab-nav" role="tablist">
+    <button type="button" class="tab-btn active" data-tab="incomplete" role="tab" aria-selected="true" aria-controls="tab-incomplete">
         Needs Details
         <?php if (!empty($incomplete)): ?>
-            <span style="background: #dc3545; color: #fff; border-radius: 10px; padding: 1px 7px; font-size: 0.8rem; margin-left: 4px;"><?= count($incomplete) ?></span>
+            <span class="tab-count tab-count-danger"><?= count($incomplete) ?></span>
         <?php endif; ?>
     </button>
-    <button class="tab-btn" data-tab="unblockers" style="padding: 0.5rem 1.2rem; border: 2px solid #003366; border-bottom: none; background: #e9ecef; color: #003366; cursor: pointer; border-radius: 4px 4px 0 0; font-weight: bold;">
+    <button type="button" class="tab-btn" data-tab="unblockers" role="tab" aria-selected="false" aria-controls="tab-unblockers">
         Single-RM Unblock
         <?php if (!empty($unblockers)): ?>
-            <span style="background: #28a745; color: #fff; border-radius: 10px; padding: 1px 7px; font-size: 0.8rem; margin-left: 4px;"><?= count($unblockers) ?></span>
+            <span class="tab-count tab-count-success"><?= count($unblockers) ?></span>
         <?php endif; ?>
     </button>
-    <button class="tab-btn" data-tab="trade-secret" style="padding: 0.5rem 1.2rem; border: 2px solid #003366; border-bottom: none; background: #e9ecef; color: #003366; cursor: pointer; border-radius: 4px 4px 0 0; font-weight: bold; margin-left: 2px;">
+    <button type="button" class="tab-btn" data-tab="trade-secret" role="tab" aria-selected="false" aria-controls="tab-trade-secret">
         Trade Secret
         <?php if (!empty($tradeSecret)): ?>
-            <span style="background: #f59e0b; color: #fff; border-radius: 10px; padding: 1px 7px; font-size: 0.8rem; margin-left: 4px;"><?= count($tradeSecret) ?></span>
+            <span class="tab-count tab-count-warning"><?= count($tradeSecret) ?></span>
         <?php endif; ?>
     </button>
-    <button class="tab-btn" data-tab="inventory" style="padding: 0.5rem 1.2rem; border: 2px solid #003366; border-bottom: none; background: #e9ecef; color: #003366; cursor: pointer; border-radius: 4px 4px 0 0; font-weight: bold; margin-left: 2px;">
+    <button type="button" class="tab-btn" data-tab="inventory" role="tab" aria-selected="false" aria-controls="tab-inventory">
         In Inventory
         <?php if (!empty($inventoryGaps)): ?>
-            <span style="background: #0d6efd; color: #fff; border-radius: 10px; padding: 1px 7px; font-size: 0.8rem; margin-left: 4px;"><?= count($inventoryGaps) ?></span>
+            <span class="tab-count tab-count-info"><?= count($inventoryGaps) ?></span>
         <?php endif; ?>
     </button>
 </div>
 
 <!-- Tab: Needs Details (existing) -->
-<div class="tab-panel" id="tab-incomplete">
+<div class="tab-panel" id="tab-incomplete" role="tabpanel">
     <?php if (!empty($flaggedInFormulas)): ?>
         <!-- Migration 064: marked No SDS required, but a current formula uses it -->
         <div class="alert alert-warning">
@@ -139,7 +139,7 @@ $supplierTds = static function (array $rm): string {
 </div>
 
 <!-- Tab: Single-RM Unblock -->
-<div class="tab-panel" id="tab-unblockers" style="display: none;">
+<div class="tab-panel" id="tab-unblockers" role="tabpanel" style="display: none;">
     <?php if (empty($unblockers)): ?>
         <div class="alert alert-success">
             No raw material is a single-shot blocker right now. Every finished good with an unreviewed RM has at least two unreviewed RMs in its formula tree, so no one-RM review would fully unblock an FG on its own.
@@ -192,7 +192,7 @@ $supplierTds = static function (array $rm): string {
 </div>
 
 <!-- Tab: Trade Secret -->
-<div class="tab-panel" id="tab-trade-secret" style="display: none;">
+<div class="tab-panel" id="tab-trade-secret" role="tabpanel" style="display: none;">
     <?php if (empty($tradeSecret)): ?>
         <div class="alert alert-success">
             No raw materials have trade-secret content. Every constituent has a disclosed CAS.
@@ -255,7 +255,7 @@ $supplierTds = static function (array $rm): string {
 </div>
 
 <!-- Tab: In Inventory -->
-<div class="tab-panel" id="tab-inventory" style="display: none;">
+<div class="tab-panel" id="tab-inventory" role="tabpanel" style="display: none;">
     <?php if (!empty($inventoryError)): ?>
         <?php /* Hidden tab at load: app.js adds no x there, so it has its own. */ ?>
         <div class="alert alert-warning alert-dismissible"><?= e($inventoryError) ?><button type="button" class="btn-close" aria-label="Close" title="Close">&times;</button></div>
@@ -321,13 +321,11 @@ $supplierTds = static function (array $rm): string {
 document.querySelectorAll('.tab-btn').forEach(function (btn) {
     btn.addEventListener('click', function () {
         document.querySelectorAll('.tab-btn').forEach(function (b) {
-            b.style.background = '#e9ecef';
-            b.style.color = '#003366';
             b.classList.remove('active');
+            b.setAttribute('aria-selected', 'false');
         });
-        btn.style.background = '#003366';
-        btn.style.color = '#fff';
         btn.classList.add('active');
+        btn.setAttribute('aria-selected', 'true');
 
         document.querySelectorAll('.tab-panel').forEach(function (p) {
             p.style.display = 'none';

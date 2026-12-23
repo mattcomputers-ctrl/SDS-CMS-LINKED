@@ -29,6 +29,9 @@
         </tr>
     </thead>
     <tbody>
+    <?php if (empty($items)): ?>
+        <tr><td colspan="5" class="table-empty"><?php if ($filters['search'] || $filters['family']): ?>No products match these filters. <a href="/finished-goods">Clear filters</a><?php else: ?>No finished goods yet.<?php endif; ?></td></tr>
+    <?php endif; ?>
     <?php foreach ($items as $item): ?>
         <tr>
             <td><strong><a href="/finished-goods/<?= (int) $item['id'] ?>/edit"><?= e($item['product_code']) ?></a></strong></td>

@@ -49,13 +49,13 @@ $json     = static fn($v): string => (string) json_encode($v, JSON_HEX_TAG | JSO
         <h3 style="margin-top:0">1. Name and order</h3>
         <div class="form-grid-2col">
             <div class="form-group">
-                <label for="ghr-name">Name *</label>
+                <label for="ghr-name">Name <span class="text-danger" aria-hidden="true">*</span></label>
                 <input type="text" id="ghr-name" name="name" required maxlength="150" value="<?= e($name) ?>" placeholder="e.g. Eye irritation for inks">
                 <small class="text-muted">For you only; never printed.</small>
             </div>
             <div class="form-group">
                 <label for="ghr-order">Order</label>
-                <input type="number" id="ghr-order" name="sort_order" step="1" value="<?= e($sort) ?>">
+                <input type="number" id="ghr-order" name="sort_order" step="1" value="<?= e($sort) ?>" style="max-width:140px">
                 <small class="text-muted">Rules run from the lowest number up; a later rule sees what earlier rules added. <?= $isEdit ? '' : 'Leave it to put this rule last.' ?> The list's arrows change it too.</small>
             </div>
         </div>
@@ -64,7 +64,7 @@ $json     = static fn($v): string => (string) json_encode($v, JSON_HEX_TAG | JSO
     <div class="card">
         <h3 style="margin-top:0">2. Add this classification</h3>
         <div class="form-group">
-            <label for="ghr-key">Classification *</label>
+            <label for="ghr-key">Classification <span class="text-danger" aria-hidden="true">*</span></label>
             <select id="ghr-key" name="classification_key" required>
                 <option value="">Choose the classification to add&hellip;</option>
                 <?php foreach ($data as $k => $d): ?>
@@ -82,13 +82,13 @@ $json     = static fn($v): string => (string) json_encode($v, JSON_HEX_TAG | JSO
         <h3 style="margin-top:0">3. Unless the product already has any of these H codes</h3>
         <p style="margin-bottom: 0.25rem;"><strong>Always (built in):</strong> <span id="ghr-builtin" class="text-muted">choose a classification first</span></p>
         <p class="text-muted" style="margin-top: 0;">The rule's own code and every classification of the same kind that is as severe or more severe. A product never gets two eye (or two skin) categories.</p>
-        <p id="ghr-upgrade-note" style="display:none; background:#fef9e7; padding:0.4rem 0.6rem; border-left:3px solid #f39c12;"></p>
+        <p id="ghr-upgrade-note" class="alert alert-warning alert-static" style="display:none"></p>
         <div class="form-group">
             <label for="ghr-unless">Also skip products that already have (optional)</label>
             <input type="text" id="ghr-unless" name="unless_codes" value="<?= e($unless) ?>" placeholder="e.g. H317, H334" autocomplete="off" spellcheck="false">
-            <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap; margin-top:0.35rem;">
-                <input type="text" id="ghr-unless-add" list="ghr-hcodes" placeholder="Find an H code: type H3 or a word such as allergic" style="max-width: 420px;" autocomplete="off">
-                <button type="button" class="btn btn-sm btn-outline" id="ghr-unless-add-btn">Add</button>
+            <div class="input-row">
+                <input type="text" id="ghr-unless-add" list="ghr-hcodes" placeholder="Find an H code: type H3 or a word such as allergic" autocomplete="off" aria-label="Find an H code to add">
+                <button type="button" class="btn btn-outline" id="ghr-unless-add-btn">Add</button>
             </div>
             <datalist id="ghr-hcodes">
                 <?php foreach ($hCodes as $code => $text): ?>
@@ -97,7 +97,7 @@ $json     = static fn($v): string => (string) json_encode($v, JSON_HEX_TAG | JSO
             </datalist>
             <div id="ghr-suggest" style="margin-top:0.4rem;"></div>
             <small class="text-muted">Separate codes with commas. Sub-codes count: H350 matches H350i.</small>
-            <p id="ghr-unless-note" style="display:none; color:#b36b00; margin:0.35rem 0 0;"></p>
+            <p id="ghr-unless-note" class="text-warning" style="display:none; margin:0.35rem 0 0;"></p>
             <p id="ghr-unless-sentence" class="text-muted" style="margin:0.35rem 0 0;"></p>
         </div>
     </div>
@@ -135,7 +135,7 @@ $json     = static fn($v): string => (string) json_encode($v, JSON_HEX_TAG | JSO
         </div>
     </div>
 
-    <div class="form-actions">
+    <div class="form-actions form-actions-sticky is-standalone">
         <?php if ($isActive): ?>
             <button type="submit" class="btn btn-primary">Preview changes</button>
             <a href="<?= $base ?>" class="btn btn-outline">Cancel</a>
@@ -150,18 +150,18 @@ $json     = static fn($v): string => (string) json_encode($v, JSON_HEX_TAG | JSO
 </form>
 
 <template id="ghr-row-tpl">
-    <div class="ghr-row" style="border:1px solid var(--border); border-radius:6px; padding:0.5rem 0.75rem; margin:0.25rem 0; background: var(--bg-card);">
+    <div class="ghr-row">
         <div class="ghr-conds"></div>
-        <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap; margin-top:0.35rem;">
-            <button type="button" class="btn btn-sm btn-outline ghr-add-cond">+ and</button>
-            <button type="button" class="btn btn-sm btn-outline ghr-remove-row">Remove row</button>
+        <div class="ghr-row-actions">
+            <button type="button" class="btn btn-sm btn-outline ghr-add-cond">+ And condition</button>
             <small class="ghr-row-count text-muted"></small>
+            <button type="button" class="btn btn-sm btn-outline ghr-remove-row">Remove row</button>
         </div>
     </div>
 </template>
 <template id="ghr-cond-tpl">
-    <div class="ghr-cond" style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap; margin:0.2rem 0;">
-        <span class="ghr-and text-muted" style="min-width:2.4rem;">and</span>
+    <div class="ghr-cond">
+        <span class="ghr-and text-muted">and</span>
         <select class="ghr-field" aria-label="Field">
             <?php foreach (\SDS\Services\GlobalHazardRules::FIELDS as $f => $label): ?>
                 <option value="<?= e($f) ?>"><?= e($label) ?></option>
@@ -172,7 +172,7 @@ $json     = static fn($v): string => (string) json_encode($v, JSON_HEX_TAG | JSO
                 <option value="<?= e($op) ?>"><?= e($label) ?></option>
             <?php endforeach; ?>
         </select>
-        <input type="text" class="ghr-value" maxlength="<?= (int) \SDS\Services\GlobalHazardRules::MAX_VALUE ?>" placeholder="e.g. ink" aria-label="Value" style="max-width: 260px;">
+        <input type="text" class="ghr-value" maxlength="<?= (int) \SDS\Services\GlobalHazardRules::MAX_VALUE ?>" placeholder="e.g. ink" aria-label="Value">
         <button type="button" class="btn btn-sm btn-outline ghr-remove-cond" title="Remove this condition">&times;</button>
     </div>
 </template>

@@ -11,7 +11,7 @@ $action = $isEdit ? '/customers/' . (int) $item['id'] : '/customers';
 
         <div class="form-grid-2col">
             <div class="form-group">
-                <label for="ship_to">Ship To Code *</label>
+                <label for="ship_to">Ship To Code<?php if (!$isEdit): ?> <span class="text-danger" aria-hidden="true">*</span><?php endif; ?></label>
                 <input type="text" id="ship_to" name="ship_to"
                        value="<?= e(old('ship_to', $item['ship_to'] ?? '')) ?>"
                        required <?= $isEdit ? 'readonly' : '' ?>>
@@ -94,8 +94,8 @@ $action = $isEdit ? '/customers/' . (int) $item['id'] : '/customers';
 </div>
 
 <?php if ($isEdit && !empty($shipmentOrders ?? [])): ?>
-<div class="card" style="margin-top: 16px;">
-    <h3>Shipment Orders</h3>
+<div class="card">
+    <h3 class="card-title">Shipment Orders</h3>
     <p class="text-muted">Select orders to send SDSs for, then click the button below.</p>
 
     <form method="POST" action="/customers/<?= (int) $item['id'] ?>/send-orders" id="sendOrdersForm">
@@ -197,15 +197,15 @@ $action = $isEdit ? '/customers/' . (int) $item['id'] : '/customers';
 })();
 </script>
 <?php elseif ($isEdit): ?>
-<div class="card" style="margin-top: 16px;">
-    <h3>Shipment Orders</h3>
+<div class="card">
+    <h3 class="card-title">Shipment Orders</h3>
     <p class="text-muted">No shipments have been imported for this customer yet.</p>
 </div>
 <?php endif; ?>
 
 <?php if ($isEdit && !empty($sendHistory)): ?>
-<div class="card" style="margin-top: 16px;">
-    <h3>SDS Send History</h3>
+<div class="card">
+    <h3 class="card-title">SDS Send History</h3>
     <p class="text-muted"><?= count($sendHistory) ?> record(s). This log proves compliance for regulatory audits.</p>
 
     <table class="table">
@@ -226,7 +226,7 @@ $action = $isEdit ? '/customers/' . (int) $item['id'] : '/customers';
                 <td><?= e($log['product_code'] ?? '—') ?></td>
                 <td>v<?= (int) ($log['sds_version'] ?? 0) ?></td>
                 <td><?= e(strtoupper($log['language'] ?? 'en')) ?></td>
-                <td><?= e(\SDS\Services\PublishClock::display($log['sent_at'] ?? null, 'Y-m-d H:i:s')) ?></td>
+                <td class="nowrap"><?= e(\SDS\Services\PublishClock::display($log['sent_at'] ?? null, 'm/d/Y g:i:s A')) ?></td>
                 <td><?= e($log['shipment_date'] ?? '—') ?></td>
             </tr>
         <?php endforeach; ?>
@@ -234,8 +234,8 @@ $action = $isEdit ? '/customers/' . (int) $item['id'] : '/customers';
     </table>
 </div>
 <?php elseif ($isEdit): ?>
-<div class="card" style="margin-top: 16px;">
-    <h3>SDS Send History</h3>
+<div class="card">
+    <h3 class="card-title">SDS Send History</h3>
     <p class="text-muted">No SDSs have been sent to this customer yet.</p>
 </div>
 <?php endif; ?>

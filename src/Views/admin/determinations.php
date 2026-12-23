@@ -1,51 +1,49 @@
 <?php include dirname(__DIR__) . '/layouts/main.php'; ?>
 
 <div class="d-flex justify-between align-center mb-1">
-    <h2>CAS Number Determinations</h2>
+    <p class="text-muted" style="margin:0; max-width:75ch">Define hazard determinations for CAS numbers. When federal data is available it will be pre-loaded into the form. Select hazard statements, H/P codes, and exposure limits. Determinations are clearly marked as non-federal in Section 16.</p>
     <a href="/determinations/create" class="btn btn-primary">+ New CAS Determination</a>
 </div>
 
-<p class="text-muted">Define hazard determinations for CAS numbers. When federal data is available it will be pre-loaded into the form. Select hazard statements, H/P codes, and exposure limits. Determinations are clearly marked as non-federal in Section 16.</p>
-
 <!-- Tab Navigation -->
-<div class="tab-nav" style="display: flex; gap: 0; border-bottom: 2px solid #003366; margin-bottom: 1rem;">
-    <button class="tab-btn active" data-tab="needs" style="padding: 0.5rem 1.2rem; border: 2px solid #003366; border-bottom: none; background: #003366; color: #fff; cursor: pointer; border-radius: 4px 4px 0 0; font-weight: bold; margin-right: 2px;">
+<div class="tab-nav" role="tablist">
+    <button type="button" class="tab-btn active" data-tab="needs" role="tab" aria-selected="true" aria-controls="tab-needs">
         Needs Determination
         <?php if (!empty($needsDetermination)): ?>
-            <span style="background: #dc3545; color: #fff; border-radius: 10px; padding: 1px 7px; font-size: 0.8rem; margin-left: 4px;"><?= count($needsDetermination) ?></span>
+            <span class="tab-count tab-count-danger"><?= count($needsDetermination) ?></span>
         <?php endif; ?>
     </button>
-    <button class="tab-btn" data-tab="existing" style="padding: 0.5rem 1.2rem; border: 2px solid #003366; border-bottom: none; background: #e9ecef; color: #003366; cursor: pointer; border-radius: 4px 4px 0 0; font-weight: bold; margin-right: 2px;">
+    <button type="button" class="tab-btn" data-tab="existing" role="tab" aria-selected="false" aria-controls="tab-existing">
         Determinations Made
         <?php if (!empty($items)): ?>
-            <span style="background: #28a745; color: #fff; border-radius: 10px; padding: 1px 7px; font-size: 0.8rem; margin-left: 4px;"><?= count($items) ?></span>
+            <span class="tab-count tab-count-success"><?= count($items) ?></span>
         <?php endif; ?>
     </button>
-    <button class="tab-btn" data-tab="descriptions" style="padding: 0.5rem 1.2rem; border: 2px solid #003366; border-bottom: none; background: #e9ecef; color: #003366; cursor: pointer; border-radius: 4px 4px 0 0; font-weight: bold;">
+    <button type="button" class="tab-btn" data-tab="descriptions" role="tab" aria-selected="false" aria-controls="tab-descriptions">
         CAS Descriptions
         <?php if (!empty($descriptions)): ?>
-            <span style="background: #6c757d; color: #fff; border-radius: 10px; padding: 1px 7px; font-size: 0.8rem; margin-left: 4px;"><?= count($descriptions) ?></span>
+            <span class="tab-count"><?= count($descriptions) ?></span>
         <?php endif; ?>
     </button>
-    <button class="tab-btn" data-tab="tsca" style="padding: 0.5rem 1.2rem; border: 2px solid #003366; border-bottom: none; background: #e9ecef; color: #003366; cursor: pointer; border-radius: 4px 4px 0 0; font-weight: bold; margin-left: 2px;">
+    <button type="button" class="tab-btn" data-tab="tsca" role="tab" aria-selected="false" aria-controls="tab-tsca">
         TSCA Review
         <?php $tscaCount = count($tscaReview ?? []); ?>
         <?php if ($tscaCount > 0): ?>
-            <span style="background: #fd7e14; color: #fff; border-radius: 10px; padding: 1px 7px; font-size: 0.8rem; margin-left: 4px;"><?= $tscaCount ?></span>
+            <span class="tab-count tab-count-warning"><?= $tscaCount ?></span>
         <?php endif; ?>
     </button>
     <?php // A12(b) / T4a ?>
-    <button class="tab-btn" data-tab="stot" style="padding: 0.5rem 1.2rem; border: 2px solid #003366; border-bottom: none; background: #e9ecef; color: #003366; cursor: pointer; border-radius: 4px 4px 0 0; font-weight: bold; margin-left: 2px;">
+    <button type="button" class="tab-btn" data-tab="stot" role="tab" aria-selected="false" aria-controls="tab-stot">
         STOT Target Organs
         <?php $stotOpen = count(array_filter($stotRows ?? [], [\SDS\Services\StotTargetOrgans::class, 'needsOrgans'])); // the dashboard counts the same ?>
         <?php if ($stotOpen > 0): ?>
-            <span style="background: #6c757d; color: #fff; border-radius: 10px; padding: 1px 7px; font-size: 0.8rem; margin-left: 4px;" title="Substances classified H370-H373 still without organs for that exposure"><?= $stotOpen ?></span>
+            <span class="tab-count" title="Substances classified H370-H373 still without organs for that exposure"><?= $stotOpen ?></span>
         <?php endif; ?>
     </button>
 </div>
 
 <!-- Tab: Needs Determination -->
-<div class="tab-panel" id="tab-needs">
+<div class="tab-panel" id="tab-needs" role="tabpanel">
     <?php if (empty($needsDetermination)): ?>
         <div style="text-align: center; padding: 2rem; color: #28a745;">
             <strong>All CAS numbers have federal data or determinations.</strong>
@@ -99,7 +97,7 @@
 </div>
 
 <!-- Tab: Existing Determinations -->
-<div class="tab-panel" id="tab-existing" style="display: none;">
+<div class="tab-panel" id="tab-existing" role="tabpanel" style="display: none;">
     <table class="table">
         <thead>
             <tr>
@@ -115,7 +113,7 @@
         </thead>
         <tbody>
         <?php if (empty($items)): ?>
-            <tr><td colspan="8" class="text-muted" style="text-align:center;">No determinations recorded.</td></tr>
+            <tr><td colspan="8" class="table-empty">No determinations recorded.</td></tr>
         <?php endif; ?>
         <?php foreach ($items as $item): ?>
             <?php
@@ -147,7 +145,7 @@
 </div>
 
 <!-- Tab: CAS Descriptions -->
-<div class="tab-panel" id="tab-descriptions" style="display: none;">
+<div class="tab-panel" id="tab-descriptions" role="tabpanel" style="display: none;">
     <p class="text-muted" style="margin-bottom: 0.5rem;">
         One description per CAS number — the single source of truth used on all SDSs and everywhere a CAS appears.
         Saving a description here updates every raw material constituent with that CAS.
@@ -253,7 +251,7 @@
 </div>
 
 <!-- Tab: TSCA Review (audit #29) -->
-<div class="tab-panel" id="tab-tsca" style="display: none;">
+<div class="tab-panel" id="tab-tsca" role="tabpanel" style="display: none;">
     <?php $canEditTsca = can_edit('cas_determinations'); ?>
     <p class="text-muted" style="margin-bottom: 0.5rem;">
         Constituent CAS numbers that are provided but <strong>not on the <a href="/tsca">TSCA inventory</a></strong> and have no override: products containing them print
@@ -307,21 +305,22 @@
             <?php continue; endif; ?>
             <tr data-tsca-kind="cas" data-tsca-key="<?= e($r['cas_number']) ?>" data-tsca-label="CAS <?= e($r['cas_number']) ?>">
                 <?php if ($canEditTsca): ?><td><input type="checkbox" class="tsca-pick" aria-label="Select CAS <?= e($r['cas_number']) ?>" autocomplete="off"></td><?php endif; ?>
-                <td><strong><?= e($r['cas_number']) ?></strong></td>
+                <td class="nowrap"><strong><?= e($r['cas_number']) ?></strong></td>
                 <td><?= e($r['chemical_name'] ?? '') ?></td>
                 <td><span title="<?= e($r['raw_material_codes'] ?? '') ?>"><?= e($r['raw_material_codes'] ?? '') ?></span>
                     <?php if ((int) ($r['raw_material_count'] ?? 0) > 1): ?><small class="text-muted">(<?= (int) $r['raw_material_count'] ?> materials)</small><?php endif; ?></td>
                 <td><?= (int) ($r['in_formula'] ?? 0) ? '<span style="color:#28a745;font-weight:bold;">Yes</span>' : '<span class="text-muted">No</span>' ?></td>
                 <td>
-                    <form method="POST" action="/determinations/tsca" id="<?= $formId ?>" autocomplete="off" style="display:flex; gap:0.35rem; align-items:center;">
+                    <form method="POST" action="/determinations/tsca" id="<?= $formId ?>" autocomplete="off" style="display:flex; flex-wrap:wrap; gap:0.35rem; align-items:center;">
                         <?= csrf_field() ?>
                         <input type="hidden" name="cas_number" value="<?= e($r['cas_number']) ?>">
-                        <select name="tsca_status">
+                        <?php // capped: the longest option label would otherwise widen the whole table ?>
+                        <select name="tsca_status" style="flex: 1 1 12rem; min-width: 0; max-width: 18rem;">
                             <?php foreach ($tscaOptions as $val => $label): ?>
                                 <option value="<?= e($val) ?>"><?= e($label) ?></option>
                             <?php endforeach; ?>
                         </select>
-                        <input type="text" name="tsca_note" placeholder="Note (required)" style="flex:1;">
+                        <input type="text" name="tsca_note" placeholder="Note (required)" style="flex: 1 1 8rem; min-width: 6rem;">
                         <button type="submit" class="btn btn-sm btn-primary">Save</button>
                     </form>
                 </td>
@@ -418,7 +417,7 @@
 </div>
 
 <!-- Tab: STOT Target Organs (A12(b) / T4a; redesigned 2026-10-21: tick boxes, edited in place) -->
-<div class="tab-panel" id="tab-stot" style="display: none;">
+<div class="tab-panel" id="tab-stot" role="tabpanel" style="display: none;">
     <?php
     $canEditStot   = can_edit('cas_determinations');
     $stotOrganList = $stotOrgans ?? [];
@@ -904,13 +903,11 @@ document.getElementById('descFilter').addEventListener('input', function() {
 document.querySelectorAll('.tab-btn').forEach(function(btn) {
     btn.addEventListener('click', function() {
         document.querySelectorAll('.tab-btn').forEach(function(b) {
-            b.style.background = '#e9ecef';
-            b.style.color = '#003366';
             b.classList.remove('active');
+            b.setAttribute('aria-selected', 'false');
         });
-        btn.style.background = '#003366';
-        btn.style.color = '#fff';
         btn.classList.add('active');
+        btn.setAttribute('aria-selected', 'true');
 
         document.querySelectorAll('.tab-panel').forEach(function(p) {
             p.style.display = 'none';

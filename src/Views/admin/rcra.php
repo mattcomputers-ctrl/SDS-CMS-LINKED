@@ -1,21 +1,20 @@
 <?php include dirname(__DIR__) . '/layouts/main.php'; ?>
 
 <div class="d-flex justify-between align-center mb-1">
-    <h2>EPA RCRA Waste Codes <small class="text-muted" style="font-weight:400; font-size:0.85rem;">(40 CFR 261 — toxicity characteristic and listed wastes)</small></h2>
+    <p class="text-muted" style="margin:0; max-width:75ch">
+        40 CFR 261 — toxicity characteristic and listed wastes.
+        Chemicals whose CAS appears here drive the RCRA classification line in Section 13 of generated SDSs:
+        <strong>D004–D043</strong> toxicity-characteristic constituents (with their TCLP regulatory level) and
+        <strong>F / K / P / U</strong> listed wastes. One row per CAS + code — a solvent can carry several
+        (e.g. methyl ethyl ketone: D035, U159, F005). D001–D003 are derived from the product's flash point and
+        hazard classification and are not managed here. Saving an entry flags every raw material carrying the
+        CAS for re-publish. Entries tagged <strong>manual</strong> were added via this page; <strong>seed</strong>
+        entries came from migration 055 and carry their CFR citation.
+    </p>
     <a href="/rcra/create" class="btn btn-primary">+ Add Entry</a>
 </div>
 
 <p class="text-muted">
-    Chemicals whose CAS appears here drive the RCRA classification line in Section 13 of generated SDSs:
-    <strong>D004–D043</strong> toxicity-characteristic constituents (with their TCLP regulatory level) and
-    <strong>F / K / P / U</strong> listed wastes. One row per CAS + code — a solvent can carry several
-    (e.g. methyl ethyl ketone: D035, U159, F005). D001–D003 are derived from the product's flash point and
-    hazard classification and are not managed here. Saving an entry flags every raw material carrying the
-    CAS for re-publish. Entries tagged <strong>manual</strong> were added via this page; <strong>seed</strong>
-    entries came from migration 055 and carry their CFR citation.
-</p>
-
-<p class="text-muted" style="margin-top:-0.5rem;">
     <strong>Total:</strong> <?= (int) ($counts['total'] ?? 0) ?>
     &nbsp;·&nbsp; Manual: <?= (int) ($counts['manual'] ?? 0) ?>
     &nbsp;·&nbsp; Seed: <?= (int) ($counts['seed'] ?? 0) ?>
@@ -60,14 +59,14 @@
             <th style="width: 60px;">Kind</th>
             <th style="width: 130px;">CAS</th>
             <th>Description</th>
-            <th style="width: 130px;">TCLP limit (mg/L)</th>
+            <th class="num" style="width: 130px;">TCLP limit (mg/L)</th>
             <th style="width: 90px;">Source</th>
             <th style="width: 130px;">Actions</th>
         </tr>
     </thead>
     <tbody>
     <?php if (empty($items)): ?>
-        <tr><td colspan="7" class="text-muted" style="text-align:center;">No matching entries.</td></tr>
+        <tr><td colspan="7" class="table-empty">No matching entries.</td></tr>
     <?php endif; ?>
     <?php foreach ($items as $item): ?>
         <?php
@@ -83,7 +82,7 @@
             <td><?= e($item['kind']) ?></td>
             <td><?= e($item['cas_number']) ?></td>
             <td><?= e($item['description']) ?></td>
-            <td><?= $limitTxt !== '' ? e($limitTxt) : '<span class="text-muted">—</span>' ?></td>
+            <td class="num"><?= $limitTxt !== '' ? e($limitTxt) : '<span class="text-muted">—</span>' ?></td>
             <td style="<?= $srcStyle ?>" title="<?= e($src ?? '') ?>"><?= e($srcLabel) ?></td>
             <td>
                 <a href="/rcra/<?= (int) $item['id'] ?>/edit" class="btn btn-sm">Edit</a>

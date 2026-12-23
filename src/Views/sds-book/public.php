@@ -27,7 +27,7 @@
 
         <?php if (empty($results)): ?>
             <div class="card" style="text-align: center; padding: 2rem;">
-                <p class="text-muted">No supplier SDS documents found<?= $search ? ' for "' . e($search) . '"' : '' ?>.</p>
+                <p class="text-muted text-center">No supplier SDS documents found<?= $search ? ' for "' . e($search) . '"' : '' ?>.</p>
             </div>
         <?php else: ?>
             <table class="table">
@@ -51,21 +51,7 @@
                 </tbody>
             </table>
 
-            <?php if ($pages > 1): ?>
-                <div class="pagination">
-                    <?php for ($i = 1; $i <= $pages; $i++): ?>
-                        <?php
-                            $params = ['q' => $search, 'page' => $i];
-                            $url = '/rm-sds-book?' . http_build_query($params);
-                        ?>
-                        <?php if ($i === $page): ?>
-                            <span class="pagination-current"><?= $i ?></span>
-                        <?php else: ?>
-                            <a href="<?= e($url) ?>" class="btn btn-sm btn-outline"><?= $i ?></a>
-                        <?php endif; ?>
-                    <?php endfor; ?>
-                </div>
-            <?php endif; ?>
+            <?php $filters = ['page' => $page]; include dirname(__DIR__) . '/partials/pagination.php'; ?>
         <?php endif; ?>
     </div>
 </body>

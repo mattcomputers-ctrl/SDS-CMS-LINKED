@@ -7,12 +7,12 @@
         <?php if ($aliasCount > 0): ?>
             <div class="alert alert-success"><?= (int) $aliasCount ?> alias(es) synced from CMS.</div>
         <?php else: ?>
-            <div class="alert" style="background: #fff3cd; color: #856404; border: 1px solid #ffc107; padding: 0.5rem; border-radius: 4px;">No aliases synced yet. Run a <a href="/cms-import">CMS Import</a> to sync aliases.</div>
+            <div class="alert alert-warning alert-static">No aliases synced yet. Run a <a href="/cms-import">CMS Import</a> to sync aliases.</div>
         <?php endif; ?>
         <?php if ($hasShippingData): ?>
             <div class="alert alert-success"><?= number_format($shippingCount) ?> shipment record(s) in the system.</div>
         <?php else: ?>
-            <div class="alert" style="background: #fff3cd; color: #856404; border: 1px solid #ffc107; padding: 0.5rem; border-radius: 4px;">No shipment data yet. Run a <a href="/cms-import">CMS Import</a> to sync shipments.</div>
+            <div class="alert alert-warning alert-static">No shipment data yet. Run a <a href="/cms-import">CMS Import</a> to sync shipments.</div>
         <?php endif; ?>
         <?php if ($lastSync): ?>
             <p class="text-muted">Last sync: <?= e($lastSync) ?></p>
@@ -63,35 +63,45 @@
             </div>
         </div>
         <input type="hidden" name="export_language" id="export_language" value="all">
-        <div style="display: flex; gap: 0.5rem; margin-top: 0.5rem; flex-wrap: wrap; align-items: center;">
-            <button type="submit" class="btn btn-primary" formaction="/reports/generate" formmethod="POST">Download CSV</button>
-            <button type="submit" class="btn btn-primary" formaction="/reports/generate-pdf" formmethod="POST">Download PDF</button>
-            <button type="submit" class="btn btn-outline" formaction="/reports/prop65" formmethod="POST"
-                    title="Items shipped in the date range whose raw materials list a Prop 65 chemical (auto-detected or manual entry), with each chemical's concentration in the item (or trace) and whether the SDS prints the Prop 65 warning">Prop 65 Report (CSV)</button>
-            <button type="submit" class="btn btn-outline" formaction="/reports/prop65-pdf" formmethod="POST"
-                    title="Printable PDF version of the Prop 65 report">Prop 65 Report (PDF)</button>
+        <div style="margin-top: 0.5rem;">
+            <div class="report-row">
+                <span class="report-label">HAP / VOC report</span>
+                <button type="submit" class="btn btn-primary" formaction="/reports/generate" formmethod="POST">Download CSV</button>
+                <button type="submit" class="btn btn-primary" formaction="/reports/generate-pdf" formmethod="POST">Download PDF</button>
+            </div>
+            <div class="report-row">
+                <span class="report-label">Prop 65 report</span>
+                <button type="submit" class="btn btn-outline" formaction="/reports/prop65" formmethod="POST"
+                        title="Items shipped in the date range whose raw materials list a Prop 65 chemical (auto-detected or manual entry), with each chemical's concentration in the item (or trace) and whether the SDS prints the Prop 65 warning">Download CSV</button>
+                <button type="submit" class="btn btn-outline" formaction="/reports/prop65-pdf" formmethod="POST"
+                        title="Printable PDF version of the Prop 65 report">Download PDF</button>
+            </div>
             <?php if (can_read('order_history_report')): ?>
-            <span style="display: inline-flex; gap: 0.4rem; align-items: center;">
+            <span class="report-row">
+                <span class="report-label">Order history</span>
                 <button type="submit" class="btn btn-outline" formaction="/reports/order-history" formmethod="POST"
-                        title="Items shipped in the date range with PO number, unit price, and UOM. Reversed invoice lines are excluded. While the box next to it is ticked, packaging, services, fees and other items marked No SDS required are left out.">Order History (CSV)</button>
+                        title="Items shipped in the date range with PO number, unit price, and UOM. Reversed invoice lines are excluded. While the box next to it is ticked, packaging, services, fees and other items marked No SDS required are left out.">Download CSV</button>
                 <!-- Hidden 0 first: an unticked box sends 0; no field at all means exclude (OrderHistoryFilter). -->
                 <input type="hidden" name="exclude_no_sds" value="0">
-                <label for="exclude_no_sds" style="display: inline-flex; gap: 0.3rem; align-items: center; margin: 0; font-weight: normal;"
+                <label for="exclude_no_sds" class="inline-check" style="white-space: normal;"
                        title="Ticked: the Order History report leaves out CMS Packaging and Services items (pails, lids, drums, fees, shipping charges) and every item marked No SDS required. Untick it to list every shipped line.">
                     <input type="checkbox" name="exclude_no_sds" id="exclude_no_sds" value="1" checked>
                     Exclude packaging, services, fees, and other items marked No SDS required.
                 </label>
             </span>
             <?php endif; ?>
-            <div style="position: relative; display: inline-block;">
-                <button type="button" class="btn btn-outline" id="exportSdsBtn">Export SDS (ZIP) &#9662;</button>
-                <div id="exportSdsMenu" style="display: none; position: absolute; bottom: 100%; left: 0; margin-bottom: 4px; background: #fff; border: 1px solid #ccc; border-radius: 4px; box-shadow: 0 2px 8px rgba(0,0,0,0.15); z-index: 100; min-width: 200px;">
-                    <a href="#" class="export-sds-option" data-lang="en" style="display: block; padding: 0.5rem 1rem; text-decoration: none; color: #333; white-space: nowrap;">English Only</a>
-                    <a href="#" class="export-sds-option" data-lang="es" style="display: block; padding: 0.5rem 1rem; text-decoration: none; color: #333; white-space: nowrap;">Spanish Only</a>
-                    <a href="#" class="export-sds-option" data-lang="fr" style="display: block; padding: 0.5rem 1rem; text-decoration: none; color: #333; white-space: nowrap;">French Only</a>
-                    <a href="#" class="export-sds-option" data-lang="de" style="display: block; padding: 0.5rem 1rem; text-decoration: none; color: #333; white-space: nowrap;">German Only</a>
-                    <div style="border-top: 1px solid #eee;"></div>
-                    <a href="#" class="export-sds-option" data-lang="all" style="display: block; padding: 0.5rem 1rem; text-decoration: none; color: #333; font-weight: bold; white-space: nowrap;">All Languages</a>
+            <div class="report-row">
+                <span class="report-label">SDS files</span>
+                <div style="position: relative; display: inline-block;">
+                    <button type="button" class="btn btn-outline" id="exportSdsBtn" aria-haspopup="true">Export SDS (ZIP) &#9662;</button>
+                    <div id="exportSdsMenu" class="menu-up" style="display: none;">
+                        <a href="#" class="export-sds-option" data-lang="en">English Only</a>
+                        <a href="#" class="export-sds-option" data-lang="es">Spanish Only</a>
+                        <a href="#" class="export-sds-option" data-lang="fr">French Only</a>
+                        <a href="#" class="export-sds-option" data-lang="de">German Only</a>
+                        <div style="border-top: 1px solid var(--border);"></div>
+                        <a href="#" class="export-sds-option" data-lang="all" style="font-weight: 600;">All Languages</a>
+                    </div>
                 </div>
             </div>
         </div>
@@ -179,12 +189,6 @@ document.addEventListener('DOMContentLoaded', function() {
 
         var options = exportMenu.querySelectorAll('.export-sds-option');
         options.forEach(function(opt) {
-            opt.addEventListener('mouseenter', function() {
-                this.style.backgroundColor = '#f0f0f0';
-            });
-            opt.addEventListener('mouseleave', function() {
-                this.style.backgroundColor = '';
-            });
             opt.addEventListener('click', function(e) {
                 e.preventDefault();
                 exportMenu.style.display = 'none';

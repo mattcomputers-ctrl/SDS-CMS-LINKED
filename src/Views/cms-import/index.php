@@ -3,7 +3,7 @@
 <!-- Last Sync & Shipment Stats -->
 <div class="card" style="margin-bottom: 16px;">
     <h3>Last Sync</h3>
-    <table class="table" style="max-width: 600px;">
+    <table class="table table-props table-sm" style="max-width: 600px;">
         <tbody>
             <tr>
                 <td>Completed</td>
@@ -61,7 +61,7 @@
     <?php if (!empty($incomplete)): ?>
     <div class="alert alert-info">
         <strong><?= count($incomplete) ?> raw material(s)</strong> imported from CMS still need details (constituents, SDS, etc.).
-        <a href="/cms-import/incomplete" class="btn btn-sm" style="margin-left: 8px;">View Checklist</a>
+        <a href="/cms-import/incomplete" class="btn btn-sm">View Checklist</a>
     </div>
     <?php endif; ?>
 
@@ -74,7 +74,7 @@
 
     <div class="card" style="margin-bottom: 16px;">
         <h3>CMS Sync Summary</h3>
-        <table class="table" style="max-width: 400px;">
+        <table class="table table-props table-sm" style="max-width: 460px;">
             <tbody>
                 <tr>
                     <td>Total CMS items with formulas</td>
@@ -108,7 +108,7 @@
         <?php endif; ?>
 
         <?php if ($newCount > 0 || $revisedCount > 0): ?>
-        <div style="margin-top: 16px; display: flex; gap: 12px; flex-wrap: wrap;">
+        <div class="form-actions">
             <form method="POST" action="/cms-import/preview">
                 <?= csrf_field() ?>
                 <button type="submit" class="btn btn-outline">Preview Import</button>
@@ -117,26 +117,24 @@
                 <?= csrf_field() ?>
                 <button type="submit" class="btn btn-primary">Run Import</button>
             </form>
-            <form method="POST" action="/cms-import/full-sync"
-                  onsubmit="return confirm('Run full sync? This imports from CMS, publishes eligible SDSs, and sends pending customer emails. This runs in the background.');">
-                <?= csrf_field() ?>
-                <button type="submit" class="btn btn-primary">Run Full Sync (Import + Publish + Auto-Send)</button>
-            </form>
         </div>
         <?php else: ?>
         <p class="text-muted" style="margin-top: 12px;">All CMS items are up to date.</p>
-        <div style="margin-top: 8px; display: flex; gap: 12px; flex-wrap: wrap;">
+        <div class="form-actions">
             <form method="POST" action="/cms-import/import" onsubmit="return confirm('Re-sync aliases and shipments from CMS?');">
                 <?= csrf_field() ?>
                 <button type="submit" class="btn btn-outline">Re-sync Aliases &amp; Shipments</button>
             </form>
+        </div>
+        <?php endif; ?>
+        <div class="d-flex align-center" style="margin-top: 0.75rem;">
             <form method="POST" action="/cms-import/full-sync"
                   onsubmit="return confirm('Run full sync? This imports from CMS, publishes eligible SDSs, and sends pending customer emails. This runs in the background.');">
                 <?= csrf_field() ?>
-                <button type="submit" class="btn btn-primary">Run Full Sync (Import + Publish + Auto-Send)</button>
+                <button type="submit" class="btn btn-warning">Run Full Sync (Import + Publish + Auto-Send)</button>
             </form>
+            <small class="text-muted">Also publishes eligible SDSs and emails pending customers, in the background.</small>
         </div>
-        <?php endif; ?>
     </div>
 
 <?php endif; ?>

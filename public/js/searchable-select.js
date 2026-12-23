@@ -48,6 +48,10 @@ var SearchableSelect = (function() {
         select.style.display = 'none';
         select.classList.add('ss-original');
 
+        // ss-novalue: nothing chosen, so the placeholder (first option text) shows in a lighter grey
+        function syncEmpty() { wrapper.classList.toggle('ss-novalue', !select.value); }
+        syncEmpty();
+
         // Populate dropdown
         function buildOptions(filter) {
             dropdown.innerHTML = '';
@@ -176,6 +180,7 @@ var SearchableSelect = (function() {
             input.value = '';
             input.placeholder = select.options[0]?.text?.trim() || 'Search…';
             clear.style.display = 'none';
+            syncEmpty();
             triggerChange(select);
             closeDropdown();
         });
@@ -185,6 +190,7 @@ var SearchableSelect = (function() {
             input.value = '';
             input.placeholder = text || 'Search…';
             clear.style.display = value ? 'block' : 'none';
+            syncEmpty();
             triggerChange(select);
             closeDropdown();
             input.blur();
@@ -207,6 +213,7 @@ var SearchableSelect = (function() {
             var text = getSelectedText(select);
             input.placeholder = text || select.options[0]?.text?.trim() || 'Search…';
             clear.style.display = select.value ? 'block' : 'none';
+            syncEmpty();
         });
 
         // If select already has a value, show it

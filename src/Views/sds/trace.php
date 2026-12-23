@@ -16,17 +16,21 @@
     <?php else: ?>
         <table class="table table-sm">
             <thead>
-                <tr><th>#</th><th>Step</th><th>Description</th><th>Details</th></tr>
+                <tr><th style="width: 3rem;">#</th><th>Step</th><th>Description</th></tr>
             </thead>
             <tbody>
             <?php foreach ($trace as $i => $step): ?>
                 <tr class="trace-<?= e($step['step'] ?? '') ?>">
                     <td><?= $i + 1 ?></td>
                     <td><span class="badge"><?= e($step['step'] ?? '') ?></span></td>
-                    <td><?= e($step['description'] ?? '') ?></td>
                     <td>
+                        <?php if (($step['description'] ?? '') !== ''): ?>
+                            <?= e($step['description']) ?>
+                        <?php else: ?>
+                            <span class="text-muted">&mdash;</span>
+                        <?php endif; ?>
                         <?php if (!empty($step['data'])): ?>
-                            <details>
+                            <details class="trace-details">
                                 <summary>Data</summary>
                                 <pre class="trace-data"><?= e(json_encode($step['data'], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE)) ?></pre>
                             </details>

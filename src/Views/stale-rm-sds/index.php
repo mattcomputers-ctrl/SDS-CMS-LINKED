@@ -1,17 +1,29 @@
 <?php include dirname(__DIR__) . '/layouts/main.php'; ?>
 
-<p class="text-muted mb-1">
+<p class="page-intro">
     Supplier SDSs older than <strong><?= (int) $staleDays ?> days</strong>,
-    or never confirmed. One row per raw material <em>and</em> supplier &mdash;
+    or never confirmed, grouped by supplier.
+</p>
+<details class="help-details">
+<summary>How this list works</summary>
+<p class="text-muted">
+    One row per raw material <em>and</em> supplier &mdash;
     a material sourced from two vendors appears under each. Grouped by
     supplier so one email per vendor can cover all their stale SDSs. Change
     the threshold in <a href="/admin/settings">Admin &gt; Settings</a>.
     Items marked No SDS required (not chemicals) are not listed.
 </p>
+</details>
 <?php
 // Migration 064: quick "Not a chemical" button (POST to the flag endpoint,
 // which checks the capability and CSRF, then comes back here).
 $canFlagNoSds = can_edit('rm_sds_not_required');
+// Dates as m/d/Y: a DATE column is a local date (no time zone shift).
+$mdY = static function (?string $date): string {
+    $date = trim((string) $date);
+    $ts = $date !== '' && !str_starts_with($date, '0000-00-00') ? strtotime($date) : false;
+    return $ts !== false ? date('m/d/Y', $ts) : $date;
+};
 ?>
 
 <?php if ($total === 0): ?>
@@ -31,7 +43,7 @@ $canFlagNoSds = can_edit('rm_sds_not_required');
                     <th>Product Description</th>
                     <th>Supplier Product Code</th>
                     <th>Last Confirmed</th>
-                    <th>Age</th>
+                    <th class="num">Age</th>
                     <th>SDS on File</th>
                     <th>Actions</th>
                 </tr>
@@ -50,12 +62,12 @@ $canFlagNoSds = can_edit('rm_sds_not_required');
                     <td><?= e($rm['supplier_product_code'] ?? '') ?: '<span class="text-muted">—</span>' ?></td>
                     <td>
                         <?php if ($confirmed): ?>
-                            <?= e($confirmed) ?>
+                            <?= e($mdY($confirmed)) ?>
                         <?php else: ?>
                             <span class="text-muted">Never</span>
                         <?php endif; ?>
                     </td>
-                    <td>
+                    <td class="num">
                         <?php if ($ageDays !== null): ?>
                             <?= $ageDays ?> day<?= $ageDays === 1 ? '' : 's' ?>
                         <?php else: ?>
@@ -64,15 +76,15 @@ $canFlagNoSds = can_edit('rm_sds_not_required');
                     </td>
                     <td>
                         <?php if (!empty($rm['file_date_received'])): ?>
-                            <?= e($rm['file_date_received']) ?>
+                            <?= e($mdY($rm['file_date_received'])) ?>
                         <?php elseif (!empty($rm['file_uploaded_at'])): ?>
-                            <small class="text-muted">uploaded <?= e(\SDS\Services\PublishClock::display($rm['file_uploaded_at'], 'Y-m-d')) ?></small>
+                            <small class="text-muted">uploaded <?= e(\SDS\Services\PublishClock::display($rm['file_uploaded_at'], 'm/d/Y')) ?></small>
                         <?php else: ?>
                             <span class="text-muted">—</span>
                         <?php endif; ?>
                     </td>
                     <td style="white-space: nowrap;">
-                        <a href="/raw-materials/<?= (int) $rm['id'] ?>/edit" class="btn btn-sm">Edit RM</a>
+                        <a href="/raw-materials/<?= (int) $rm['id'] ?>/edit" class="btn btn-sm btn-primary">Edit RM</a>
                         <?php // Per-supplier confirm: stamps only this supplier's current
                               // SDS row. No button when the RM has no SDS on file at all —
                               // there is nothing to confirm; upload one instead. ?>

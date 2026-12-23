@@ -102,7 +102,7 @@ foreach ($versions as $v) {
         <div style="white-space: nowrap;">
             <a href="/private-label/documents?item_id=<?= $itemId ?>" class="btn btn-sm btn-outline">Flat view</a>
             <?php if ($canEdit): ?>
-                <a href="/private-label/items/<?= $itemId ?>/edit" class="btn btn-sm">Edit</a>
+                <a href="/private-label/items/<?= $itemId ?>/edit" class="btn btn-sm btn-outline">Edit</a>
                 <?php if ($isActive): ?>
                     <form method="POST" action="/private-label/items/<?= $itemId ?>/publish" style="display: inline;">
                         <?= csrf_field() ?>
@@ -155,7 +155,7 @@ foreach ($versions as $v) {
                     <?php endif; ?>
                 </td>
                 <td>
-                    <?= !empty($g['date']) ? \SDS\Services\PublishClock::display((string) $g['date'], 'm/d/Y H:i') : '&mdash;' ?>
+                    <?= !empty($g['date']) ? \SDS\Services\PublishClock::display((string) $g['date'], 'm/d/Y g:i A') : '&mdash;' ?>
                     <br><small class="text-muted">by <?= e((string) ($g['published_by'] ?? 'system')) ?></small>
                 </td>
                 <td><?= e($g['change_summary']) ?></td>
@@ -165,7 +165,7 @@ foreach ($versions as $v) {
                         <?php if (isset($g['languages'][$lang])): ?>
                             <?php $plRow = $g['languages'][$lang]; ?>
                             <?php if (!empty($plRow['pdf_path'])): ?>
-                                <a href="/private-label/<?= (int) $plRow['id'] ?>/download" class="btn btn-sm pdf-link"><?= e($name) ?> PDF</a>
+                                <a href="/private-label/<?= (int) $plRow['id'] ?>/download" class="btn btn-sm btn-outline pdf-link"><?= e($name) ?> PDF</a>
                             <?php else: ?>
                                 <span class="badge badge-muted"><?= e($name) ?> — no PDF</span>
                             <?php endif; ?>
@@ -175,7 +175,7 @@ foreach ($versions as $v) {
                     <?php endforeach; ?>
                     <?php foreach ($g['languages'] as $lang => $plRow): ?>
                         <?php if (in_array($lang, $languages, true) || empty($plRow['pdf_path'])) continue; ?>
-                        <a href="/private-label/<?= (int) $plRow['id'] ?>/download" class="btn btn-sm pdf-link" title="Language no longer configured"><?= e(strtoupper((string) $lang)) ?> PDF</a>
+                        <a href="/private-label/<?= (int) $plRow['id'] ?>/download" class="btn btn-sm btn-outline pdf-link" title="Language no longer configured"><?= e(strtoupper((string) $lang)) ?> PDF</a>
                     <?php endforeach; ?>
                 </td>
                 <td>

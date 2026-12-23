@@ -4,7 +4,7 @@
 
 <div class="pictogram-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 1rem; margin-top: 1rem;">
     <?php foreach ($items as $item): ?>
-    <div class="card" style="padding: 1rem; text-align: center;">
+    <div class="card" style="padding: 1rem; text-align: center; display: flex; flex-direction: column; align-items: center;">
         <div style="margin-bottom: 0.5rem;">
             <?php if ($item['web_path']): ?>
                 <img src="<?= e($item['web_path']) ?>?t=<?= time() ?>"
@@ -22,19 +22,20 @@
 
         <?php if ($item['has_custom']): ?>
             <div style="margin-top: 0.25rem;">
-                <span class="badge" style="background: #28a745; color: #fff; padding: 2px 6px; border-radius: 3px; font-size: 0.7rem;">Custom</span>
+                <span class="badge badge-success">Custom</span>
             </div>
         <?php endif; ?>
 
-        <form method="POST" action="/admin/pictograms/<?= e($item['code']) ?>/upload" enctype="multipart/form-data" style="margin-top: 0.5rem;">
+        <form method="POST" action="/admin/pictograms/<?= e($item['code']) ?>/upload" enctype="multipart/form-data" style="margin-top: auto; padding-top: 0.5rem; align-self: stretch;">
             <?= csrf_field() ?>
             <input type="file" name="pictogram_file" accept="image/png,image/jpeg,image/gif"
-                   style="font-size: 0.75rem; width: 100%; margin-bottom: 0.3rem;">
-            <button type="submit" class="btn btn-sm btn-primary" style="width: 100%;">Upload</button>
+                   style="font-size: 0.75rem; width: 100%; margin-bottom: 0.3rem;"
+                   onchange="this.form.querySelector('button').disabled = !this.files.length">
+            <button type="submit" class="btn btn-sm btn-outline" style="width: 100%;" disabled>Upload</button>
         </form>
 
         <?php if ($item['has_custom']): ?>
-            <form method="POST" action="/admin/pictograms/<?= e($item['code']) ?>/delete" style="margin-top: 0.3rem;">
+            <form method="POST" action="/admin/pictograms/<?= e($item['code']) ?>/delete" style="margin-top: 0.3rem; align-self: stretch;">
                 <?= csrf_field() ?>
                 <button type="submit" class="btn btn-sm btn-outline" style="width: 100%; font-size: 0.75rem;"
                         onclick="return confirm('Revert <?= e($item['code']) ?> to the default image?')">

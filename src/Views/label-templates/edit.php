@@ -19,7 +19,6 @@ $fieldIcons = [
 ?>
 
 <div class="card">
-    <h2><?= $isEdit ? 'Edit' : 'Create' ?> Label Template</h2>
     <p class="text-muted">Configure label sheet dimensions, then drag and position fields on the label preview.</p>
 
     <form method="POST" action="<?= $action ?>" id="templateForm">
@@ -27,8 +26,8 @@ $fieldIcons = [
         <input type="hidden" name="field_layout" id="fieldLayoutInput" value="<?= e(json_encode($layout ?: new \stdClass())) ?>">
 
         <!-- Template Properties -->
-        <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 1rem; margin-bottom: 1.5rem;">
-            <div class="form-group">
+        <div style="display: flex; flex-wrap: wrap; gap: 0 1rem; margin-bottom: 1.5rem;">
+            <div class="form-group" style="flex: 1 1 180px;">
                 <label for="name">Template Name <span class="text-danger">*</span></label>
                 <input type="text" name="name" id="name" class="input" required maxlength="100"
                        value="<?= e($template['name'] ?? '') ?>" placeholder="e.g. OL575WR">
@@ -36,24 +35,24 @@ $fieldIcons = [
                     <small class="text-muted">Keep the name <?= e(\SDS\Services\SpanishLabel::TEMPLATE_NAME) ?>: the Mexico / South America (Spanish) label on GHS Labels finds this template by its name.</small>
                 <?php endif; ?>
             </div>
-            <div class="form-group">
+            <div class="form-group" style="flex: 2 1 260px;">
                 <label for="description">Description</label>
                 <input type="text" name="description" id="description" class="input" maxlength="255"
                        value="<?= e($template['description'] ?? '') ?>" placeholder="e.g. Big label, 8/sheet">
             </div>
         </div>
 
-        <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 1rem; margin-bottom: 1.5rem;">
+        <div class="form-grid-4col">
             <div class="form-group">
-                <label for="label_width">Label Width (inches) <span class="text-danger">*</span></label>
+                <label for="label_width_inches">Label Width (inches) <span class="text-danger">*</span></label>
                 <input type="number" name="label_width_inches" id="label_width_inches" class="input" step="0.0001" min="0.1" required
-                       value="<?= $isEdit ? number_format((float) $template['label_width'] / 25.4, 4) : '' ?>" placeholder="3.75">
+                       value="<?= $isEdit ? number_format((float) $template['label_width'] / 25.4, 4) : '' ?>" placeholder="e.g. 3.75">
                 <input type="hidden" name="label_width" id="label_width">
             </div>
             <div class="form-group">
-                <label for="label_height">Label Height (inches) <span class="text-danger">*</span></label>
+                <label for="label_height_inches">Label Height (inches) <span class="text-danger">*</span></label>
                 <input type="number" name="label_height_inches" id="label_height_inches" class="input" step="0.0001" min="0.1" required
-                       value="<?= $isEdit ? number_format((float) $template['label_height'] / 25.4, 4) : '' ?>" placeholder="2.4375">
+                       value="<?= $isEdit ? number_format((float) $template['label_height'] / 25.4, 4) : '' ?>" placeholder="e.g. 2.4375">
                 <input type="hidden" name="label_height" id="label_height">
             </div>
             <div class="form-group">
@@ -67,25 +66,25 @@ $fieldIcons = [
                        value="<?= (int) ($template['rows'] ?? 4) ?>">
             </div>
             <div class="form-group">
-                <label for="margin_left">Left Margin (in)</label>
+                <label for="margin_left_inches">Left Margin (in)</label>
                 <input type="number" name="margin_left_inches" id="margin_left_inches" class="input" step="0.001" min="0"
                        value="<?= $isEdit ? number_format((float) $template['margin_left'] / 25.4, 4) : '0.4375' ?>">
                 <input type="hidden" name="margin_left" id="margin_left">
             </div>
             <div class="form-group">
-                <label for="margin_top">Top Margin (in)</label>
+                <label for="margin_top_inches">Top Margin (in)</label>
                 <input type="number" name="margin_top_inches" id="margin_top_inches" class="input" step="0.001" min="0"
                        value="<?= $isEdit ? number_format((float) $template['margin_top'] / 25.4, 4) : '0.4375' ?>">
                 <input type="hidden" name="margin_top" id="margin_top">
             </div>
             <div class="form-group">
-                <label for="h_spacing">H-Spacing (in)</label>
+                <label for="h_spacing_inches">H-Spacing (in)</label>
                 <input type="number" name="h_spacing_inches" id="h_spacing_inches" class="input" step="0.001" min="0"
                        value="<?= $isEdit ? number_format((float) $template['h_spacing'] / 25.4, 4) : '0.125' ?>">
                 <input type="hidden" name="h_spacing" id="h_spacing">
             </div>
             <div class="form-group">
-                <label for="v_spacing">V-Spacing (in)</label>
+                <label for="v_spacing_inches">V-Spacing (in)</label>
                 <input type="number" name="v_spacing_inches" id="v_spacing_inches" class="input" step="0.001" min="0"
                        value="<?= $isEdit ? number_format((float) $template['v_spacing'] / 25.4, 4) : '0.125' ?>">
                 <input type="hidden" name="v_spacing" id="v_spacing">
@@ -115,7 +114,7 @@ $fieldIcons = [
                 </div>
 
                 <div style="margin-top: 1rem;">
-                    <button type="button" class="btn btn-sm" id="clearAllFields" style="width: 100%;">Clear All Fields</button>
+                    <button type="button" class="btn btn-sm btn-outline-danger" id="clearAllFields" style="width: 100%;">Clear All Fields</button>
                 </div>
 
                 <!-- Field Properties Panel -->
@@ -146,9 +145,9 @@ $fieldIcons = [
             </div>
         </div>
 
-        <div style="display: flex; gap: 0.5rem;">
+        <div class="form-actions">
             <button type="submit" class="btn btn-primary"><?= $isEdit ? 'Update' : 'Create' ?> Template</button>
-            <a href="/label-templates" class="btn">Cancel</a>
+            <a href="/label-templates" class="btn btn-outline">Cancel</a>
         </div>
     </form>
 </div>
@@ -174,9 +173,14 @@ $fieldIcons = [
     box-shadow: var(--shadow-sm);
 }
 .template-field-palette-item.placed {
-    opacity: 0.4;
+    opacity: 0.6;
     cursor: default;
     pointer-events: none;
+}
+.template-field-palette-item.placed::after {
+    content: '\2713';
+    margin-left: auto;
+    color: var(--accent);
 }
 .template-field-palette-item:active {
     cursor: grabbing;

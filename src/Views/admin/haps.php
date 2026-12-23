@@ -1,18 +1,17 @@
 <?php include dirname(__DIR__) . '/layouts/main.php'; ?>
 
 <div class="d-flex justify-between align-center mb-1">
-    <h2>EPA HAP List <small class="text-muted" style="font-weight:400; font-size:0.85rem;">(Clean Air Act §112(b))</small></h2>
+    <p class="text-muted" style="margin:0; max-width:75ch">
+        Clean Air Act §112(b).
+        Chemicals whose CAS appears here drive the RM edit page's Auto-detected HAPs section
+        and Section 15 EPA HAP language on generated SDSs. Entries tagged
+        <strong>manual</strong> are added via this page; <strong>seed</strong> entries came
+        from the federal seed (~170 rows by default).
+    </p>
     <a href="/haps/create" class="btn btn-primary">+ Add Entry</a>
 </div>
 
 <p class="text-muted">
-    Chemicals whose CAS appears here drive the RM edit page's Auto-detected HAPs section
-    and Section 15 EPA HAP language on generated SDSs. Entries tagged
-    <strong>manual</strong> are added via this page; <strong>seed</strong> entries came
-    from the federal seed (~170 rows by default).
-</p>
-
-<p class="text-muted" style="margin-top:-0.5rem;">
     <strong>Total:</strong> <?= (int) ($counts['total'] ?? 0) ?>
     &nbsp;·&nbsp; Manual: <?= (int) ($counts['manual'] ?? 0) ?>
     &nbsp;·&nbsp; Seed: <?= (int) ($counts['seed'] ?? 0) ?>
@@ -53,7 +52,7 @@
     </thead>
     <tbody>
     <?php if (empty($items)): ?>
-        <tr><td colspan="5" class="text-muted" style="text-align:center;">No matching entries.</td></tr>
+        <tr><td colspan="5" class="table-empty">No matching entries.</td></tr>
     <?php endif; ?>
     <?php foreach ($items as $item): ?>
         <?php

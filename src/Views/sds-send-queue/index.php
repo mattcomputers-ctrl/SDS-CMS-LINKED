@@ -28,8 +28,8 @@ $noSdsConfirm = static function (array $t): ?string {
 $statusBadge = static function (?string $st): string {
     return match ($st) {
         'ready'     => '<span class="badge badge-success">Ready to send</span>',
-        'held'      => '<span class="badge badge-partial">Held</span>',
-        'customer'  => '<span class="badge badge-error">Customer</span>',
+        'held'      => '<span class="badge badge-held" title="Bulk SDS Publish cannot publish this product yet, so the send waits">Held</span>',
+        'customer'  => '<span class="badge badge-error" title="The customer is inactive, has no regulatory email, or the shipment is before its &quot;send from&quot; date: the automatic send skips it">Customer issue</span>',
         'not_ready' => '<span class="badge badge-draft">Not ready</span>',
         default     => '<span class="badge badge-muted">Not checked</span>',
     };
@@ -52,7 +52,7 @@ $ago = static function (?string $utc): string {
 };
 ?>
 
-<p class="text-muted" style="margin-top:0">
+<p class="text-muted page-intro">
     Shipments whose SDS has not gone to the customer yet. <strong>Re-check</strong> looks again at whether each SDS is
     generated and ready to send (nothing is sent); <strong>Send all ready</strong> sends the ready ones to each
     customer's regulatory email, in the customer's languages. The hourly auto-send also re-checks and sends them.
@@ -67,12 +67,13 @@ $ago = static function (?string $utc): string {
 <?php endif; ?>
 
 <div class="card" style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:16px">
-    <div>
-        <strong><?= (int) $counts['all'] ?></strong> not sent ·
-        <a href="/sds-send-queue?show=ready"><strong><?= (int) $counts['ready'] ?></strong> ready to send</a> ·
-        <a href="/sds-send-queue?show=waiting"><strong><?= (int) $counts['waiting'] ?></strong> not ready</a>
-        <?php if ($counts['unchecked'] > 0): ?> · <strong><?= (int) $counts['unchecked'] ?></strong> not checked yet<?php endif; ?>
-        <?php if ($show !== 'all'): ?> · <a href="/sds-send-queue">show all</a><?php endif; ?>
+    <div class="d-flex align-center">
+        <nav class="seg-tabs" aria-label="Show">
+            <a href="/sds-send-queue"<?= $show === 'all' ? ' class="active" aria-current="page"' : '' ?>>All (<?= (int) $counts['all'] ?>)</a>
+            <a href="/sds-send-queue?show=ready"<?= $show === 'ready' ? ' class="active" aria-current="page"' : '' ?>>Ready to send (<?= (int) $counts['ready'] ?>)</a>
+            <a href="/sds-send-queue?show=waiting"<?= $show === 'waiting' ? ' class="active" aria-current="page"' : '' ?>>Not ready (<?= (int) $counts['waiting'] ?>)</a>
+        </nav>
+        <?php if ($counts['unchecked'] > 0): ?><span class="text-muted"><?= (int) $counts['unchecked'] ?> not checked yet</span><?php endif; ?>
     </div>
     <div style="display:flex;gap:8px">
         <?php if ($canCheck): ?>
@@ -125,13 +126,13 @@ $ago = static function (?string $utc): string {
                 <h3 style="margin:0;"><?= e($group['name']) ?></h3>
                 <div>
                     Sends to:
-                    <?= $group['email'] !== '' ? '<strong>' . e($group['email']) . '</strong>' : '<span style="color:#c0392b">no regulatory email</span>' ?>
+                    <?= $group['email'] !== '' ? '<strong>' . e($group['email']) . '</strong>' : '<span class="text-danger">no regulatory email</span>' ?>
                     <span class="text-muted">· <?= e($group['languages']) ?> · <?= e($modeLabel($group['mode'])) ?></span>
                 </div>
                 <?php if (!$group['active']): ?>
-                    <small style="color:#c0392b">Customer is inactive: the automatic send skips it.</small>
+                    <small class="text-danger">Customer is inactive: the automatic send skips it.</small>
                 <?php elseif (empty($group['since'])): ?>
-                    <small style="color:#c0392b">Automatic sending is off for this customer (no "send from" date).</small>
+                    <small class="text-danger">Automatic sending is off for this customer (no "send from" date).</small>
                 <?php endif; ?>
             </div>
             <div style="display:flex;gap:8px">
@@ -171,7 +172,7 @@ $ago = static function (?string $utc): string {
                 }
                 ?>
                 <tr>
-                    <td style="white-space:nowrap"><?= e(substr((string) ($item['shipment_date'] ?? ''), 0, 10)) ?></td>
+                    <td style="white-space:nowrap"><?php $shipDate = substr((string) ($item['shipment_date'] ?? ''), 0, 10); $shipTs = $shipDate !== '' ? strtotime($shipDate) : false; ?><?= e($shipTs !== false ? date('m/d/Y', $shipTs) : $shipDate) ?></td>
                     <td>
                         <strong><?= e($item['item_code'] ?? '') ?></strong>
                         <?php if (!empty($item['item_name']) && $item['item_name'] !== $item['item_code']): ?>
@@ -202,7 +203,7 @@ $ago = static function (?string $utc): string {
                         </form>
                         <form method="POST" action="/sds-send-queue/<?= (int) $item['id'] ?>/dismiss" style="display: inline;" onsubmit="return confirm('Dismiss this item? It will not be sent.');">
                             <?= csrf_field() ?>
-                            <button type="submit" class="btn btn-sm btn-outline">Dismiss</button>
+                            <button type="submit" class="btn btn-sm btn-outline-danger">Dismiss</button>
                         </form>
                         <?php endif; ?>
                         <?php

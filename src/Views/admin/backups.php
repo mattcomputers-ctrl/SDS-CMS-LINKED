@@ -4,7 +4,7 @@
     <h2>Create New Backup</h2>
     <p class="text-muted mb-1">Create a backup of your SDS System data. Choose a complete backup or select a specific section.</p>
 
-    <form method="POST" action="/admin/backups/create" style="margin-bottom: 2rem;">
+    <form method="POST" action="/admin/backups/create">
         <?= csrf_field() ?>
 
         <div class="form-grid-2col">
@@ -23,7 +23,7 @@
             </div>
         </div>
 
-        <div id="backup-type-info" style="margin-bottom: 1rem; padding: 0.75rem 1rem; background: #f0f4f8; border-radius: 4px; font-size: 0.9rem;">
+        <div id="backup-type-info" class="alert alert-info">
             <strong>Complete Backup</strong> includes the entire database (all tables, users, settings, regulatory data) plus all uploaded files and generated PDFs. Use this for disaster recovery — a restore will return the system to this exact state.
         </div>
 
@@ -33,9 +33,86 @@
     </form>
 </div>
 
+<!-- Existing Backups -->
+<div class="card" style="margin-top: 1.5rem;">
+    <h2>Existing Backups</h2>
+
+    <?php if (empty($backups)): ?>
+        <p class="text-muted">No backups have been created yet.</p>
+    <?php else: ?>
+        <div class="table-responsive">
+        <table class="table">
+            <thead>
+                <tr>
+                    <th>Filename</th>
+                    <th>Type</th>
+                    <th>Size</th>
+                    <th>Created By</th>
+                    <th>Created At</th>
+                    <th>Notes</th>
+                    <th class="col-actions">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach ($backups as $backup): ?>
+                <tr>
+                    <td style="font-family: monospace; font-size: 0.85rem;"><?= e($backup['filename']) ?></td>
+                    <td>
+                        <?php
+                            $typeKey = $backup['backup_type'];
+                            $typeLabel = $typeKey;
+                            $badgeClass = 'muted';
+                            if ($typeKey === 'full') {
+                                $typeLabel = 'Complete';
+                                $badgeClass = 'published';
+                            } elseif (isset($sections[$typeKey])) {
+                                $typeLabel = $sections[$typeKey]['label'];
+                                $badgeClass = 'editor';
+                            }
+                        ?>
+                        <span class="badge badge-<?= $badgeClass ?>">
+                            <?= e($typeLabel) ?>
+                        </span>
+                    </td>
+                    <td><?= self_format_bytes((int) $backup['file_size']) ?></td>
+                    <td><?= e($backup['created_by_name'] ?? 'System') ?></td>
+                    <td><?= format_date($backup['created_at'] ?? '') ?></td>
+                    <td><?= e($backup['notes'] ?? '') ?></td>
+                    <td class="col-actions">
+                        <a href="/admin/backups/<?= (int) $backup['id'] ?>/download" class="btn btn-sm btn-outline">Download</a>
+
+                        <?php if (($ftpConfig['ftp_enabled'] ?? '') === '1' && !empty($ftpConfig['ftp_host'])): ?>
+                        <form method="POST" action="/admin/backups/<?= (int) $backup['id'] ?>/ftp-upload"
+                              style="display: inline;">
+                            <?= csrf_field() ?>
+                            <button type="submit" class="btn btn-sm btn-outline" title="Upload to FTP server">FTP</button>
+                        </form>
+                        <?php endif; ?>
+
+                        <form method="POST" action="/admin/backups/<?= (int) $backup['id'] ?>/restore"
+                              style="display: inline;" class="restore-form">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="confirm_restore" value="1">
+                            <button type="submit" class="btn btn-sm btn-warning">Restore</button>
+                        </form>
+
+                        <form method="POST" action="/admin/backups/<?= (int) $backup['id'] ?>/delete"
+                              style="display: inline;" class="delete-form">
+                            <?= csrf_field() ?>
+                            <button type="submit" class="btn btn-sm btn-danger">Delete</button>
+                        </form>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+        </div>
+    <?php endif; ?>
+</div>
+
 <div class="card" style="margin-top: 1.5rem;">
     <h2>Upload Backup File</h2>
-    <p class="text-muted mb-1">Upload a previously downloaded backup file (.tar.gz) to restore from. After upload, you can restore it from the list below.</p>
+    <p class="text-muted mb-1">Upload a previously downloaded backup file (.tar.gz) to restore from. After upload, you can restore it from the Existing Backups list above.</p>
 
     <form method="POST" action="/admin/backups/upload" enctype="multipart/form-data">
         <?= csrf_field() ?>
@@ -75,7 +152,7 @@
                         <?= ($ftpConfig['schedule_enabled'] ?? '') === '1' ? 'checked' : '' ?>>
                     Enable Scheduled Backups
                 </label>
-                <small class="text-muted">Requires an hourly cron job for www-data: <code style="font-size: 0.8rem;">0 * * * * cd <?= e(dirname(dirname(dirname(__DIR__)))) ?> &amp;&amp; /usr/bin/php cron/scheduled_backup.php &gt;&gt; storage/logs/cron-backup.log 2&gt;&amp;1</code></small>
+                <small class="text-muted">Requires an hourly cron job for www-data: <code style="display: block; white-space: pre-wrap; background: #f8fafc; padding: .4rem .6rem; border-radius: 6px; margin-top: .3rem; font-size: 0.8rem;">0 * * * * cd <?= e(dirname(dirname(dirname(__DIR__)))) ?> &amp;&amp; /usr/bin/php cron/scheduled_backup.php &gt;&gt; storage/logs/cron-backup.log 2&gt;&amp;1</code></small>
             </div>
         </div>
 
@@ -89,7 +166,7 @@
                 </select>
             </div>
             <div class="form-group">
-                <label>Time (24h)</label>
+                <label>Time</label>
                 <input type="time" name="schedule_time" value="<?= e($ftpConfig['schedule_time'] ?: '02:00') ?>">
             </div>
             <div class="form-group">
@@ -109,7 +186,7 @@
         </div>
 
         <h3 style="margin-top: 1.5rem; margin-bottom: 0.5rem; font-size: 1rem;">FTP Server (Optional)</h3>
-        <p class="text-muted mb-1" style="font-size: 0.85rem;">If configured, scheduled backups will be uploaded to this FTP server. You can also manually upload any backup via the actions column below.</p>
+        <p class="text-muted mb-1" style="font-size: 0.85rem;">If configured, scheduled backups will be uploaded to this FTP server. You can also manually upload any backup with its FTP button in the Existing Backups list above.</p>
 
         <div class="form-grid-2col">
             <div class="form-group">
@@ -121,6 +198,7 @@
             </div>
         </div>
 
+        <div class="ftp-fields">
         <div class="form-grid-2col">
             <div class="form-group">
                 <label>FTP Host</label>
@@ -155,89 +233,13 @@
                 </label>
             </div>
         </div>
+        </div>
 
         <div class="form-actions" style="display: flex; gap: 0.5rem;">
             <button type="submit" class="btn btn-primary">Save Settings</button>
             <button type="submit" formaction="/admin/backups/ftp-test" class="btn btn-outline">Test FTP Connection</button>
         </div>
     </form>
-</div>
-
-<!-- Existing Backups -->
-<div class="card" style="margin-top: 1.5rem;">
-    <h2>Existing Backups</h2>
-
-    <?php if (empty($backups)): ?>
-        <p class="text-muted">No backups have been created yet.</p>
-    <?php else: ?>
-        <div style="overflow-x: auto;">
-        <table class="table">
-            <thead>
-                <tr>
-                    <th>Filename</th>
-                    <th>Type</th>
-                    <th>Size</th>
-                    <th>Created By</th>
-                    <th>Created At</th>
-                    <th>Notes</th>
-                    <th style="width: 300px;">Actions</th>
-                </tr>
-            </thead>
-            <tbody>
-                <?php foreach ($backups as $backup): ?>
-                <tr>
-                    <td style="font-family: monospace; font-size: 0.85rem;"><?= e($backup['filename']) ?></td>
-                    <td>
-                        <?php
-                            $typeKey = $backup['backup_type'];
-                            $typeLabel = $typeKey;
-                            $badgeClass = 'admin';
-                            if ($typeKey === 'full') {
-                                $typeLabel = 'Complete';
-                                $badgeClass = 'admin';
-                            } elseif (isset($sections[$typeKey])) {
-                                $typeLabel = $sections[$typeKey]['label'];
-                                $badgeClass = 'editor';
-                            }
-                        ?>
-                        <span class="badge badge-<?= $badgeClass ?>">
-                            <?= e($typeLabel) ?>
-                        </span>
-                    </td>
-                    <td><?= self_format_bytes((int) $backup['file_size']) ?></td>
-                    <td><?= e($backup['created_by_name'] ?? 'System') ?></td>
-                    <td><?= format_date($backup['created_at'] ?? '') ?></td>
-                    <td><?= e($backup['notes'] ?? '') ?></td>
-                    <td>
-                        <a href="/admin/backups/<?= (int) $backup['id'] ?>/download" class="btn btn-sm btn-outline">Download</a>
-
-                        <form method="POST" action="/admin/backups/<?= (int) $backup['id'] ?>/restore"
-                              style="display: inline;" class="restore-form">
-                            <?= csrf_field() ?>
-                            <input type="hidden" name="confirm_restore" value="1">
-                            <button type="submit" class="btn btn-sm btn-warning">Restore</button>
-                        </form>
-
-                        <?php if (($ftpConfig['ftp_enabled'] ?? '') === '1' && !empty($ftpConfig['ftp_host'])): ?>
-                        <form method="POST" action="/admin/backups/<?= (int) $backup['id'] ?>/ftp-upload"
-                              style="display: inline;">
-                            <?= csrf_field() ?>
-                            <button type="submit" class="btn btn-sm btn-outline" title="Upload to FTP server">FTP</button>
-                        </form>
-                        <?php endif; ?>
-
-                        <form method="POST" action="/admin/backups/<?= (int) $backup['id'] ?>/delete"
-                              style="display: inline;" class="delete-form">
-                            <?= csrf_field() ?>
-                            <button type="submit" class="btn btn-sm btn-danger">Delete</button>
-                        </form>
-                    </td>
-                </tr>
-                <?php endforeach; ?>
-            </tbody>
-        </table>
-        </div>
-    <?php endif; ?>
 </div>
 
 <!-- Section Reference -->

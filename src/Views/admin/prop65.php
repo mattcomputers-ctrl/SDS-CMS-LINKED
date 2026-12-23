@@ -1,18 +1,16 @@
 <?php include dirname(__DIR__) . '/layouts/main.php'; ?>
 
 <div class="d-flex justify-between align-center mb-1">
-    <h2>California Prop 65 List</h2>
+    <p class="text-muted" style="margin:0; max-width:75ch">
+        Chemicals whose CAS appears here drive the RM edit page's Auto-detected Prop 65 section and
+        Section 15 warning text on generated SDSs. Entries tagged <strong>manual</strong> are preserved
+        by the OEHHA importer; <strong>OEHHA</strong> entries are refreshed from the official CSV each
+        time <code>scripts/import-prop65-list.php</code> runs.
+    </p>
     <a href="/prop65/create" class="btn btn-primary">+ Add Entry</a>
 </div>
 
 <p class="text-muted">
-    Chemicals whose CAS appears here drive the RM edit page's Auto-detected Prop 65 section and
-    Section 15 warning text on generated SDSs. Entries tagged <strong>manual</strong> are preserved
-    by the OEHHA importer; <strong>OEHHA</strong> entries are refreshed from the official CSV each
-    time <code>scripts/import-prop65-list.php</code> runs.
-</p>
-
-<p class="text-muted" style="margin-top:-0.5rem;">
     <strong>Total:</strong> <?= (int) ($counts['total'] ?? 0) ?>
     &nbsp;·&nbsp; Manual: <?= (int) ($counts['manual'] ?? 0) ?>
     &nbsp;·&nbsp; OEHHA: <?= (int) ($counts['oehha'] ?? 0) ?>
@@ -55,7 +53,7 @@
     </thead>
     <tbody>
     <?php if (empty($items)): ?>
-        <tr><td colspan="6" class="text-muted" style="text-align:center;">No matching entries.</td></tr>
+        <tr><td colspan="6" class="table-empty">No matching entries.</td></tr>
     <?php endif; ?>
     <?php foreach ($items as $item): ?>
         <?php

@@ -9,14 +9,10 @@ $srcName = static fn(?string $s): string => $s === null ? '—' : $s;
 
 <p><a href="/admin/product-families">&larr; Back to Product Families</a></p>
 
-<div class="d-flex justify-between align-center mb-1">
-    <h2>Recompute Product Families</h2>
-</div>
-
 <?php if ($total === 0): ?>
     <div class="alert alert-success">Every raw material and product already carries the family the current rules and formulas resolve to. Nothing to apply.</div>
 <?php else: ?>
-    <div class="alert alert-warning">
+    <div class="alert alert-warning alert-static">
         <strong><?= $total ?></strong> item(s) would change: <strong><?= (int) $c['reassigned'] ?></strong> reassignment(s) (family changes) and <?= (int) $c['metadata'] ?> source/name sync(s).
         Reassigned raw materials are bumped for bulk publish; reassigned products that already have a published SDS get one raw material bumped and an SDS Update entry.
     </div>

@@ -1,19 +1,17 @@
 <?php include dirname(__DIR__) . '/layouts/main.php'; ?>
 
 <div class="d-flex justify-between align-center mb-1">
-    <h2>TSCA Inventory</h2>
+    <p class="text-muted" style="margin:0; max-width:75ch">
+        CAS numbers on this list resolve as <strong>listed</strong> for the Section 15 TSCA sentence; a per-CAS
+        override (listed / exempt / not listed) lives on
+        <a href="/determinations?tab=tsca">CAS Determinations &rsaquo; TSCA Review</a>.
+        <strong>Manual</strong> entries survive imports; <strong>EPA</strong> entries are refreshed by the
+        import below (or <code>scripts/import-tsca-inventory.php</code> on the server — same importer).
+    </p>
     <a href="/tsca/create" class="btn btn-primary">+ Add Entry</a>
 </div>
 
 <p class="text-muted">
-    CAS numbers on this list resolve as <strong>listed</strong> for the Section 15 TSCA sentence; a per-CAS
-    override (listed / exempt / not listed) lives on
-    <a href="/determinations?tab=tsca">CAS Determinations &rsaquo; TSCA Review</a>.
-    <strong>Manual</strong> entries survive imports; <strong>EPA</strong> entries are refreshed by the
-    import below (or <code>scripts/import-tsca-inventory.php</code> on the server — same importer).
-</p>
-
-<p class="text-muted" style="margin-top:-0.5rem;">
     <strong>Total:</strong> <?= (int) ($counts['total'] ?? 0) ?>
     &nbsp;·&nbsp; Active: <?= (int) ($counts['active'] ?? 0) ?>
     &nbsp;·&nbsp; Manual: <?= (int) ($counts['manual'] ?? 0) ?>
@@ -119,14 +117,14 @@
             <th>Chemical Name</th>
             <th style="width: 80px;">Active</th>
             <th style="width: 90px;">Flags</th>
-            <th style="width: 100px;">Used in RMs</th>
+            <th class="num" style="width: 100px;">Used in RMs</th>
             <th style="width: 90px;">Source</th>
             <th style="width: 130px;">Actions</th>
         </tr>
     </thead>
     <tbody>
     <?php if (empty($items)): ?>
-        <tr><td colspan="7" class="text-muted" style="text-align:center;">No matching entries.</td></tr>
+        <tr><td colspan="7" class="table-empty">No matching entries.</td></tr>
     <?php endif; ?>
     <?php foreach ($items as $item): ?>
         <?php
@@ -142,7 +140,7 @@
             <td><?= e($item['chemical_name']) ?></td>
             <td><?= (int) ($item['is_active_inventory'] ?? 1) === 1 ? 'Yes' : '<span class="text-muted">Inactive</span>' ?></td>
             <td><?= e((string) ($item['flags'] ?? '')) ?></td>
-            <td><?= $rmCount > 0 ? $rmCount : '<span class="text-muted">—</span>' ?></td>
+            <td class="num"><?= $rmCount > 0 ? $rmCount : '<span class="text-muted">—</span>' ?></td>
             <td <?= $srcStyle ?> title="<?= e($srcTitle) ?>"><?= e($srcLabel) ?></td>
             <td>
                 <a href="/tsca/<?= rawurlencode($item['cas_number']) ?>/edit" class="btn btn-sm">Edit</a>

@@ -8,7 +8,6 @@
 <?php endif; ?>
 
 <div class="card">
-    <h2>Generate GHS Labels</h2>
     <p class="text-muted">Generate GHS-compliant product labels with hazard information, pictograms, and lot tracking.</p>
 
     <form method="POST" action="/labels/generate" id="labelForm" target="_blank">
@@ -45,7 +44,7 @@
                 <label for="lot_number">Lot Number <span class="text-danger">*</span></label>
                 <input type="text" name="lot_number" id="lot_number" class="input" required
                        pattern="\d{1,12}" maxlength="12" inputmode="numeric"
-                       placeholder="123456789"
+                       placeholder="e.g. 123456789"
                        title="Lot number must be 1 to 12 digits">
                 <small class="text-muted" id="lotHint">Up to 12 digits</small>
             </div>
@@ -152,11 +151,12 @@
             </div>
         </div>
 
-        <div class="form-group" id="colorBlockGroup" style="margin-top: 0.5rem;">
+        <div style="display: flex; gap: .75rem 1.5rem; flex-wrap: wrap; align-items: flex-start;">
+        <div class="form-group" id="colorBlockGroup" style="flex: 0 0 280px;">
             <label for="color_code">Color Block</label>
             <div style="display: flex; gap: 0.5rem; align-items: center;">
                 <span id="colorSwatch" aria-hidden="true"
-                      style="display: inline-block; width: 1.6rem; height: 1.6rem; border-radius: 3px; border: 2px solid #000; background: #fff; flex: 0 0 auto;"></span>
+                      style="display: inline-block; width: 2.4rem; height: 2.4rem; border-radius: 6px; border: 2px solid #000; background: #fff; flex: 0 0 auto;"></span>
                 <select name="color_code" id="color_code" class="input" style="max-width: 220px;">
                     <?php foreach ($colorOptions as $key => $label): ?>
                         <option value="<?= e($key) ?>"><?= e($label) ?></option>
@@ -167,7 +167,7 @@
         </div>
 
         <?php if (!empty($manufacturers)): ?>
-        <div class="form-group" id="manufacturerGroup" style="margin-top: 0.5rem;">
+        <div class="form-group" id="manufacturerGroup" style="flex: 1 1 280px; max-width: 480px;">
             <label for="manufacturer_id">Manufacturer on Label</label>
             <select name="manufacturer_id" id="manufacturer_id" class="input">
                 <option value=""><?= e($companyName) ?></option>
@@ -181,22 +181,23 @@
         </div>
         <?php endif; ?>
 
-        <div class="form-group" id="privateLabelGroup" style="margin-top: 0.5rem;">
+        <div class="form-group form-group-check" id="privateLabelGroup" style="flex: 0 0 auto;">
             <label style="display: inline-flex; align-items: center; gap: 0.5rem; cursor: pointer;">
                 <input type="checkbox" name="private_label" id="private_label" value="1">
                 <span>Private Label?</span>
             </label>
             <small class="text-muted" style="display: block;">Hides manufacturer info from the label</small>
         </div>
+        </div>
 
-        <div style="margin-top: 1rem;">
+        <div class="form-actions">
             <button type="submit" class="btn btn-primary">Generate Label PDF</button>
         </div>
     </form>
 </div>
 
 <?php if (!empty($templates)): ?>
-<div class="card" style="margin-top: 1.5rem;">
+<div class="card">
     <h3>Available Templates</h3>
     <table class="table">
         <thead>
@@ -208,7 +209,7 @@
                 <td>
                     <strong><?= e($t['name']) ?></strong>
                     <?php if ($t['is_default']): ?>
-                        <span class="badge badge-admin">Default</span>
+                        <span class="badge badge-success">Default</span>
                     <?php endif; ?>
                 </td>
                 <td><?= number_format((float) $t['label_width'] / 25.4, 4) ?>" &times; <?= number_format((float) $t['label_height'] / 25.4, 4) ?>"</td>
@@ -222,8 +223,8 @@
 </div>
 <?php endif; ?>
 
-<div class="card" style="margin-top: 1.5rem;">
-    <h3>GHS Label Elements</h3>
+<details class="card">
+    <summary class="card-title">GHS label elements (reference)</summary>
     <ul>
         <li><strong>Product Identifier</strong> — Product name and item code</li>
         <li><strong>Signal Word</strong> — "DANGER" or "WARNING", in bold black</li>
@@ -232,7 +233,7 @@
         <li><strong>Supplier Identification</strong> — Company name, address, and phone number</li>
         <li><strong>Lot Number</strong> — Up to 12-digit production lot identifier</li>
     </ul>
-</div>
+</details>
 
 <script>
 document.addEventListener('DOMContentLoaded', function() {

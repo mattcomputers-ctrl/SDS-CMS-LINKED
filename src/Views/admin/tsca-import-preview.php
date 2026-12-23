@@ -17,11 +17,7 @@ $fmt        = static fn($n): string => number_format((int) $n);
 
 <p><a href="/tsca">&larr; Back to TSCA Inventory</a></p>
 
-<div class="d-flex justify-between align-center mb-1">
-    <h2>TSCA Inventory Import &mdash; Preview</h2>
-</div>
-
-<div style="background:#eff6ff; border:1px solid #3b82f6; color:#1e3a8a; padding:0.6rem 0.9rem; border-radius:4px; margin-bottom:1rem;">
+<div class="alert alert-info alert-static">
     <strong>Dry run &mdash; nothing has been written yet.</strong>
     Review the counts below, then click <strong>Apply import</strong> or <strong>Discard</strong>.
     The upload is kept for 2 hours.
@@ -47,7 +43,7 @@ $fmt        = static fn($n): string => number_format((int) $n);
     </table>
 
     <?php if (!empty($parsed['warnings'])): ?>
-        <div style="background:#fef3c7; border:1px solid #f59e0b; color:#78350f; padding:0.5rem 0.75rem; border-radius:4px; margin-top:0.5rem;">
+        <div class="alert alert-warning alert-static" style="margin: 0.5rem 0 0;">
             <strong>Warnings:</strong>
             <ul style="margin: 0.25rem 0 0 1.2rem;">
                 <?php foreach ($parsed['warnings'] as $w): ?><li><?= e((string) $w) ?></li><?php endforeach; ?>

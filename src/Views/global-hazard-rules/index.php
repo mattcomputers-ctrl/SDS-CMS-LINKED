@@ -23,12 +23,15 @@ $plural = static fn(int $n, string $one, string $many): string => $n . ' ' . ($n
 <p style="max-width: 900px;">
     A global hazard rule adds one GHS classification (its H statement, P statements, pictogram and signal word) to every finished good it reaches.
 </p>
-<ul style="max-width: 900px; margin-top: 0;">
-    <li>Rules run in the order below. A later rule sees what earlier rules added.</li>
-    <li>Finished goods only (never resale raw materials or private labels made from a raw material). A product whose hazard override is set to <strong>Replace</strong> is skipped.</li>
-    <li>The result is on the product's own SDS in every language, its alias SDSs, its private label SDSs and its GHS labels (English and Mexico / South America).</li>
-    <li>A product that already has a milder classification of the same kind gets it replaced (for example H320 becomes H319). Section 3 never lists an ingredient because of a rule.</li>
-</ul>
+<details class="help-details" style="max-width: 900px;">
+    <summary>How rules are applied</summary>
+    <ul style="margin: 0;">
+        <li>Rules run in the order below. A later rule sees what earlier rules added.</li>
+        <li>Finished goods only (never resale raw materials or private labels made from a raw material). A product whose hazard override is set to <strong>Replace</strong> is skipped.</li>
+        <li>The result is on the product's own SDS in every language, its alias SDSs, its private label SDSs and its GHS labels (English and Mexico / South America).</li>
+        <li>A product that already has a milder classification of the same kind gets it replaced (for example H320 becomes H319). Section 3 never lists an ingredient because of a rule.</li>
+    </ul>
+</details>
 
 <?php if (!$available): ?>
     <div class="alert alert-warning">Global hazard rules need migration 078: run <code>update.sh</code>.</div>
@@ -112,7 +115,24 @@ $plural = static fn(int $n, string $one, string $many): string => $n . ' ' . ($n
         $sw      = (string) ($entry['signal_word'] ?? '');
     ?>
         <tr>
-            <td><?= $i + 1 ?></td>
+            <td class="nowrap">
+                <?= $i + 1 ?>
+                <?php if ($canEdit): ?>
+                    <span class="btn-group" style="margin-left: 0.35rem;">
+                    <?php foreach (['up' => '&uarr;', 'down' => '&darr;'] as $dir => $arrow):
+                        $disabled = ($dir === 'up' && $i === 0) || ($dir === 'down' && $i === count($rules) - 1); ?>
+                        <button type="submit" form="ghr-move-<?= $rid ?>-<?= $dir ?>" class="btn btn-sm btn-outline" title="Move <?= $dir ?>" aria-label="Move <?= $dir ?>" <?= $disabled ? 'disabled' : '' ?>><?= $arrow ?></button>
+                    <?php endforeach; ?>
+                    </span>
+                    <?php foreach (['up', 'down'] as $dir): ?>
+                    <form method="POST" action="/global-hazard-rules/<?= $rid ?>/move" id="ghr-move-<?= $rid ?>-<?= $dir ?>" hidden
+                          <?php if ($active): ?>onsubmit="return confirm(<?= $confirm('Move an active rule ' . $dir . '? Reordering active rules can change which products get them (a later rule sees what earlier ones added). Open the preview after moving to check.') ?>);"<?php endif; ?>>
+                        <?= csrf_field() ?>
+                        <input type="hidden" name="direction" value="<?= $dir ?>">
+                    </form>
+                    <?php endforeach; ?>
+                <?php endif; ?>
+            </td>
             <td><strong><?= e((string) $r['name']) ?></strong><?php if (!empty($r['notes'])): ?><br><small class="text-muted" title="<?= e((string) $r['notes']) ?>">Has notes</small><?php endif; ?></td>
             <td>
                 <?php if ($entry === null): ?>
@@ -125,7 +145,7 @@ $plural = static fn(int $n, string $one, string $many): string => $n . ' ' . ($n
                 <?php endif; ?>
             </td>
             <td>
-                <?php foreach ($builtIn as $c): ?><span class="code-tag" style="opacity:.6" title="Built in"><?= e($c) ?></span><?php endforeach; ?>
+                <?php foreach ($builtIn as $c): ?><span class="code-tag code-tag-builtin" title="Built in"><?= e($c) ?></span><?php endforeach; ?>
                 <?php foreach ((array) $r['unless_codes'] as $c): ?><span class="code-tag" title="Added to this rule"><?= e((string) $c) ?></span><?php endforeach; ?>
             </td>
             <td><?= e(\SDS\Services\GlobalHazardRules::describeRows((array) $r['only_apply'], 'All finished goods')) ?></td>
@@ -154,22 +174,11 @@ $plural = static fn(int $n, string $one, string $many): string => $n . ' ' . ($n
             <td style="white-space:nowrap">
                 <?php if ($canEdit): ?><a href="/global-hazard-rules/<?= $rid ?>/edit">Edit</a> &middot;<?php endif; ?>
                 <a href="/global-hazard-rules/<?= $rid ?>/preview"><?= $active ? 'Preview and deactivate' : 'Preview and activate' ?></a>
-                <?php if ($canEdit): ?>
-                    <?php foreach (['up' => '&uarr;', 'down' => '&darr;'] as $dir => $arrow):
-                        $disabled = ($dir === 'up' && $i === 0) || ($dir === 'down' && $i === count($rules) - 1); ?>
-                    <form method="POST" action="/global-hazard-rules/<?= $rid ?>/move" style="display:inline"
-                          <?php if ($active): ?>onsubmit="return confirm(<?= $confirm('Move an active rule ' . $dir . '? Reordering active rules can change which products get them (a later rule sees what earlier ones added). Open the preview after moving to check.') ?>);"<?php endif; ?>>
-                        <?= csrf_field() ?>
-                        <input type="hidden" name="direction" value="<?= $dir ?>">
-                        <button type="submit" class="btn btn-sm btn-outline" title="Move <?= $dir ?>" <?= $disabled ? 'disabled' : '' ?>><?= $arrow ?></button>
-                    </form>
-                    <?php endforeach; ?>
-                <?php endif; ?>
                 <?php if ($canDelete && !$active): ?>
                     <form method="POST" action="/global-hazard-rules/<?= $rid ?>/delete" style="display:inline"
                           onsubmit="return confirm(<?= $confirm("Delete the draft '" . $r['name'] . "'? It is not applied to anything; the audit log keeps its definition.") ?>);">
                         <?= csrf_field() ?>
-                        <button type="submit" class="btn btn-sm btn-outline">Delete</button>
+                        <button type="submit" class="btn btn-sm btn-danger">Delete</button>
                     </form>
                 <?php endif; ?>
             </td>

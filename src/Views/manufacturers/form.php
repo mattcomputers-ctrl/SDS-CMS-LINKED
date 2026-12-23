@@ -9,7 +9,7 @@ $action = $isEdit ? '/manufacturers/' . (int) $item['id'] : '/manufacturers';
     <form method="POST" action="<?= $action ?>" enctype="multipart/form-data">
         <?= csrf_field() ?>
 
-        <h3>Manufacturer Information</h3>
+        <h3 class="form-section-title" style="margin-top: 0; padding-top: 0; border-top: 0;">Manufacturer Information</h3>
         <div class="form-grid-2col">
             <div class="form-group full-width">
                 <label for="name">Company Name <span class="text-danger">*</span></label>
@@ -51,7 +51,7 @@ $action = $isEdit ? '/manufacturers/' . (int) $item['id'] : '/manufacturers';
             </div>
         </div>
 
-        <h3>Contact Information</h3>
+        <h3 class="form-section-title">Contact Information</h3>
         <div class="form-grid-2col">
             <div class="form-group">
                 <label for="phone">Phone Number</label>
@@ -82,7 +82,7 @@ $action = $isEdit ? '/manufacturers/' . (int) $item['id'] : '/manufacturers';
             </div>
         </div>
 
-        <h3>Logo &amp; Settings</h3>
+        <h3 class="form-section-title">Logo &amp; Settings</h3>
         <div class="form-grid-2col">
             <div class="form-group">
                 <label for="logo">Company Logo</label>
@@ -123,19 +123,21 @@ $action = $isEdit ? '/manufacturers/' . (int) $item['id'] : '/manufacturers';
 
         </div>
 
-        <h3>Legal / Disclaimer Statement</h3>
+        <h3 class="form-section-title">Legal / Disclaimer Statement</h3>
         <p class="text-muted mb-1">Printed after Section 16 on every private label SDS issued under this manufacturer. Leave a language blank to inherit the system default for that language (Admin &rarr; Settings &rarr; Legal / Disclaimer Statement).</p>
         <?php
         $languages   = $languages   ?? ['en'];
         $disclaimers = $disclaimers ?? [];
         $langNames   = ['en' => 'English', 'es' => 'Spanish', 'fr' => 'French', 'de' => 'German'];
         ?>
+        <div class="form-grid-2col">
         <?php foreach ($languages as $lang): ?>
             <div class="form-group">
                 <label for="disclaimer_<?= e($lang) ?>"><?= e($langNames[$lang] ?? strtoupper($lang)) ?> (<?= e(strtoupper($lang)) ?>)</label>
-                <textarea id="disclaimer_<?= e($lang) ?>" name="disclaimer_<?= e($lang) ?>" rows="4" style="font-size: 0.9rem;" placeholder="Blank = inherit system default"><?= e(old('disclaimer_' . $lang, $disclaimers[$lang] ?? '')) ?></textarea>
+                <textarea id="disclaimer_<?= e($lang) ?>" name="disclaimer_<?= e($lang) ?>" rows="4" placeholder="Blank = inherit system default"><?= e(old('disclaimer_' . $lang, $disclaimers[$lang] ?? '')) ?></textarea>
             </div>
         <?php endforeach; ?>
+        </div>
 
         <div class="form-actions">
             <button type="submit" class="btn btn-primary"><?= $isEdit ? 'Update' : 'Create' ?> Manufacturer</button>

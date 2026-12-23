@@ -1,15 +1,5 @@
 <?php include dirname(__DIR__) . '/layouts/main.php'; ?>
 
-<div class="card" style="margin-bottom: 1rem;">
-    <h2 class="card-title">Alias Summary</h2>
-    <p style="font-size: 1.5rem; font-weight: bold; margin: 0.5rem 0;"><?= (int) $total ?></p>
-    <p class="text-muted">alias(es) synced from CMS.
-        <?php if ($lastSync): ?>
-            Last sync: <?= e($lastSync) ?>
-        <?php endif; ?>
-    </p>
-</div>
-
 <!-- Search & Listing -->
 <div class="toolbar">
     <form method="GET" action="/aliases" class="search-form">
@@ -17,6 +7,7 @@
         <button type="submit" class="btn btn-sm">Search</button>
         <?php if ($filters['search']): ?><a href="/aliases" class="btn btn-sm btn-outline">Clear</a><?php endif; ?>
     </form>
+    <span class="text-muted"><?= number_format((int) $total) ?> <?= $filters['search'] !== '' ? 'alias(es) match this search' : 'alias(es) synced from CMS' ?><?php if ($lastSync): ?> &middot; last sync <?= e($lastSync) ?><?php endif; ?></span>
 </div>
 
 <?php $noSdsBases = $noSdsBases ?? []; ?>

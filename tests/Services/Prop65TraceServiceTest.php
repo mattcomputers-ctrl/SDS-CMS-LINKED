@@ -559,7 +559,10 @@ check(str_contains($src('src/Middleware/AuthMiddleware.php'), "'/prop65-lookup' 
 $main = $src('src/Views/layouts/main.php');
 check(str_contains($main, '</span> Prop 65 Lookup</a></li>') && strpos($main, '/prop65-lookup') > strpos($main, '</span> Reports</a></li>')
     && strpos($main, '/prop65-lookup') < strpos($main, "<?php if (can_read('fg_sds_lookup')): ?>"), 'sidebar: Prop 65 Lookup right after Reports, same permission block');
-check(str_contains($main, "!str_starts_with(\$_SERVER['REQUEST_URI'] ?? '', '/prop65-lookup') ? 'active'"), 'Prop 65 List is not highlighted on the lookup page');
+// The menu matches per path segment (2026-12-22 UI polish), so '/prop65' is not active on '/prop65-lookup'.
+check(str_contains($main, "href=\"/prop65\" class=\"<?= \$navOn('/prop65') ? 'active'")
+    && str_contains($main, "\$navOn = static fn (string \$p): bool => \$navPath === \$p || str_starts_with(\$navPath, rtrim(\$p, '/') . '/');"),
+    'Prop 65 List is not highlighted on the lookup page');
 $mig = $src('migrations/073_prop65_trace_cache.sql');
 check(str_contains($mig, 'CREATE TABLE IF NOT EXISTS `prop65_trace_cache`') && str_contains($mig, "('073_prop65_trace_cache')")
     && !preg_match('/\b(ALTER|DROP|DELETE|UPDATE)\b/i', preg_replace('/--.*$/m', '', $mig)), 'migration 073: additive, re-runnable, recorded');

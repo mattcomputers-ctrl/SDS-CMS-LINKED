@@ -7,6 +7,14 @@ $lines  = $formula ? ($formula['lines'] ?? []) : [];
 $selfId = $isEdit ? (int) $item['id'] : 0;
 ?>
 
+<?php if ($isEdit): ?>
+<div class="page-actions">
+    <a href="/formulas/<?= (int) $item['id'] ?>" class="btn btn-sm btn-outline">Formula History</a>
+    <a href="/formulas/<?= (int) $item['id'] ?>/calculate" class="btn btn-sm btn-outline">Run Calculations</a>
+    <a href="/sds/<?= (int) $item['id'] ?>" class="btn btn-sm btn-outline">View SDS</a>
+</div>
+<?php endif; ?>
+
 <div class="card">
     <form method="POST" action="<?= $action ?>" id="finishedGoodForm">
         <?= csrf_field() ?>
@@ -18,11 +26,23 @@ $selfId = $isEdit ? (int) $item['id'] : 0;
         <h3>Product Information</h3>
         <div class="form-grid-2col">
             <div class="form-group">
-                <label for="product_code">Product Code *</label>
+                <label for="product_code">Product Code <span class="text-danger" aria-hidden="true">*</span></label>
                 <input type="text" id="product_code" name="product_code"
                        value="<?= e(old('product_code', $item['product_code'] ?? '')) ?>" required>
             </div>
             <div class="form-group">
+                <label for="is_active">Status</label>
+                <select id="is_active" name="is_active">
+                    <option value="1" <?= ((int) old('is_active', (string) ($item['is_active'] ?? 1))) === 1 ? 'selected' : '' ?>>Active</option>
+                    <option value="0" <?= ((int) old('is_active', (string) ($item['is_active'] ?? 1))) === 0 ? 'selected' : '' ?>>Inactive</option>
+                </select>
+            </div>
+            <div class="form-group full-width">
+                <label for="description">Description</label>
+                <input type="text" id="description" name="description"
+                       value="<?= e(old('description', $item['description'] ?? '')) ?>">
+            </div>
+            <div class="form-group full-width">
                 <label for="family_id">Product Family</label>
                 <?php $familyIdVal = old('family_id', (($item['family_source'] ?? '') === 'manual') ? (string) ($item['family_id'] ?? '') : ''); ?>
                 <select id="family_id" name="family_id">
@@ -38,22 +58,10 @@ $selfId = $isEdit ? (int) $item['id'] : 0;
                     A chosen family is a manual override; Auto re-resolves on save. The family supplies the Section 1 defaults below when they are blank. Managed under <a href="/admin/product-families">Settings &rarr; Product Families</a>.
                 </small>
             </div>
-            <div class="form-group full-width">
-                <label for="description">Description</label>
-                <input type="text" id="description" name="description"
-                       value="<?= e(old('description', $item['description'] ?? '')) ?>">
-            </div>
-            <div class="form-group">
-                <label for="is_active">Status</label>
-                <select id="is_active" name="is_active">
-                    <option value="1" <?= ((int) old('is_active', (string) ($item['is_active'] ?? 1))) === 1 ? 'selected' : '' ?>>Active</option>
-                    <option value="0" <?= ((int) old('is_active', (string) ($item['is_active'] ?? 1))) === 0 ? 'selected' : '' ?>>Inactive</option>
-                </select>
-            </div>
         </div>
 
         <!-- Recommended Use & Restrictions -->
-        <h3>SDS Product Use</h3>
+        <h3 class="form-section-title">SDS Product Use</h3>
         <p class="text-muted">These fields appear in SDS Section 1 — Product Identification. Leave them blank: the product family's text then prints in each sheet language (or the standard translated sentence). Text typed here prints as typed on every language.</p>
         <div class="form-grid-2col">
             <div class="form-group full-width">
@@ -70,22 +78,8 @@ $selfId = $isEdit ? (int) $item['id'] : 0;
             </div>
         </div>
 
-        <!-- Substance / Mixture (SDS Section 3, audit #6) -->
-        <h3>SDS Composition Type</h3>
-        <p class="text-muted">Printed as the "Type:" line in SDS Section 3. <strong>Auto</strong> prints "Substance" only when the formula is a single raw material that is itself marked Substance; everything else prints "Mixture". Changing this changes the SDS, so the product is republished on the next bulk publish.</p>
-        <div class="form-grid-2col">
-            <div class="form-group">
-                <label for="substance_mixture">Substance / Mixture</label>
-                <select id="substance_mixture" name="substance_mixture">
-                    <?php foreach (['auto' => 'Auto (derive from formula)', 'substance' => 'Substance', 'mixture' => 'Mixture'] as $smVal => $smLabel): ?>
-                        <option value="<?= e($smVal) ?>" <?= (old('substance_mixture', $item['substance_mixture'] ?? 'auto') === $smVal) ? 'selected' : '' ?>><?= e($smLabel) ?></option>
-                    <?php endforeach; ?>
-                </select>
-            </div>
-        </div>
-
         <!-- Physical Properties (SDS Section 9) -->
-        <h3>Physical Properties</h3>
+        <h3 class="form-section-title">Physical Properties</h3>
         <p class="text-muted">These fields appear in SDS Section 9 — Physical and Chemical Properties.</p>
         <div class="form-grid-2col">
             <div class="form-group">
@@ -115,12 +109,23 @@ $selfId = $isEdit ? (int) $item['id'] : 0;
                         <option value="<?= e($tptVal) ?>" <?= (old('transport_product_type', $item['transport_product_type'] ?? '') === $tptVal) ? 'selected' : '' ?>><?= e($tptLabel) ?></option>
                     <?php endforeach; ?>
                 </select>
-                <p class="text-muted">Chooses the DOT entry when the product is a flammable liquid. Automatic: COATING / VARNISH / OPV / LACQUER / PRIMER / PAINT / ENAMEL → Paint (UN1263); ADDITIVE / REDUCER / THINNER / EXTENDER / RETARDER / DILUENT / CATALYST / HARDENER → "related material"; WASH / CLEANER / FOUNTAIN / DEGREASER → n.o.s. (UN1993); otherwise Printing ink (UN1210). Changing it marks this product's SDS for republishing.</p>
+                <small class="form-hint text-muted">Chooses the DOT entry when the product is a flammable liquid. Changing it marks this product's SDS for republishing.</small>
+                <details class="field-help"><summary>Automatic keyword rules</summary><p>Automatic: COATING / VARNISH / OPV / LACQUER / PRIMER / PAINT / ENAMEL → Paint (UN1263); ADDITIVE / REDUCER / THINNER / EXTENDER / RETARDER / DILUENT / CATALYST / HARDENER → "related material"; WASH / CLEANER / FOUNTAIN / DEGREASER → n.o.s. (UN1993); otherwise Printing ink (UN1210).</p></details>
+            </div>
+            <!-- Substance / Mixture (SDS Section 3, audit #6) -->
+            <div class="form-group">
+                <label for="substance_mixture">Substance / Mixture (SDS Section 3)</label>
+                <select id="substance_mixture" name="substance_mixture">
+                    <?php foreach (['auto' => 'Auto (derive from formula)', 'substance' => 'Substance', 'mixture' => 'Mixture'] as $smVal => $smLabel): ?>
+                        <option value="<?= e($smVal) ?>" <?= (old('substance_mixture', $item['substance_mixture'] ?? 'auto') === $smVal) ? 'selected' : '' ?>><?= e($smLabel) ?></option>
+                    <?php endforeach; ?>
+                </select>
+                <small class="form-hint text-muted">Printed as the "Type:" line in SDS Section 3. <strong>Auto</strong> prints "Substance" only when the formula is a single raw material that is itself marked Substance; everything else prints "Mixture". Changing this changes the SDS, so the product is republished on the next bulk publish.</small>
             </div>
         </div>
 
         <!-- Formula -->
-        <h3>Formula</h3>
+        <h3 class="form-section-title">Formula</h3>
         <?php if ($isEdit && $formula): ?>
             <p class="text-muted">Current formula version: v<?= (int) $formula['version'] ?>.
                 Saving changes here creates a new version. Previous versions are preserved.
@@ -130,9 +135,16 @@ $selfId = $isEdit ? (int) $item['id'] : 0;
             <p class="text-muted">Define the formula by adding components and their weight percentages (must total 100%).</p>
         <?php endif; ?>
 
-        <table class="table" id="formulaLinesTable">
+        <table class="table table-edit" id="formulaLinesTable">
+            <colgroup>
+                <col style="width: 2.5rem;">
+                <col style="width: 12rem;">
+                <col>
+                <col style="width: 9rem;">
+                <col style="width: 3.75rem;">
+            </colgroup>
             <thead>
-                <tr><th>#</th><th>Component Code</th><th>Description</th><th>Weight %</th><th></th></tr>
+                <tr><th>#</th><th>Component Code</th><th>Description</th><th class="num">Weight %</th><th></th></tr>
             </thead>
             <tbody>
             <?php
@@ -164,20 +176,20 @@ $selfId = $isEdit ? (int) $item['id'] : 0;
                         <span class="component-desc"><?= e($componentDesc) ?></span>
                     </td>
                     <td><input type="number" name="pct[<?= $i ?>]" value="<?= e((string) ($line['pct'] ?? '')) ?>" step="0.0001" min="0" max="100" class="input-sm formula-pct"></td>
-                    <td><button type="button" class="btn btn-sm btn-danger remove-line">X</button></td>
+                    <td><button type="button" class="btn btn-sm btn-danger remove-line" aria-label="Remove line" title="Remove line">&times;</button></td>
                 </tr>
             <?php endforeach; ?>
             </tbody>
             <tfoot>
                 <tr>
-                    <th colspan="3" style="text-align: right;">Total:</th>
-                    <th id="totalPct">0.00%</th>
+                    <th colspan="3" class="text-right">Total:</th>
+                    <th id="totalPct" class="num">0.00%</th>
                     <th></th>
                 </tr>
             </tfoot>
         </table>
 
-        <div style="margin-bottom: 1rem;">
+        <div class="table-add-row">
             <button type="button" id="addLine" class="btn btn-sm btn-outline">+ Add Line</button>
         </div>
 
@@ -186,20 +198,15 @@ $selfId = $isEdit ? (int) $item['id'] : 0;
             <textarea id="formula_notes" name="formula_notes" rows="2" placeholder="Optional notes about this formula version..."><?= e(old('formula_notes', $formula['notes'] ?? '')) ?></textarea>
         </div>
 
-        <div class="form-actions">
+        <div class="form-actions form-actions-sticky">
             <button type="submit" class="btn btn-primary"><?= $isEdit ? 'Update' : 'Create' ?> Finished Good</button>
             <a href="/finished-goods" class="btn btn-outline">Cancel</a>
-            <?php if ($isEdit): ?>
-                <a href="/formulas/<?= (int) $item['id'] ?>" class="btn btn-outline">Formula History</a>
-                <a href="/formulas/<?= (int) $item['id'] ?>/calculate" class="btn btn-outline">Run Calculations</a>
-                <a href="/sds/<?= (int) $item['id'] ?>" class="btn btn-outline">View SDS</a>
-            <?php endif; ?>
         </div>
     </form>
 </div>
 
 <?php if ($isEdit && is_array($globalRules ?? null)): // Global hazard rules (2026-12-22, migration 078): read only ?>
-<div class="card" style="margin-top: 1.5rem;">
+<div class="card">
     <h3>Global hazard rules</h3>
     <?php if (!empty($globalRules['halted'])): ?>
         <p class="alert alert-danger" style="margin:0;"><?= e((string) $globalRules['halted']) ?></p>
@@ -243,10 +250,11 @@ $selfId = $isEdit ? (int) $item['id'] : 0;
     $ovPCodes      = (string) ($ovPayload['p_statements']  ?? '');
     $ovPictograms  = (string) ($ovPayload['pictograms']    ?? '');
     $ovSignal      = (string) ($ovPayload['signal_word']   ?? '');
+    $ovModeLabel   = ['none' => 'none set', 'additive' => 'Additive', 'replace' => 'Replace'][$ovMode] ?? $ovMode;
 ?>
-<div class="card" style="margin-top: 1.5rem; border: 1px solid #b58105;">
-    <h3 style="color: #b58105;">Hazard Classification Override</h3>
-    <p class="text-muted">
+<details class="card card-warning" id="hazard-override"<?= $ovMode !== 'none' ? ' open' : '' ?>>
+    <summary><h3 style="display: inline; margin: 0; color: inherit;">Hazard Classification Override</h3> &mdash; <?= e($ovModeLabel) ?></summary>
+    <p class="text-muted" style="margin-top: 0.75rem;">
         For competent-person use only. Overrides the engine's computed
         classification for this finished good. Leave mode as <strong>None</strong>
         for normal automatic classification. Changes take effect on the next
@@ -315,7 +323,7 @@ $selfId = $isEdit ? (int) $item['id'] : 0;
             <button type="submit" class="btn btn-primary">Save Override</button>
         </div>
     </form>
-</div>
+</details>
 <?php endif; ?>
 
 <script>
@@ -382,7 +390,7 @@ document.getElementById('addLine').addEventListener('click', function() {
         '<td><input type="text" name="component_code[' + idx + ']" class="input-sm component-code" placeholder="e.g. VEC3218" autocomplete="off" spellcheck="false"></td>' +
         '<td><span class="component-desc"></span></td>' +
         '<td><input type="number" name="pct[' + idx + ']" step="0.0001" min="0" max="100" class="input-sm formula-pct"></td>' +
-        '<td><button type="button" class="btn btn-sm btn-danger remove-line">X</button></td>';
+        '<td><button type="button" class="btn btn-sm btn-danger remove-line" aria-label="Remove line" title="Remove line">&times;</button></td>';
     tbody.appendChild(tr);
     tr.querySelector('.component-code').focus();
 });

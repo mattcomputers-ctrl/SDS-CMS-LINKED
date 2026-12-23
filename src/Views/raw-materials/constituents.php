@@ -6,15 +6,24 @@
     <form method="POST" action="/raw-materials/<?= (int) $item['id'] ?>/constituents" id="constituentsForm">
         <?= csrf_field() ?>
 
-        <table class="table" id="constituentsTable">
+        <table class="table table-edit" id="constituentsTable">
+            <colgroup>
+                <col style="width: 9rem;">
+                <col>
+                <col style="width: 7.5rem;">
+                <col style="width: 7.5rem;">
+                <col style="width: 7.5rem;">
+                <col style="width: 8rem;">
+                <col style="width: 3.75rem;">
+            </colgroup>
             <thead>
                 <tr>
                     <th>CAS Number</th>
                     <th>Chemical Name</th>
-                    <th>% Min</th>
-                    <th>% Max</th>
-                    <th>% Exact</th>
-                    <th>Trade Secret</th>
+                    <th class="num">% Min</th>
+                    <th class="num">% Max</th>
+                    <th class="num">% Exact</th>
+                    <th class="text-center">Trade Secret</th>
                     <th></th>
                 </tr>
             </thead>
@@ -27,8 +36,8 @@
                     <td><input type="number" name="pct_min[<?= $i ?>]" value="<?= e((string) ($c['pct_min'] ?? '')) ?>" step="0.0001" class="input-xs"></td>
                     <td><input type="number" name="pct_max[<?= $i ?>]" value="<?= e((string) ($c['pct_max'] ?? '')) ?>" step="0.0001" class="input-xs"></td>
                     <td><input type="number" name="pct_exact[<?= $i ?>]" value="<?= e((string) ($c['pct_exact'] ?? '')) ?>" step="0.0001" class="input-xs"></td>
-                    <td><input type="checkbox" name="is_trade_secret[<?= $i ?>]" value="1" <?= ((int) $c['is_trade_secret']) ? 'checked' : '' ?>></td>
-                    <td><button type="button" class="btn btn-sm btn-danger remove-row">X</button></td>
+                    <td class="text-center"><input type="checkbox" name="is_trade_secret[<?= $i ?>]" value="1" <?= ((int) $c['is_trade_secret']) ? 'checked' : '' ?>></td>
+                    <td><button type="button" class="btn btn-sm btn-danger remove-row" aria-label="Remove row" title="Remove row">&times;</button></td>
                 </tr>
                 <?php endforeach; ?>
             <?php else: ?>
@@ -38,16 +47,20 @@
                     <td><input type="number" name="pct_min[0]" step="0.0001" class="input-xs"></td>
                     <td><input type="number" name="pct_max[0]" step="0.0001" class="input-xs"></td>
                     <td><input type="number" name="pct_exact[0]" step="0.0001" class="input-xs"></td>
-                    <td><input type="checkbox" name="is_trade_secret[0]" value="1"></td>
-                    <td><button type="button" class="btn btn-sm btn-danger remove-row">X</button></td>
+                    <td class="text-center"><input type="checkbox" name="is_trade_secret[0]" value="1"></td>
+                    <td><button type="button" class="btn btn-sm btn-danger remove-row" aria-label="Remove row" title="Remove row">&times;</button></td>
                 </tr>
             <?php endif; ?>
             </tbody>
         </table>
 
-        <div class="form-actions">
+        <div class="table-add-row">
             <button type="button" id="addRow" class="btn btn-sm btn-outline">+ Add Row</button>
+        </div>
+
+        <div class="form-actions">
             <button type="submit" class="btn btn-primary">Save Constituents</button>
+            <a href="/raw-materials/<?= (int) $item['id'] ?>/edit" class="btn btn-outline">Cancel</a>
         </div>
     </form>
 </div>
@@ -64,8 +77,8 @@ document.getElementById('addRow').addEventListener('click', function() {
         '<td><input type="number" name="pct_min[' + idx + ']" step="0.0001" class="input-xs"></td>' +
         '<td><input type="number" name="pct_max[' + idx + ']" step="0.0001" class="input-xs"></td>' +
         '<td><input type="number" name="pct_exact[' + idx + ']" step="0.0001" class="input-xs"></td>' +
-        '<td><input type="checkbox" name="is_trade_secret[' + idx + ']" value="1"></td>' +
-        '<td><button type="button" class="btn btn-sm btn-danger remove-row">X</button></td>';
+        '<td class="text-center"><input type="checkbox" name="is_trade_secret[' + idx + ']" value="1"></td>' +
+        '<td><button type="button" class="btn btn-sm btn-danger remove-row" aria-label="Remove row" title="Remove row">&times;</button></td>';
     tbody.appendChild(tr);
 });
 

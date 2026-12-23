@@ -8,9 +8,16 @@
     <form method="POST" action="/formulas/<?= (int) $finishedGood['id'] ?>" id="formulaForm">
         <?= csrf_field() ?>
 
-        <table class="table" id="formulaLinesTable">
+        <table class="table table-edit" id="formulaLinesTable">
+            <colgroup>
+                <col style="width: 2.5rem;">
+                <col style="width: 12rem;">
+                <col>
+                <col style="width: 9rem;">
+                <col style="width: 3.75rem;">
+            </colgroup>
             <thead>
-                <tr><th>#</th><th>Component Code</th><th>Description</th><th>Weight %</th><th></th></tr>
+                <tr><th>#</th><th>Component Code</th><th>Description</th><th class="num">Weight %</th><th></th></tr>
             </thead>
             <tbody>
             <?php
@@ -43,18 +50,22 @@
                         <span class="component-desc"><?= e($componentDesc) ?></span>
                     </td>
                     <td><input type="number" name="pct[<?= $i ?>]" value="<?= e((string) ($line['pct'] ?? '')) ?>" step="0.0001" min="0" max="100" class="input-sm formula-pct" required></td>
-                    <td><button type="button" class="btn btn-sm btn-danger remove-line">X</button></td>
+                    <td><button type="button" class="btn btn-sm btn-danger remove-line" aria-label="Remove line" title="Remove line">&times;</button></td>
                 </tr>
             <?php endforeach; ?>
             </tbody>
             <tfoot>
                 <tr>
                     <th colspan="3" class="text-right">Total:</th>
-                    <th id="totalPct">0.00%</th>
+                    <th id="totalPct" class="num">0.00%</th>
                     <th></th>
                 </tr>
             </tfoot>
         </table>
+
+        <div class="table-add-row">
+            <button type="button" id="addLine" class="btn btn-sm btn-outline">+ Add Line</button>
+        </div>
 
         <div class="form-group">
             <label for="notes">Notes</label>
@@ -62,8 +73,8 @@
         </div>
 
         <div class="form-actions">
-            <button type="button" id="addLine" class="btn btn-sm btn-outline">+ Add Line</button>
             <button type="submit" class="btn btn-primary">Save as New Version</button>
+            <a href="/formulas/<?= (int) $finishedGood['id'] ?>" class="btn btn-outline">Cancel</a>
         </div>
     </form>
 </div>
@@ -113,7 +124,7 @@ function updateTotal() {
     });
     var el = document.getElementById('totalPct');
     el.textContent = total.toFixed(2) + '%';
-    el.className = Math.abs(total - 100) > 0.1 ? 'text-danger' : '';
+    el.classList.toggle('text-danger', Math.abs(total - 100) > 0.1);
 }
 
 document.getElementById('addLine').addEventListener('click', function() {
@@ -126,7 +137,7 @@ document.getElementById('addLine').addEventListener('click', function() {
         '<td><input type="text" name="component_code[' + idx + ']" class="input-sm component-code" placeholder="e.g. VEC3218" autocomplete="off" spellcheck="false" required></td>' +
         '<td><span class="component-desc"></span></td>' +
         '<td><input type="number" name="pct[' + idx + ']" step="0.0001" min="0" max="100" class="input-sm formula-pct" required></td>' +
-        '<td><button type="button" class="btn btn-sm btn-danger remove-line">X</button></td>';
+        '<td><button type="button" class="btn btn-sm btn-danger remove-line" aria-label="Remove line" title="Remove line">&times;</button></td>';
     tbody.appendChild(tr);
     tr.querySelector('.component-code').focus();
 });

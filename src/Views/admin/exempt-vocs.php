@@ -1,11 +1,9 @@
 <?php include dirname(__DIR__) . '/layouts/main.php'; ?>
 
 <div class="d-flex justify-between align-center mb-1">
-    <h2>Exempt VOC Library</h2>
+    <p class="text-muted" style="margin:0; max-width:75ch">CAS numbers listed here are automatically treated as exempt VOC in all VOC calculations.</p>
     <a href="/exempt-vocs/create" class="btn btn-primary">+ Add Exempt VOC</a>
 </div>
-
-<p class="text-muted">CAS numbers listed here are automatically treated as exempt VOC in all VOC calculations.</p>
 
 <table class="table">
     <thead>
@@ -19,7 +17,7 @@
     </thead>
     <tbody>
     <?php if (empty($items)): ?>
-        <tr><td colspan="5" class="text-muted" style="text-align:center;">No exempt VOCs configured.</td></tr>
+        <tr><td colspan="5" class="table-empty">No exempt VOCs configured.</td></tr>
     <?php endif; ?>
     <?php foreach ($items as $item): ?>
         <tr>

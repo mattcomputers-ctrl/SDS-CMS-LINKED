@@ -1,7 +1,7 @@
 <?php include dirname(__DIR__) . '/layouts/main.php'; ?>
 
 <?php if (!empty($reviewCounts['unavailable'])): ?>
-<p class="stats-asof text-muted">The CAS Determinations counts could not be loaded just now (details in the error log). <a href="/?refresh=1">Try again</a></p>
+<p class="stats-asof">The CAS Determinations counts could not be loaded just now (details in the error log). <a href="/?refresh=1">Try again</a></p>
 <?php elseif (!empty($reviewCounts)): // CAS Determinations access only (DashboardController) ?>
 <div class="dashboard-stats">
     <?php foreach ([
@@ -17,7 +17,7 @@
         </a>
     <?php endforeach; ?>
 </div>
-<p class="stats-asof text-muted">
+<p class="stats-asof">
     Counts as of <?= e(\SDS\Services\PublishClock::display($reviewCounts['at'], 'g:i a')) ?> · <a href="/?refresh=1">Refresh</a>
 </p>
 <?php endif; ?>
@@ -70,32 +70,38 @@
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
         gap: 1rem;
-        max-width: 56rem;
-        margin: 2rem auto 0;
+        max-width: none;
+        margin: 0;
     }
     .stat-tile {
         display: flex;
         flex-direction: column;
         align-items: center;
-        background: var(--card-bg, #fff);
-        border: 1px solid var(--border-color, #dee2e6);
-        border-radius: 0.5rem;
+        background: var(--bg-card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-lg);
+        box-shadow: var(--shadow-sm);
         padding: 1.25rem 1.5rem;
         text-align: center;
         color: inherit;
         text-decoration: none;
+        transition: border-color var(--transition), box-shadow var(--transition);
     }
     .stat-tile:hover {
-        border-color: var(--primary, #0d6efd);
+        border-color: var(--primary-light);
+        box-shadow: var(--shadow);
+        color: inherit;
+        text-decoration: none;
     }
     .stat-clear .stat-number {
-        color: #28a745;
+        color: #1e8449;
     }
     .stats-asof {
-        max-width: 56rem;
-        margin: 0.5rem auto 0;
+        max-width: none;
+        margin: 0.5rem 0 0;
         text-align: right;
         font-size: 0.85rem;
+        color: var(--text-muted);
     }
     .stat-number {
         font-size: 2.5rem;
@@ -115,13 +121,14 @@
     }
     .quick-find-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
-        gap: 1.5rem;
-        max-width: 56rem;
-        margin: 2rem auto;
+        grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr));
+        gap: 1rem;
+        max-width: none;
+        margin: 1.5rem 0;
     }
     .quick-find-card {
         padding: 1.5rem;
+        margin-bottom: 0;
     }
     .quick-find-card .card-title {
         margin-top: 0;
@@ -132,7 +139,8 @@
         margin-top: 0.5rem;
     }
     .quick-find-form input[type="text"] {
-        flex: 1 1 auto;
+        flex: 1 1 0;
+        min-width: 0;   /* lets the field shrink so the button stays inside a narrow card */
         font-size: 1rem;
         padding: 0.5rem 0.75rem;
     }

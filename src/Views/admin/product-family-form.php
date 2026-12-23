@@ -24,7 +24,7 @@ $wbThr   = rtrim(rtrim(number_format((float) ($waterThreshold ?? \SDS\Services\W
         <h3>Family</h3>
         <div class="form-grid-2col">
             <div class="form-group">
-                <label for="name">Name *</label>
+                <label for="name">Name</label>
                 <input type="text" id="name" name="name" required value="<?= e(old('name', $item['name'] ?? '')) ?>" placeholder="e.g. UV Offset">
             </div>
             <div class="form-group">
@@ -117,7 +117,7 @@ $wbThr   = rtrim(rtrim(number_format((float) ($waterThreshold ?? \SDS\Services\W
         <thead><tr><th style="width: 180px;">Type</th><th>Pattern</th><th style="width: 260px;">Applies to</th><th style="width: 90px;"></th></tr></thead>
         <tbody>
         <?php if (empty($rules)): ?>
-            <tr><td colspan="4" class="text-muted" style="text-align:center;">No rules yet.</td></tr>
+            <tr><td colspan="4" class="table-empty">No rules yet.</td></tr>
         <?php endif; ?>
         <?php foreach ($rules as $r): ?>
             <tr>

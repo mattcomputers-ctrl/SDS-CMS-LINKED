@@ -23,11 +23,13 @@ $codeList = static function (array $codes, int $max = 8): string {
     <a href="/sds-send-queue">&larr; SDSs Not Sent</a>
 </p>
 
-<p>
+<p class="page-intro">
     Items here need no SDS: packaging, services and other things that are not chemicals.
     Their shipments are never sent an SDS and never listed on SDSs Not Sent.
     They are left out of the SDS Not Sent emails and of every report.
 </p>
+<details class="help-details">
+<summary>What a mark covers, and what Remove does</summary>
 <p class="text-muted">
     A mark covers the code's pack sizes: 5LBPT also covers 5LBPT-50. The part before the first hyphen counts, so 55GM-SS is marked as 55GM.
     A code with no hyphen, such as 3.5GP LID, is marked as it is.
@@ -36,6 +38,7 @@ $codeList = static function (array $codes, int $max = 8): string {
     After a Remove, new shipments of the item are queued for an SDS again. Shipments already checked are not queued again.
     For a resale raw material whose resale SDS cannot be published yet (no composition, or not reviewed), new shipments are held on SDSs Not Sent until it is published. The confirm box says which case applies.
 </p>
+</details>
 
 <?php if (!$available): ?>
     <div class="alert alert-warning">This list needs migration 075: run <code>update.sh</code>. Raw materials can still be marked on their edit page.</div>
@@ -48,11 +51,11 @@ $codeList = static function (array $codes, int $max = 8): string {
         <?= csrf_field() ?>
         <div class="form-group">
             <label for="no-sds-codes">Item codes, one per line</label>
-            <textarea id="no-sds-codes" name="codes" rows="6" style="font-size:0.9rem;min-width:280px" placeholder="5LBPT&#10;3.5GP&#10;3.5GP LID&#10;CC FEE" required></textarea>
+            <textarea id="no-sds-codes" name="codes" rows="6" style="max-width:420px" placeholder="5LBPT&#10;3.5GP&#10;3.5GP LID&#10;CC FEE" required></textarea>
         </div>
         <div class="form-group">
             <label for="no-sds-note">Note (optional)</label>
-            <input type="text" id="no-sds-note" name="note" maxlength="<?= (int) \SDS\Services\NoSdsItems::MAX_NOTE ?>" placeholder="e.g. packaging" style="min-width:280px">
+            <input type="text" id="no-sds-note" name="note" maxlength="<?= (int) \SDS\Services\NoSdsItems::MAX_NOTE ?>" placeholder="e.g. packaging" style="max-width:420px">
         </div>
         <button type="submit" class="btn btn-primary">Mark No SDS required</button>
     </form>
@@ -129,7 +132,7 @@ $codeList = static function (array $codes, int $max = 8): string {
                     <form method="POST" action="<?= e($removeUrl) ?>" style="display:inline"
                           onsubmit="return confirm(<?= e((string) json_encode($confirmText, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)) ?>);">
                         <?= csrf_field() ?>
-                        <button type="submit" class="btn btn-sm btn-outline">Remove</button>
+                        <button type="submit" class="btn btn-sm btn-outline-danger">Remove</button>
                     </form>
                 </td>
                 <?php endif; ?>

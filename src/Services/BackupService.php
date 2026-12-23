@@ -186,7 +186,7 @@ class BackupService
             $manifest = [
                 'type'       => $type,
                 'created_at' => date('Y-m-d H:i:s'),
-                'version'    => App::config('app.version', '1.0.0'),
+                'version'    => App::VERSION,
                 'tables'     => $tables ?? ['*'],
                 'files'      => $fileDirs,
             ];

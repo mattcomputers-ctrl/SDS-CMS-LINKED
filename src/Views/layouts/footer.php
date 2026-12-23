@@ -1,7 +1,7 @@
         </main>
 
         <footer class="footer">
-            <p>&copy; <?= date('Y') ?> <?= e(\SDS\Core\App::config('company.name', '')) ?> — SDS System v<?= e(\SDS\Core\App::config('app.version', '1.0.0')) ?></p>
+            <p>&copy; <?= date('Y') ?> <?= e(\SDS\Core\App::config('company.name', '')) ?> — SDS System v<?= e(\SDS\Core\App::VERSION) ?></p>
         </footer>
     </div>
 

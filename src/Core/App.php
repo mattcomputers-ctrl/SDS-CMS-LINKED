@@ -12,6 +12,13 @@ use SDS\Middleware\AuthMiddleware;
  */
 class App
 {
+    /**
+     * The SDS System version: the footer shows it and backups record it.
+     * Kept in code, not in config/config.php (update.sh never touches that
+     * file), so each deploy shows the version it brought.
+     */
+    public const VERSION = '1.30';
+
     /** @var array Full configuration array */
     private static array $config = [];
 

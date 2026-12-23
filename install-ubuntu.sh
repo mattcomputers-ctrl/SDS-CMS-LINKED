@@ -394,7 +394,6 @@ return [
         'url'       => 'http://$SERVER_NAME',
         'debug'     => false,
         'timezone'  => '$TIMEZONE',
-        'version'   => '1.0.0',
     ],
 
     'db' => [

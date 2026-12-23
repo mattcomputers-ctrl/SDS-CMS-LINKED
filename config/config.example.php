@@ -9,7 +9,6 @@ return [
         'url'       => 'http://localhost',
         'debug'     => false,
         'timezone'  => 'America/Chicago',
-        'version'   => '1.0.0',
     ],
 
     'db' => [

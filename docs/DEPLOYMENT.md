@@ -351,7 +351,6 @@ return [
         'url'       => 'https://sds.yourcompany.com',  // Your actual URL
         'debug'     => false,                           // NEVER true in production
         'timezone'  => 'America/New_York',
-        'version'   => '1.0.0',
     ],
 
     'db' => [

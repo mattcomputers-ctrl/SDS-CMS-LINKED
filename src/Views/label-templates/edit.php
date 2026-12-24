@@ -105,7 +105,7 @@ $fieldIcons = [
                 <h3 style="margin-bottom: 0.75rem;">Fields</h3>
                 <p class="text-muted" style="font-size: 0.85rem; margin-bottom: 0.75rem;">Drag fields onto the label, or click to add. Resize by dragging edges.</p>
                 <p class="text-muted" style="font-size: 0.85rem; margin-bottom: 0.75rem;">Hazard and precautionary statements print together in the Hazard &amp; Precautionary Statements field.</p>
-                <p class="text-muted" style="font-size: 0.85rem; margin-bottom: 0.75rem;">Private Label Item is the customer's item code and description. It prints on private label labels only, so on our own labels its space stays blank.</p>
+                <p class="text-muted" style="font-size: 0.85rem; margin-bottom: 0.75rem;">Private Label Item is the customer's item code and description. It prints on private label labels only. On our own labels the statements and the Prop 65 warning use its space.</p>
                 <div id="fieldPalette">
                     <?php foreach (\SDS\Models\LabelTemplate::fieldTypes() as $key => $label): ?>
                     <div class="template-field-palette-item" data-field-type="<?= $key ?>" draggable="true">

@@ -1664,10 +1664,14 @@ South America label is unchanged. SDSs are unchanged.
   manufacturer, importer or other responsible party on containers that
   leave the workplace: pick one, or have it on another label of the
   container.
-- **Private Label Item:** after a product is picked, the list shows its
-  active items of the private label registry (`GET
-  /labels/private-label-items`), by manufacturer and code. A raw material
-  lists the items of every pack size of its code. With an item picked:
+- **Private label** (order: owner, 2026-12-24): pick the product, then the
+  **Private Label Manufacturer** if it is a private label (None is our own
+  label), then the **Private Label Item**. The manufacturers are those with
+  an active item of the product in the private label registry, the items
+  that manufacturer's (`GET /labels/private-label-items`); an only item is
+  picked at once. A raw material lists the items of every pack size of its
+  code. A manufacturer without an item is refused, never printed as our own
+  label. With an item picked:
   - "ITEM: **code** — description" prints in the template's **Private Label
     Item** field, as Section 1 of the item's SDS writes it. The text
     shrinks to 6 pt and wraps to fit; a longer description is cut after a
@@ -1682,11 +1686,22 @@ South America label is unchanged. SDSs are unchanged.
     its CAS numbers (the "Missing Hazard Data Gate" setting), or, for an
     item made from a raw material, the raw material is not reviewed or has
     no composition. Our own labels have no missing-data gate, as before.
-  - A long Prop 65 warning (about 11 chemicals or more on OL835) is set
-    smaller, down to 6 pt, to stay above the item line; when that is not
-    enough the item line moves down.
+  - The Prop 65 warning prints when the product needs one, as on our own
+    labels, above the item line. When it is too long even at 6 pt the item
+    line moves down.
   - A template without the field is refused: add **Private Label Item** on
-    Label Templates. On our own labels the field prints nothing.
+    Label Templates.
+- **The whole label is used** (owner, 2026-12-24; `LabelPDFService::
+  fitLabelHeight()`), on a template with a Private Label Item field below
+  the statements and the Prop 65 warning, as OL835 has. On our own labels
+  that field's space goes to the statements and the warning; on private
+  labels they end above it. The warning takes the height it needs at the
+  bottom, set smaller (down to 6 pt) when it is long; the statements get
+  the rest, and all of it when there is no warning. So the text is up to
+  its full size (7 pt) more often and fewer precautionary statements are
+  left to the SDS. When some still are, the Prop 65 symbol is printed one
+  text line high if that lets more of them print. A template without the
+  field prints exactly as it is laid out.
 - **Colours** (owner, 2026-12-24): Yellow, Red, Blue, Black, Green, Orange,
   Brown, Purple/Violet, White, Silver, Gold (`LabelPDFService::
   COLOR_BLOCK_RGB`). Magenta and Cyan are gone. **No Color** (the default)

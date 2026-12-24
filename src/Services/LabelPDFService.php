@@ -421,11 +421,6 @@ class LabelPDFService
         // in the database.
         $layout = LabelTemplate::mergeStatementFields($template) ?? LabelTemplate::decodeLayout($template);
 
-        if ($privateLabelItem === null) {
-            // Our own label: that space is not part of it.
-            unset($layout['private_label_item']);
-        }
-
         $labelsPerSheet = $cols * $rows;
 
         // Extract GHS data
@@ -472,12 +467,9 @@ class LabelPDFService
 
         // Laid out before any label: a private label never prints without its code.
         $privateLabelLines = null;
+        [$layout, $moved] = $this->fitLabelHeight($pdf, $layout, $labelW, $labelH, $defaultFont, $prop65Text, $privateLabelItem !== null, $hStatements, $pStatements);
         if ($privateLabelItem !== null) {
             $name = (string) ($template['name'] ?? '');
-            $moved = false;
-            if ($prop65Text !== '') {
-                [$layout, $moved] = $this->clearPrivateLabelOfProp65($layout, $labelW, $labelH, $defaultFont, $prop65Text);
-            }
             try {
                 $privateLabelLines = $this->privateLabelLayout($pdf, $layout, $labelW, $labelH, $defaultFont, $privateLabelItem, $name);
             } catch (\RuntimeException $e) {
@@ -1106,7 +1098,7 @@ class LabelPDFService
 
                 case 'prop65_warning':
                     if ($prop65Text !== '') {
-                        $this->renderProp65Warning($pdf, $fx, $fy, $fw, $fh, $fieldFont, $prop65Text);
+                        $this->renderProp65Warning($pdf, $fx, $fy, $fw, $fh, $fieldFont, $prop65Text, !empty($pos['small_symbol']));
                     }
                     break;
 
@@ -1249,17 +1241,59 @@ class LabelPDFService
     // ── Template-based field renderers ────────────────────────────────────
 
     /**
-     * Keep a long Prop 65 warning off the private label item below it
-     * (2026-12-24). The warning prints at its field's size and runs on below
-     * its field when it is long (a dozen chemicals on OL835: into the empty
-     * strip, where a private label has the customer's item). On a private
-     * label it is set smaller, down to 6 pt, until it ends above the private
-     * label field; when it does not at 6 pt, that field starts where the
-     * warning ends and keeps its bottom. Our own labels never come here.
+     * The template's fields for one label: the Prop 65 warning at the size it
+     * fits (fitProp65Warning()), then it and the statements over all the
+     * height there is (fillLabelHeight()). When not every statement prints
+     * and more do with the small Prop 65 symbol (as tall as a line of its
+     * text instead of about two), the symbol is small.
      *
      * @return array{0:array,1:bool} the layout, and whether the private label field gave up room
      */
-    private function clearPrivateLabelOfProp65(array $layout, float $labelW, float $labelH, float $defaultFont, string $prop65Text): array
+    private function fitLabelHeight(\TCPDF $pdf, array $layout, float $labelW, float $labelH, float $defaultFont, string $prop65Text, bool $privateLabel, array $hStatements, array $pStatements): array
+    {
+        $fit = function (array $layout) use ($labelW, $labelH, $defaultFont, $prop65Text, $privateLabel): array {
+            $moved = false;
+            if ($prop65Text !== '') {
+                [$layout, $moved] = $this->fitProp65Warning($layout, $labelW, $labelH, $defaultFont, $prop65Text, $privateLabel);
+            }
+            return [$this->fillLabelHeight($layout, $labelW, $labelH, $defaultFont, $prop65Text, $privateLabel), $moved];
+        };
+        $fitted = $fit($layout);
+        if ($prop65Text === '' || !isset($layout['prop65_warning'], $layout['private_label_item']) || ($hStatements === [] && $pStatements === [])) {
+            return $fitted;
+        }
+        // The statements that print: whether all of them do, and how much text.
+        $printed = function (array $layout) use ($pdf, $labelW, $labelH, $defaultFont, $hStatements, $pStatements): array {
+            [$frames, $size] = self::templateStatementFrames($layout, 0.0, 0.0, $labelW, $labelH, 1.0, $defaultFont);
+            if ($frames === []) {
+                return [true, 0];
+            }
+            $s = $this->statementLayout($pdf, $hStatements, $pStatements, array_map(static fn(array $f): array => [$f['w'], $f['h']], $frames), $size);
+            return [$s['rule'] === 'a: all H' || str_ends_with($s['rule'], 'all P'), strlen($s['text'])];
+        };
+        $normal = $printed($fitted[0]);
+        if ($normal[0]) {
+            return $fitted;
+        }
+        $layout['prop65_warning']['small_symbol'] = true;
+        $small = $fit($layout);
+        return $printed($small[0]) > $normal ? $small : $fitted;
+    }
+
+    /**
+     * The size at which a long Prop 65 warning fits (owner, 2026-12-24: "If
+     * prop65 warnings need to be listed the bottom needs to resize to fit the
+     * prop65 warning too"), for a template with a 'private_label_item' field
+     * below it (OL835). The warning runs on below its field when it is long;
+     * it is set smaller, down to 6 pt, until it ends above the private label
+     * field, or on our own label (which has no such field) above that
+     * field's bottom, or above a field between them (nextFieldBelow()). When
+     * it does not at 6 pt, the field of a private label starts where the
+     * warning ends and keeps its bottom.
+     *
+     * @return array{0:array,1:bool} the layout, and whether the private label field gave up room
+     */
+    private function fitProp65Warning(array $layout, float $labelW, float $labelH, float $defaultFont, string $prop65Text, bool $privateLabel): array
     {
         $warning = $layout['prop65_warning'] ?? null;
         $item = $layout['private_label_item'] ?? null;
@@ -1276,15 +1310,21 @@ class LabelPDFService
             || $item['x'] >= $warning['x'] + $warning['width'] || $warning['x'] >= $item['x'] + $item['width']) {
             return [$layout, false];
         }
-        $room = (($item['y'] - $warning['y']) / 100) * $innerH;
+        $bottom = $privateLabel ? (float) $item['y'] : min(100.0, $item['y'] + $item['height']);
+        $to = self::nextFieldBelow($layout, 'prop65_warning', $bottom, $innerW, $innerH) ?? $bottom;
+        $room = (($to - $warning['y']) / 100) * $innerH;
         $base = max(6.0, isset($warning['font_size']) && (float) $warning['font_size'] > 0 ? (float) $warning['font_size'] : $defaultFont);
         $height = 0.0;
         foreach (self::statementSizes($base, 6.0) as $size) {
-            $height = $this->prop65Height($w, $size, $prop65Text);
+            $height = $this->prop65Height($w, $size, $prop65Text, !empty($warning['small_symbol']));
             $layout['prop65_warning']['font_size'] = $size;
             if ($height <= $room) {
                 return [$layout, false];
             }
+        }
+        if (!$privateLabel || $to < $bottom) {
+            error_log(sprintf('GHS label: the Prop 65 warning does not fit its space at 6 pt (%.1f mm needed, %.1f mm there).', $height, $room));
+            return [$layout, false];
         }
         $down = ($height - $room) / $innerH * 100;
         $layout['private_label_item']['y'] = $item['y'] + $down;
@@ -1293,11 +1333,106 @@ class LabelPDFService
     }
 
     /**
+     * How far down (% of the height) a field may reach: to the next field
+     * under it, else to $bottom. The lot number and net weight rows count
+     * wherever they are: their divider line crosses the whole label, and a
+     * long lot number runs past its field. Null when one of these fields is
+     * already over it (it then stays as laid out).
+     */
+    private static function nextFieldBelow(array $layout, string $field, float $bottom, float $innerW, float $innerH): ?float
+    {
+        // As renderTemplateLabel(): at least 1 mm x 1 mm prints; with a
+        // 'statements' field the two old fields print nothing.
+        $prints = static fn($pos): bool => is_array($pos) && isset($pos['x'], $pos['y'], $pos['width'], $pos['height'])
+            && ($pos['width'] / 100) * $innerW >= 1 && ($pos['height'] / 100) * $innerH >= 1;
+        $skip = [$field, 'private_label_item', ...($prints($layout['statements'] ?? null) ? ['hazard_statements', 'precautionary_statements'] : [])];
+        $f = $layout[$field];
+        $end = $f['y'] + $f['height'];
+        foreach ($layout as $key => $pos) {
+            if (in_array($key, $skip, true) || !$prints($pos) || $pos['y'] + $pos['height'] <= $f['y'] + 1e-6
+                || (!in_array($key, ['lot_item_code', 'net_weight'], true)
+                    && min($f['x'] + $f['width'], $pos['x'] + $pos['width']) - max($f['x'], $pos['x']) <= 1e-6)) {
+                continue;
+            }
+            if ($pos['y'] < $end - 1e-6) {
+                return null;
+            }
+            $bottom = min($bottom, (float) $pos['y']);
+        }
+        return $bottom;
+    }
+
+    /**
+     * The statements and the Prop 65 warning use all the height the label
+     * has (owner, 2026-12-24: "on the non private label versions of the
+     * labels, the hazard and precautionary statement and prop65 utilizes
+     * the whole label"; "I only want that vertical space taken up by the
+     * private label code and description to be taken up on the private label
+     * version").
+     *
+     * For a template with a 'private_label_item' field below them (OL835):
+     *   - our own label: that field is not part of it, its space is theirs;
+     *   - a private label: they end above it.
+     * The Prop 65 warning takes the height of its text, at the bottom of
+     * that space, and never starts above its field's own top (a long one
+     * starts there, as before). The statements get the rest: down to the
+     * warning, or all of it when the product has none. A field never gets
+     * less room than the template gives it, and never grows over another
+     * field or into a space that is not above the private label field. A
+     * template without that field prints as it is laid out.
+     */
+    private function fillLabelHeight(array $layout, float $labelW, float $labelH, float $defaultFont, string $prop65Text, bool $privateLabel): array
+    {
+        $innerW = $labelW - 2;
+        $innerH = $labelH - 2;
+        // As renderTemplateLabel(): at least 1 mm x 1 mm prints.
+        $prints = static fn($pos): bool => is_array($pos) && isset($pos['x'], $pos['y'], $pos['width'], $pos['height'])
+            && ($pos['width'] / 100) * $innerW >= 1 && ($pos['height'] / 100) * $innerH >= 1;
+        $item = $layout['private_label_item'] ?? null;
+        if (!$privateLabel) {
+            unset($layout['private_label_item']);
+        }
+        if (!$prints($item)) {
+            return $layout;
+        }
+
+        $pad = self::PROP65_PAD / $innerH * 100;
+        $bottom = $privateLabel ? (float) $item['y'] : min(100.0, $item['y'] + $item['height']);
+        // How far down (%) a field may reach, or null when the space is not under it.
+        $reach = static function (string $field, array $layout) use ($item, $bottom, $pad, $innerW, $innerH): ?float {
+            $f = $layout[$field];
+            if (min($f['x'] + $f['width'], $item['x'] + $item['width']) - max($f['x'], $item['x']) <= 1e-6 || $item['y'] < $f['y'] + $f['height'] - 1e-6) {
+                return null;
+            }
+            $to = self::nextFieldBelow($layout, $field, $bottom, $innerW, $innerH);
+            return $to === null ? null : $to - $pad;
+        };
+
+        $warning = $layout['prop65_warning'] ?? null;
+        if ($prop65Text === '') {
+            unset($layout['prop65_warning']);   // prints nothing: its space is free
+        } elseif ($prints($warning) && ($to = $reach('prop65_warning', $layout)) !== null) {
+            $size = max(6.0, isset($warning['font_size']) && (float) $warning['font_size'] > 0 ? (float) $warning['font_size'] : $defaultFont);
+            $height = $this->prop65Height(($warning['width'] / 100) * $innerW, $size, $prop65Text, !empty($warning['small_symbol'])) / $innerH * 100;
+            $y = max((float) $warning['y'], $to - $height);
+            $layout['prop65_warning'] = ['y' => $y, 'height' => max($warning['y'] + $warning['height'], $to) - $y] + $warning;
+        }
+
+        // The lower of two stacked old fields first: the upper one ends at it.
+        foreach ($prints($layout['statements'] ?? null) ? ['statements'] : ['precautionary_statements', 'hazard_statements'] as $field) {
+            if ($prints($layout[$field] ?? null) && ($to = $reach($field, $layout)) !== null) {
+                $layout[$field]['height'] = max((float) $layout[$field]['height'], $to - $layout[$field]['y']);
+            }
+        }
+        return $layout;
+    }
+
+    /**
      * How far below the top of its field a Prop 65 warning ends (mm), text
      * and pictogram, printed by renderProp65Warning() $w mm wide at $size pt:
      * the same HTML written on a page of its own.
      */
-    private function prop65Height(float $w, float $size, string $prop65Text): float
+    private function prop65Height(float $w, float $size, string $prop65Text, bool $smallSymbol = false): float
     {
         $pdf = new \TCPDF('P', 'mm', 'LETTER', true, 'UTF-8', false);
         $pdf->setPrintHeader(false);
@@ -1305,7 +1440,7 @@ class LabelPDFService
         $pdf->SetMargins(0, 0, 0);
         $pdf->SetAutoPageBreak(false, 0);
         $pdf->AddPage();
-        $picto = PictogramHelper::pdfImage('PROP65') !== '' ? self::prop65PictogramSize($size) : 0.0;
+        $picto = PictogramHelper::pdfImage('PROP65') !== '' ? self::prop65PictogramSize($size, $smallSymbol) : 0.0;
         $textX = self::PROP65_PAD + ($picto > 0 ? $picto + self::PROP65_GAP : 0.0);
         $pdf->SetFont('helvetica', '', $size);
         $pdf->writeHTMLCell($w - self::PROP65_PAD - $textX, 0, $textX, self::PROP65_PAD, self::prop65Html($prop65Text, $size), 0, 1, false, true, 'L', true);
@@ -1548,7 +1683,7 @@ class LabelPDFService
         $pdf->SetLineWidth(0.2);
     }
 
-    private function renderProp65Warning(\TCPDF $pdf, float $x, float $y, float $w, float $h, float $baseFontSize, string $prop65Text): void
+    private function renderProp65Warning(\TCPDF $pdf, float $x, float $y, float $w, float $h, float $baseFontSize, string $prop65Text, bool $smallSymbol = false): void
     {
         $innerPad = self::PROP65_PAD;
         $ix = $x + $innerPad;
@@ -1558,7 +1693,7 @@ class LabelPDFService
 
         // Prop 65 warning pictogram + bold "WARNING:" header (minimum 6pt font per CA regulation)
         $fontSize = max(6.0, $baseFontSize);
-        $pictoSize = self::prop65PictogramSize($fontSize);
+        $pictoSize = self::prop65PictogramSize($fontSize, $smallSymbol);
 
         $prop65Png = PictogramHelper::pdfImage('PROP65');
         $textOffsetX = 0.0;
@@ -1579,10 +1714,14 @@ class LabelPDFService
         $pdf->writeHTMLCell($textW, $textH, $textX, $iy, self::prop65Html($prop65Text, $fontSize), 0, 0, false, true, 'L', true);
     }
 
-    /** Side (mm) of the Prop 65 pictogram beside text of $size pt. */
-    private static function prop65PictogramSize(float $size): float
+    /**
+     * Side (mm) of the Prop 65 pictogram beside text of $size pt; the small
+     * one is a line of that text high (California, 27 CCR 25603: no smaller
+     * than the height of the word "WARNING").
+     */
+    private static function prop65PictogramSize(float $size, bool $small = false): float
     {
-        return $size * 0.5 * 1.8;
+        return $small ? $size * 1.25 * 25.4 / 72 : $size * 0.5 * 1.8;
     }
 
     /** The warning as HTML, so "WARNING:" stays bold inline with the regular body text. */

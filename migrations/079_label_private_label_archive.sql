@@ -14,7 +14,8 @@
 -- 2. OL835 gets the 'private_label_item' field: the customer's item code and
 --    description, printed on private label labels only. It goes in the strip
 --    under the Prop 65 warning (82% to 100% of the height), which is empty on
---    the stock layout. Only when the template has no such field and no field
+--    the stock layout; our own labels use that space for the statements and
+--    the Prop 65 warning (LabelPDFService::fillLabelHeight()). Only when the template has no such field and no field
 --    reaches into that strip: a layout changed in the editor is never
 --    printed over (GHS Labels then says to add the field on Label Templates).
 --

@@ -847,10 +847,10 @@ Owner, 2026-12-23: "I want by default there to be no manufacturer listed on the 
 1. - [ ] `update.sh` applies migration 079 ("Applying 079_label_private_label_archive").
 2. - [ ] Label Templates → **Set as Default** on **OL835**, then **Archive** on each of the others. They move to the **Archived** list at the bottom; GHS Labels offers OL835 only. **Restore** one and archive it again to see it come back.
 3. - [ ] Label Templates → OL835 → **Edit**: the **Private Label Item** box is in the bottom strip. If it is not there (the layout had been changed so the strip was taken), drag Private Label Item onto the label and save.
-4. - [ ] GHS Labels → a product with a private label item, OL835 → the **Private Label Item** list shows it. Print it with Manufacturer **None**: "ITEM: code — description" at the bottom, the lot number without our code, no manufacturer. Print it again with the item's manufacturer: name, address and phone at the top right.
-5. - [ ] The same product with **None: our own label**: our code after the lot number, no ITEM line, and no manufacturer unless one is picked.
+4. - [ ] GHS Labels → a product with a private label item, OL835 → **Private Label Manufacturer** lists its customers; pick one, then the **Private Label Item**. Print it with Manufacturer on Label **None**: "ITEM: code — description" at the bottom, the lot number without our code, no manufacturer. Print it again with the item's manufacturer: name, address and phone at the top right.
+5. - [ ] The same product with Private Label Manufacturer **None**: our code after the lot number, no ITEM line, and no manufacturer unless one is picked. The statements use the space down to the bottom of the label, or down to the Prop 65 warning at the bottom when the product has one; the private label shows the same warning above the item line.
 6. - [ ] Color Block lists No Color, Yellow, Red, Blue, Black, Green, Orange, Brown, Purple/Violet, White, Silver, Gold. No Color prints no box. Print one label in each colour on the label printer and check that Silver, Gold, Orange and Yellow are easy to tell apart.
-7. - [ ] OL835 with **Mexico / South America (Spanish)** ticked: Private Label Item, Manufacturer and Color Block hide; the label is as before.
+7. - [ ] OL835 with **Mexico / South America (Spanish)** ticked: Private Label Manufacturer and Item, Manufacturer on Label and Color Block hide; the label is as before.
 8. - [ ] Tests end "0 failures": `php /var/www/sds-system/tests/Services/PrivateLabelGhsLabelTest.php` (no database); `sudo -u www-data php /var/www/sds-system/tests/Services/PrivateLabelGhsLabelLiveTest.php` (rolled back, safe on the live database).
 
 ### 3.9 Finish

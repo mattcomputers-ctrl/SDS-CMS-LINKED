@@ -282,6 +282,8 @@ class LabelController
         $manufacturerPick = trim((string) ($_POST['manufacturer_id'] ?? ''));
         // A private label item of the product (PrivateLabelItem id), or 0: our own label.
         $privateLabelId  = (int) ($_POST['private_label_item_id'] ?? 0);
+        // Whose item (owner, 2026-12-24: the product, then the private label manufacturer, then the item).
+        $privateLabelMfgId = (int) ($_POST['private_label_manufacturer_id'] ?? 0);
 
         // Product-identification color block. Validate against the known
         // options; anything unexpected falls back to 'none' (outline only).
@@ -305,9 +307,14 @@ class LabelController
 
         // A private label of the product: one of the choices the page lists.
         $privateLabelItem = null;
+        if ($privateLabelMfgId > 0 && $privateLabelId <= 0) {
+            // Never our own label by mistake.
+            $_SESSION['_flash']['error'] = 'Pick the private label item too, or set Private Label Manufacturer to None for our own label.';
+            redirect('/labels');
+        }
         if ($privateLabelId > 0) {
             foreach (self::privateLabelItemsOf($finishedGoodId, $resaleCode, $rawMaterialOnly) as $item) {
-                if ((int) $item['id'] === $privateLabelId) {
+                if ((int) $item['id'] === $privateLabelId && ($privateLabelMfgId <= 0 || (int) $item['manufacturer_id'] === $privateLabelMfgId)) {
                     $privateLabelItem = $item;
                     break;
                 }

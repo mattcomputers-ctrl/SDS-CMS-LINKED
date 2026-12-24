@@ -39,13 +39,24 @@
             </small>
         </div>
 
-        <?php /* Private label (owner, 2026-12-23): the product's active private label items; loaded from /labels/private-label-items when the product changes. */ ?>
-        <div class="form-group" id="privateLabelGroup">
-            <label for="private_label_item_id">Private Label Item</label>
-            <select name="private_label_item_id" id="private_label_item_id" class="input" disabled>
-                <option value="">Select a product first</option>
-            </select>
-            <small class="text-muted" id="privateLabelNote">Pick one to print the customer's item code and description instead of our code.</small>
+        <?php /* Private label (owner, 2026-12-23/24): product, then the private label manufacturer (if any), then the item; both lists come from /labels/private-label-items when the product changes. */ ?>
+        <div id="privateLabelGroup">
+            <div class="form-row" style="display: flex; gap: 0.75rem; flex-wrap: wrap;">
+                <div class="form-group" style="flex: 1 1 240px;">
+                    <label for="private_label_manufacturer_id">Private Label Manufacturer</label>
+                    <select name="private_label_manufacturer_id" id="private_label_manufacturer_id" class="input" autocomplete="off" disabled>
+                        <option value="">Select a product first</option>
+                    </select>
+                    <small class="text-muted">For a private label only. None prints our own label.</small>
+                </div>
+                <div class="form-group" style="flex: 1 1 280px;">
+                    <label for="private_label_item_id">Private Label Item</label>
+                    <select name="private_label_item_id" id="private_label_item_id" class="input" autocomplete="off" disabled>
+                        <option value="">&mdash;</option>
+                    </select>
+                    <small class="text-muted">Prints this item code and description instead of our code.</small>
+                </div>
+            </div>
         </div>
 
         <div class="form-row" style="display: flex; gap: 0.75rem; flex-wrap: wrap;">
@@ -335,37 +346,55 @@ document.addEventListener('DOMContentLoaded', function() {
 
     updateTotalUnits();
 
-    // ── Private label item ─────────────────────────────────────────────
-    // The choices follow the product. With an item picked, the only
-    // manufacturers left to pick are us and the item's own (the server
-    // checks both again).
+    // ── Private label: product, manufacturer, item ─────────────────────
+    // The manufacturers are those with an item of the product, the items
+    // those of the manufacturer picked; the only item is picked at once.
+    // With a manufacturer picked, "Manufacturer on Label" offers us and
+    // them only (the server checks it all again).
+    var plMfgSelect = document.getElementById('private_label_manufacturer_id');
     var plSelect = document.getElementById('private_label_item_id');
-    var plNote = document.getElementById('privateLabelNote');
-    var plNoteText = plNote ? plNote.textContent : '';
     var mfgSelect = document.getElementById('manufacturer_id');
     var plRequest = 0;
-    var plLoaded = false;   // the list is the product's and has items
-    var plMfg = '';         // the manufacturer of the item picked
+    var plItems = [];       // the product's items
+    var plOff = false;      // the Spanish label is on: no private label
+    var plMfg = '';         // the private label manufacturer picked
 
     function setPlOptions(text, items) {
-        plSelect.innerHTML = '';
-        plSelect.add(new Option(text, ''));
-        (items || []).forEach(function(it) {
-            var o = new Option(it.manufacturer + ': ' + it.code + (it.description ? ' \u2014 ' + it.description : ''), it.id);
-            o.setAttribute('data-manufacturer-id', it.manufacturer_id);
-            plSelect.add(o);
+        plItems = items || [];
+        plMfgSelect.innerHTML = '';
+        plMfgSelect.add(new Option(text, ''));
+        var seen = {};
+        plItems.forEach(function(it) {
+            if (seen[it.manufacturer_id]) return;
+            seen[it.manufacturer_id] = true;
+            plMfgSelect.add(new Option(it.manufacturer, it.manufacturer_id));
         });
-        plLoaded = !!(items && items.length);
-        plSelect.disabled = !plLoaded;
-        if (plNote) plNote.style.display = plLoaded ? '' : 'none';
+        fillPlItems();
+    }
+    function fillPlItems() {
+        var own = plMfgSelect.value;
+        var mine = plItems.filter(function(it) { return String(it.manufacturer_id) === own; });
+        plSelect.innerHTML = '';
+        if (mine.length !== 1) {
+            plSelect.add(new Option(own ? 'Select the item' : (plItems.length ? 'Select the manufacturer first' : '\u2014'), ''));
+        }
+        mine.forEach(function(it) {
+            plSelect.add(new Option(it.code + (it.description ? ' \u2014 ' + it.description : ''), it.id));
+        });
+        enablePl();
         syncManufacturers();
     }
+    // A disabled list is not posted; the item is a must once a manufacturer is picked.
+    function enablePl() {
+        plMfgSelect.disabled = plOff || !plItems.length;
+        plSelect.disabled = plOff || !plMfgSelect.value;
+        plSelect.required = !plSelect.disabled;
+    }
     function syncManufacturers() {
-        if (!mfgSelect || !plSelect) return;
-        var opt = plSelect.options[plSelect.selectedIndex];
-        var own = plSelect.value && opt ? opt.getAttribute('data-manufacturer-id') : '';
-        // An item dropped (None, or another product): its customer's name goes
-        // too, or it would print on the next label of our own.
+        if (!mfgSelect) return;
+        var own = plMfgSelect.value;
+        // A customer dropped (None, or another product): the name goes from
+        // the label too, or it would print on the next label of our own.
         if (plMfg && plMfg !== own && mfgSelect.value === plMfg) mfgSelect.value = '';
         plMfg = own;
         Array.prototype.forEach.call(mfgSelect.options, function(o) {
@@ -375,7 +404,6 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
     function loadPrivateLabels() {
-        if (!plSelect) return;
         var req = ++plRequest;
         if (!fgIdInput.value && !resaleInput.value) {
             setPlOptions('Select a product first');
@@ -388,22 +416,21 @@ document.addEventListener('DOMContentLoaded', function() {
             .then(function(d) {
                 if (req !== plRequest) return;
                 if (!d.ok) { setPlOptions(d.message || 'Could not load the private label items'); return; }
-                setPlOptions(d.items.length ? 'None: our own label' : 'This product has no private label items', d.items);
-                applySpanish();   // stays off while the Spanish label is on
+                setPlOptions(d.items.length ? 'None (our own label)' : 'None for this product', d.items);
             })
             .catch(function() {
                 if (req === plRequest) setPlOptions('Could not load the private label items. Pick the product again.');
             });
     }
-    if (plSelect) plSelect.addEventListener('change', syncManufacturers);
+    plMfgSelect.addEventListener('change', fillPlItems);
     if (productSelect) productSelect.addEventListener('change', loadPrivateLabels);
 
     // ── Mexico / South America (Spanish) label ─────────────────────────
     // The box shows only while an OL835 template is picked. Ticked: the
     // three lists show (their fields are posted only then: a disabled
     // field is not sent), the unit list keeps the weight units, the
-    // Manufacturer and Private Label Item fields hide (no company block and
-    // no private label on that label), the Color Block hides and is not posted (no colour block on
+    // Manufacturer and private label fields hide (no company block and no
+    // private label on that label), the Color Block hides and is not posted (no colour block on
     // that label, owner 2026-12-18), and the Product code list is asked for
     // again whenever the product changes. Unticked, the form is as it
     // always was.
@@ -477,7 +504,7 @@ document.addEventListener('DOMContentLoaded', function() {
         if (esFields) esFields.style.display = on ? '' : 'none';
         setFieldsDisabled(esFields, !on);
         if (mfgGroup) { mfgGroup.style.display = on ? 'none' : ''; setFieldsDisabled(mfgGroup, on); }
-        if (plGroup) { plGroup.style.display = on ? 'none' : ''; setFieldsDisabled(plGroup, on || !plLoaded); }
+        if (plGroup) { plGroup.style.display = on ? 'none' : ''; plOff = on; enablePl(); }
         if (colorGroup) { colorGroup.style.display = on ? 'none' : ''; setFieldsDisabled(colorGroup, on); }
         if (unitSelect) {
             if (on && !unitsFiltered && esWeightUnits.length > 0) {

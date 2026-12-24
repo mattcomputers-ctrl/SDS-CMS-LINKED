@@ -189,10 +189,122 @@ $shape = static function (string $pdf): array {
     $d = PdfText::fromString($pdf);
     return [array_map(static fn(array $r): array => [$r['text'], round($r['x'], 3), round($r['y'], 3), round($r['size'], 3)], $d->runs()), $d->rects(), $d->borders(), $d->segments()];
 };
-check($shape($make($tpl, null, 6, false, 'yellow')) === $shape($make($ol835(), null, 6, false, 'yellow')), 'the private label field changes nothing on our own labels: same text, places, lines and blocks');
-check($shape($make($tpl, null, 6, false, 'yellow', $p65(14))) === $shape($make($ol835(), null, 6, false, 'yellow', $p65(14))), 'the same with a long Prop 65 warning (it keeps its size and runs into the empty strip, as before)');
+// Nothing but the statements and the Prop 65 warning differs from the template without the field.
+$rest = static function (string $pdf) use ($shape): array {
+    $s = $shape($pdf);
+    $s[0] = array_values(array_filter($s[0], static fn(array $r): bool => fmod($r[2] - 17.4625, 41.275) < 1 + 0.145 * 36.1 || ($r[1] < 31.75 + 1 + 0.225 * 150.4 && !str_contains($r[0], 'WARNING:'))));
+    return $s;
+};
+check($rest($make($tpl, null, 6, false, 'yellow')) === $rest($make($ol835(), null, 6, false, 'yellow')) && count($rest($make($tpl, null, 6, false, 'yellow'))[0]) >= 24,
+    'the private label field changes nothing else on our own labels: lot, net weight, colour, manufacturer, signal word, lines');
 $own = PdfText::fromString($make($tpl, null))->text(1);
 check(str_contains($own, $lot . 'ZQ7731') && !str_contains($own, 'ITEM:'), 'our code still follows the lot number', $own);
+
+echo "\nc2. The whole label (owner, 2026-12-24)\n";
+$danger = SdsFixture::danger($data);
+$heavy = $danger;
+foreach ([['P201', 'Obtain special instructions before use'], ['P202', 'Do not handle until all safety precautions have been read and understood'], ['P233', 'Keep container tightly closed'],
+    ['P240', 'Ground and bond container and receiving equipment'], ['P241', 'Use explosion-proof electrical/ventilating/lighting equipment'], ['P242', 'Use non-sparking tools'],
+    ['P243', 'Take action to prevent static discharges'], ['P308+P313', 'IF exposed or concerned: Get medical advice/attention'], ['P310', 'Immediately call a POISON CENTER/doctor'],
+    ['P370+P378', 'In case of fire: Use dry sand, dry chemical or alcohol-resistant foam to extinguish'], ['P391', 'Collect spillage'], ['P403+P235', 'Store in a well-ventilated place. Keep cool'],
+    ['P405', 'Store locked up']] as [$c, $x]) {
+    $heavy['sections'][2]['p_statements'][] = ['code' => $c, 'text' => $x];
+}
+/** Of label 1: statement text and size, where it and the warning end (mm above the label's bottom edge), the warning's top, size and symbol. */
+$measure = static function (string $pdf) use ($words): array {
+    $x = PdfText::fromString($pdf);
+    $low = static fn(array $r): float => 17.4625 + 38.1 - $r['y'] - 0.225 * $r['size'] / PdfText::PT_PER_MM;
+    $runs = array_values(array_filter($x->runs(1), static fn(array $r): bool => !$r['invisible'] && trim($r['text']) !== '' && $r['y'] > 17.4625 + 1 + 0.15 * 36.1));
+    $line = 17.4625 + 38.1;
+    foreach ($runs as $r) {
+        if (trim($r['text']) === 'ITEM:') {
+            $line = max(array_map(static fn(array $s): float => abs($s['y1'] - $s['y2']) < 0.001 && abs($s['x2'] - $s['x1']) > 150 ? $s['y1'] : 0.0, $x->segments(1)));
+        }
+    }
+    $runs = array_values(array_filter($runs, static fn(array $r): bool => $r['y'] < $line));
+    $head = array_values(array_filter($runs, static fn(array $r): bool => trim($r['text']) === 'WARNING:'))[0] ?? null;
+    $warning = $head === null ? [] : array_values(array_filter($runs, static fn(array $r): bool => $r['y'] > $head['y'] - 0.05));
+    $st = array_values(array_filter($runs, static fn(array $r): bool => ($head === null || $r['y'] < $head['y'] - 0.05) && $r['x'] > 31.75 + 1 + 0.23 * 150.4));
+    return ['text' => $words($st), 'size' => round(min(array_column($st, 'size')), 2), 'end' => min(array_map($low, $st)), 'line' => 17.4625 + 38.1 - $line,
+        'warning' => $words($warning), 'warningSize' => $warning === [] ? 0.0 : round(min(array_column($warning, 'size')), 2), 'warningEnd' => $warning === [] ? null : min(array_map($low, $warning)),
+        'warningTop' => $head === null ? null : 17.4625 + 38.1 - $head['y'] + 0.8 * $head['size'] / PdfText::PT_PER_MM];
+};
+$full = static fn(array $d, int $n): array => $n > 0 ? ['prop65_result' => $p65($n)['prop65_result']] + $d : $d;
+$bad = [];
+$m = [];
+foreach (['light' => $data, 'danger' => $danger, 'heavy' => $heavy] as $k => $d) {
+    foreach ([0, 1, 4, 10, 18] as $n) {
+        $before = $measure($make($ol835(), null, 1, true, 'none', $full($d, $n)));
+        foreach (['own' => null, 'pl' => $item] as $v => $pl) {
+            $m[$k][$n][$v] = $now = $measure($make($tpl, $pl, 1, true, 'none', $full($d, $n)));
+            $why = [];
+            // Never fewer statements, nor smaller print for the same ones.
+            if (!str_contains($now['text'], 'See SDS') ? false : (!str_contains($before['text'], 'See SDS') || strlen($now['text']) < strlen($before['text']))) {
+                $why[] = 'fewer statements than before';
+            }
+            if ($now['text'] === $before['text'] && $now['size'] < $before['size']) {
+                $why[] = 'smaller print than before';
+            }
+            if ($now['size'] < 5.99 || $now['end'] < $now['line'] + ($v === 'own' ? 1 : 0)) {
+                $why[] = 'statements past the end of their space';
+            }
+            if ($n === 0 ? $now['warning'] !== '' : ($now['warning'] === '' || $now['warning'] !== $before['warning'] || substr_count($now['warning'], 'P65Warnings.ca.gov') !== 1)) {
+                $why[] = 'the warning is not all there';
+            }
+            if ($n > 0 && ($now['warningSize'] < 5.99 || $now['warningEnd'] < $now['line'] + ($v === 'own' ? 1 : 0) || $now['end'] < $now['warningTop'])) {
+                $why[] = 'the warning runs off the label, into the item line or over the statements';
+            }
+            if ($why !== []) {
+                $bad["{$k}, {$n} chemicals, {$v}"] = [$why, $now, $before];
+            }
+        }
+    }
+}
+check($bad === [], 'with 0 to 18 Prop 65 chemicals, our own label and a private label: at least the statements printed before, none smaller; the whole warning, 6 pt or larger, below them and above the item line or the label\'s edge', $bad);
+check($m['light'][0]['own']['size'] == 7.0 && $m['light'][1]['own']['size'] == 7.0 && $measure($make($ol835(), null))['size'] < 6.5, 'our own label: the usual statements at the full 7 pt, with or without a warning (6 pt before)', [$m['light'][0]['own']['size'], $m['light'][1]['own']['size']]);
+check($m['heavy'][0]['own']['end'] < 0.12 * 36.1 && $m['heavy'][0]['own']['end'] >= 1 && !str_contains($m['heavy'][0]['own']['text'], 'See SDS'), 'our own label, no warning: many statements run to the bottom of the label, all of them', $m['heavy'][0]['own']);
+check($m['light'][1]['own']['warningEnd'] < 0.2 * 36.1 && $m['light'][1]['pl']['warning'] === $m['light'][1]['own']['warning'], 'the warning is at the bottom of our own label, and the same warning is on the private label', [$m['light'][1]['own'], $m['light'][1]['pl']]);
+check(strlen($m['heavy'][0]['pl']['text']) > strlen($m['heavy'][1]['pl']['text']) && strlen($m['heavy'][0]['own']['text']) > strlen($m['heavy'][0]['pl']['text']), 'without a warning the statements get its space; only a private label gives up the item\'s space');
+$symbol = static function (string $pdf): float {   // side of the image left of the warning, mm
+    $raw = '';
+    preg_match_all('/stream\r?\n(.*?)\r?\nendstream/s', $pdf, $sm);
+    foreach ($sm[1] as $s) {
+        $raw .= (string) @gzuncompress($s) . "\n";
+    }
+    preg_match_all('/([\d.]+) 0(?:\.0+)? 0(?:\.0+)? ([\d.]+) ([\d.]+) ([\d.]+) cm\s*\/\w+ Do/', $raw, $im, PREG_SET_ORDER);
+    $left = array_filter($im, static fn(array $i): bool => abs((float) $i[3] / PdfText::PT_PER_MM - (31.75 + 1 + 0.8)) < 0.1);
+    return $left === [] ? 0.0 : (float) array_values($left)[0][1] / PdfText::PT_PER_MM;
+};
+$sizes = [$symbol($make($tpl, null, 1, true, 'none', $full($data, 1))), $symbol($make($tpl, $item, 1, true, 'none', $full($danger, 1)))];
+check(abs($sizes[0] - 6.3) < 0.02 && abs($sizes[1] - 7 * 1.25 * 25.4 / 72) < 0.02 && !str_contains($m['danger'][1]['pl']['text'], 'See SDS'), 'the Prop 65 symbol keeps its size, except where one line high lets more statements print', $sizes);
+$busy = $ol835('"private_label_item":{"x":0,"y":82,"width":100,"height":18,"font_size":10},"extra":{"x":60,"y":60,"width":20,"height":10}');
+check($measure($make($busy, null))['end'] > 0.40 * 36.1 + 1, 'the statements do not grow over another field below them');
+// Review 2026-12-24: the lot row's line crosses the whole label, so nothing grows into it, wherever the lot field is.
+$cross = static function (string $pdf): array {   // text runs a full-width line runs through
+    $x = PdfText::fromString($pdf);
+    $lines = array_filter($x->segments(1), static fn(array $s): bool => abs($s['y1'] - $s['y2']) < 0.001 && abs($s['x2'] - $s['x1']) > 60);
+    $hit = [];
+    foreach ($x->runs(1) as $r) {
+        foreach ($lines as $l) {
+            if (!$r['invisible'] && trim($r['text']) !== '' && $l['y1'] < $r['y'] - 0.05 && $l['y1'] > $r['y'] - 0.6 * $r['size'] / PdfText::PT_PER_MM && $r['x'] < max($l['x1'], $l['x2']) && $r['x2'] > min($l['x1'], $l['x2'])) {
+                $hit[] = trim($r['text']);
+            }
+        }
+    }
+    return $hit;
+};
+$lay = static fn(array $f): array => ['field_layout' => json_encode(array_map(static fn(array $a): array => array_combine(['x', 'y', 'width', 'height'], $a), $f) + ['private_label_item' => ['x' => 0, 'y' => 82, 'width' => 100, 'height' => 18, 'font_size' => 10]])] + $ol835();
+$lotLow = $lay(['lot_item_code' => [0, 66, 12, 15], 'net_weight' => [0, 0, 40, 14], 'signal_word' => [0, 15, 12, 8], 'pictograms' => [0, 23, 12, 40], 'statements' => [13, 15, 87, 43], 'prop65_warning' => [13, 59, 87, 22]]);
+$netLow = $lay(['lot_item_code' => [0, 0, 40, 14], 'net_weight' => [80, 60, 20, 14], 'signal_word' => [0, 15, 22, 8], 'pictograms' => [0, 23, 22, 35], 'statements' => [23, 15, 56, 43], 'prop65_warning' => [0, 59, 79, 22]]);
+$hits = [$cross($make($lotLow, null, 1, true, 'none', $heavy)), array_filter($cross($make($netLow, $item, 1, true, 'none', $full($data, 1))), static fn(string $t): bool => !str_contains($t, 'NET') && !str_contains($t, '5 LBS'))];
+check($hits === [[], []], 'a lot number or net weight field lower down: its line is not run through by the statements or the warning', $hits);
+$between = $ol835('"private_label_item":{"x":0,"y":91,"width":100,"height":9,"font_size":8}');
+$between['field_layout'] = str_replace('"supplier_info":{"x":58,"y":0,"width":42,"height":14,', '"supplier_info":{"x":0,"y":81,"width":100,"height":10,', $between['field_layout']);
+$sizes = array_map(static fn(int $n): float => round(array_values(array_filter(PdfText::fromString($make($between, null, 1, false, 'none', $full($data, $n)))->runs(1),
+    static fn(array $r): bool => trim($r['text']) === 'WARNING:'))[0]['size'], 2), [1, 14]);
+check($sizes[0] == 7.0 && $sizes[1] < 7.0 && $sizes[1] >= 5.99, 'a field between the warning and the bottom: a long warning is set smaller to stay above it', $sizes);
+$side = $ol835('"private_label_item":{"x":0,"y":60,"width":22,"height":40,"font_size":8}');
+check($shape($make($side, null)) === $shape($make($ol835(), null)), 'a private label field that is not under them: the label prints as laid out');
 
 echo "\nd. Manufacturer\n";
 $d2 = $data;
@@ -246,8 +358,10 @@ echo "\ng. Source\n";
 $src = static fn(string $f): string => str_replace("\r\n", "\n", (string) file_get_contents($basePath . '/' . $f));
 $view = $src('src/Views/labels/index.php');
 check(!str_contains($view, 'name="private_label"') && !str_contains($view, 'Private Label?'), 'page: the old Private Label? tick box is gone');
-check(str_contains($view, 'name="private_label_item_id"') && strpos($view, 'id="product_search"') < strpos($view, 'id="private_label_item_id"') && strpos($view, 'id="private_label_item_id"') < strpos($view, 'id="lot_number"'),
-    'page: Private Label Item right after Product');
+check(str_contains($view, 'name="private_label_item_id"') && strpos($view, 'id="product_search"') < strpos($view, 'id="private_label_manufacturer_id"')
+    && strpos($view, 'id="private_label_manufacturer_id"') < strpos($view, 'id="private_label_item_id"') && strpos($view, 'id="private_label_item_id"') < strpos($view, 'id="lot_number"'),
+    'page: Product, then Private Label Manufacturer, then Private Label Item (owner, 2026-12-24)');
+check(str_contains($view, 'plSelect.required = !plSelect.disabled;') && str_contains($view, "return String(it.manufacturer_id) === own;"), 'page: the items of the manufacturer picked, and one must be picked');
 $mfgAt = (int) strpos($view, 'id="manufacturer_id"');
 check(preg_match('/id="manufacturer_id" class="input" autocomplete="off">\s*<option value="">None<\/option>\s*<option value="company"><\?= e\(\$companyName\) \?><\/option>\s*<\?php foreach \(\$manufacturers/', $view) === 1, 'page: manufacturer None (first, so the default), our company, then the private label manufacturers', substr($view, $mfgAt, 300));
 $ctl = $src('src/Controllers/LabelController.php');
@@ -256,6 +370,9 @@ check(str_contains($gen, 'self::privateLabelItemsOf($finishedGoodId, $resaleCode
     && str_contains($gen, "(int) \$manufacturer['id'] !== (int) \$privateLabelItem['manufacturer_id']") && str_contains($gen, "\$manufacturerPick === '', \$colorCode, \$identity)"),
     'generate(): the item must be one of the product\'s; raw-material items gated as their SDS; no other customer\'s manufacturer; none by default');
 check(!str_contains($ctl, "\$_POST['private_label']"), 'generate(): the old tick box is not read');
+$noItem = strpos($gen, 'if ($privateLabelMfgId > 0 && $privateLabelId <= 0) {');
+check($noItem !== false && $noItem < strpos($gen, 'if ($privateLabelId > 0) {') && str_contains($gen, "(int) \$item['manufacturer_id'] === \$privateLabelMfgId"),
+    'generate(): a private label manufacturer without an item, or with another one\'s item, prints nothing');
 check(str_contains($gen, "if (\$privateLabelItem !== null && (int) \$manufacturer['id'] !== (int) \$privateLabelItem['manufacturer_id']) {")
     && str_contains($gen, 'if ($template !== null && LabelTemplate::isArchived($template)) {') && str_contains($gen, "(\$identity !== null ? sds_file_code(\$identity['code']) : \$productCode) . '_label_'"),
     'generate(): refuses another customer\'s manufacturer and an archived template; the file is named after the customer\'s code');

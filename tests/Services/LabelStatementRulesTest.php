@@ -1729,7 +1729,7 @@ check($warn !== [] && $isBold($warn[0]) && abs($warn[0]['size'] - 7.0) < 0.01 &&
     'S7: Prop 65 block printed as before: bold "WARNING:", the body in regular Helvetica at its size (font set before writeHTMLCell())',
     [$warn[0]['font'] ?? null, $warn[0]['size'] ?? null, $body[0]['font'] ?? null, $body[0]['size'] ?? null]);
 $src = (string) file_get_contents($basePath . '/src/Services/LabelPDFService.php');
-check((bool) preg_match("/SetFont\\('helvetica', '', \\\$bodyFontSize\\);\\s*(?:\\/\\/[^\\n]*\\n\\s*)*\\\$pdf->SetXY\\(\\\$textX, \\\$iy\\);\\s*\\\$pdf->writeHTMLCell/", $src),
+check((bool) preg_match("/SetFont\\('helvetica', '', \\\$fontSize\\);\\s*(?:\\/\\/[^\\n]*\\n\\s*)*\\\$pdf->SetXY\\(\\\$textX, \\\$iy\\);\\s*\\\$pdf->writeHTMLCell/", $src),
     'S7: renderProp65Warning() sets the font right before writeHTMLCell()');
 $view = (string) file_get_contents($basePath . '/src/Views/labels/index.php');
 check(!str_contains($view, '(H-codes)') && !str_contains($view, '(P-codes)') && str_contains($view, 'Hazard Statements:') && str_contains($view, 'Precautionary Statements:')

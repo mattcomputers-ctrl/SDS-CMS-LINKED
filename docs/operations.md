@@ -91,6 +91,13 @@ sudo bash /var/www/sds-system/update.sh
   `label_product_types`). Deploy with `update.sh`. Until it runs, the box
   on GHS Labels says to run `update.sh` and English labels print as before.
   See "Mexico / South America labels (Spanish)".
+- Migration 079 (2026-12-24) adds `label_templates.archived_at` and gives
+  the OL835 template a Private Label Item field in its empty bottom strip
+  (not when a field of a changed layout reaches into it). It archives no
+  template. Deploy with `update.sh`. Until it runs, Label Templates has no
+  Archive button and private label labels need the field added by hand.
+  See "GHS labels: private label, manufacturer, colours, archived
+  templates".
 
 ---
 
@@ -1643,6 +1650,61 @@ production never change their fixtures.
 
 ---
 
+## GHS labels: private label, manufacturer, colours, archived templates
+
+Owner, 2026-12-23: "I want by default there to be no manufacturer listed on
+the label, but I want the option to add one from the dropdown. I also need
+the ability to make private label GHS labels that contain Private label Item
+Code and Description on the GHS label." English labels only: the Mexico /
+South America label is unchanged. SDSs are unchanged.
+
+- **Manufacturer on Label:** None (the default), our company, or a private
+  label manufacturer. The one picked prints its name, address and phone.
+  OSHA 29 CFR 1910.1200(f)(1) asks for the name, address and phone of the
+  manufacturer, importer or other responsible party on containers that
+  leave the workplace: pick one, or have it on another label of the
+  container.
+- **Private Label Item:** after a product is picked, the list shows its
+  active items of the private label registry (`GET
+  /labels/private-label-items`), by manufacturer and code. A raw material
+  lists the items of every pack size of its code. With an item picked:
+  - "ITEM: **code** — description" prints in the template's **Private Label
+    Item** field, as Section 1 of the item's SDS writes it. The text
+    shrinks to 6 pt and wraps to fit; a longer description is cut after a
+    whole word with "..." (logged). The code is never cut: a field too
+    small for it is refused.
+  - The lot line is the lot number alone. Our code is nowhere on the label,
+    in the PDF title or in the file name (`{item code}_label_{lot}.pdf`).
+  - The manufacturer can be None, our company or the item's own; another
+    customer's is refused.
+  - It is refused, with the reason, where the item's SDS is: its shared
+    alias now belongs to another product, hazard data is missing for one of
+    its CAS numbers (the "Missing Hazard Data Gate" setting), or, for an
+    item made from a raw material, the raw material is not reviewed or has
+    no composition. Our own labels have no missing-data gate, as before.
+  - A long Prop 65 warning (about 11 chemicals or more on OL835) is set
+    smaller, down to 6 pt, to stay above the item line; when that is not
+    enough the item line moves down.
+  - A template without the field is refused: add **Private Label Item** on
+    Label Templates. On our own labels the field prints nothing.
+- **Colours** (owner, 2026-12-24): Yellow, Red, Blue, Black, Green, Orange,
+  Brown, Purple/Violet, White, Silver, Gold (`LabelPDFService::
+  COLOR_BLOCK_RGB`). Magenta and Cyan are gone. **No Color** (the default)
+  prints no block: the empty box it printed before would read as White.
+- **Archived templates:** Label Templates → **Archive** (Full Access to
+  Label Templates). GHS Labels no longer offers the template; it is listed
+  under **Archived** with its layout, and **Restore** brings it back. The
+  last template in use cannot be archived, or deleted while others are
+  archived. Archiving the default makes the
+  first other one, by name, the default. Archiving OL835 turns the Mexico /
+  South America label off until it is restored.
+
+Tests: `php tests/Services/PrivateLabelGhsLabelTest.php` (no database) and
+the live test (rolled back, safe on the live database): `sudo -u www-data
+php /var/www/sds-system/tests/Services/PrivateLabelGhsLabelLiveTest.php`.
+
+---
+
 ## Mexico / South America labels (Spanish)
 
 Owner, 2026-12-17: "I also need to make GHS compliant labels that will meet
@@ -1653,7 +1715,8 @@ Mexico/South America."
   South America (Spanish)** shows under the template. Other templates do not
   have it. Unticked, the OL835 label prints in English as before. The box
   finds the template by its name: keep the name **OL835** on Label
-  Templates. If it is renamed, GHS Labels says so and the box is gone.
+  Templates. If it is renamed or archived, GHS Labels says so and the box
+  is gone.
 - **Resale items print too** (owner, 2026-12-18: "Allow them"): a raw
   material we buy in gets the Spanish label like our own products (HECHO
   EN: EUA, FECHA DE FABRICACIÓN from the lot number), from its resale SDS
@@ -1664,7 +1727,7 @@ Mexico/South America."
   code and its aliases, without the pack size (R1055-84 prints R1055; a
   resale item: the code its SDS prints, then its aliases). It changes with
   the product at the top. **Product type (PRODUCTO)** and **Importer
-  (IMPORTADOR)**. The unit list keeps the weight units. Private Label,
+  (IMPORTADOR)**. The unit list keeps the weight units. Private Label Item,
   Manufacturer and Color Block hide: the label has no company block and no
   colour box (owner, 2026-12-18: "Leave out the color box on the spanish
   label"). The colour is not sent while the box is ticked.
@@ -2149,7 +2212,11 @@ Make sure that the pack extensions are not showing up on the SDSs." And:
   print our own code." and links "Print the 2UG0188 label."
   (`LabelController::resolveLabelTarget()`; `/labels?code=UV49-9800` shows
   the same). A typed code is looked up as our own finished good first,
-  then as our own raw material, then as an alias. A shipping label (alias
+  then as our own raw material, then as an alias. There are two exceptions: a
+  private label item picked under Private Label Item (2026-12-23), where the
+  customer's code and description print and ours does not; and the Mexico /
+  South America label, whose CLAVE DEL PRODUCTO can be one of the product's
+  aliases. A shipping label (alias
   code with pack size, alias description) is a later, separate piece of
   work.
 - **What to tell customers if asked.** "The SDS covers the product, not the

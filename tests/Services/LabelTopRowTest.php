@@ -197,7 +197,7 @@ check(str_starts_with($shrank["side 50x25 R1055 '5 LBS'"], '6.00 pt, runs') && s
     'with no room between the lot text and its field\'s end (the 2" x 1" label) it runs on past its field into the free space before the colour block at 6 pt, and is set smaller only when that is not enough', $shrank);
 
 echo "\nb. Colour block and the divider line\n";
-/** The block of page 1: the rectangle at x $x, $w wide (filled for a colour, outlined for 'none'). */
+/** The block of page 1: the rectangle at x $x, $w wide (filled, with a black border). */
 $blockOf = static function (PdfText $doc, float $x, float $y, float $w): ?array {
     foreach (array_merge($doc->rects(1), $doc->borders(1)) as $r) {
         if (abs($r['x'] - $x) < 0.01 && abs($r['w'] - $w) < 0.01) {
@@ -231,7 +231,12 @@ foreach ($templates as $name => $tpl) {
     $bw = $cb['width'] / 100 * ($lw - 2);
     $bh = $cb['height'] / 100 * ($lh - 2);
     $lotLine = $ly + 1 + ($layout['lot_item_code']['y'] + $layout['lot_item_code']['height']) / 100 * ($lh - 2);
-    foreach (['yellow' => '1 kg', 'none' => '1 kg', 'cyan' => ''] as $colour => $nw) {
+    // No Color prints no block at all (2026-12-24; an empty box would read as White).
+    $none = PdfText::fromString((new LabelPDFService())->generateFromTemplate($data, $fg, $lotNo, $tpl, 1, '1 kg', false, 'none'));
+    if ($none->rects(1) !== [] || $none->borders(1) !== []) {
+        $bad["{$name} none"] = ['rects' => $none->rects(1), 'borders' => $none->borders(1)];
+    }
+    foreach (['yellow' => '1 kg', 'white' => '1 kg', 'blue' => ''] as $colour => $nw) {
         $doc = PdfText::fromString((new LabelPDFService())->generateFromTemplate($data, $fg, $lotNo, $tpl, 1, $nw, false, $colour));
         $key = "{$name} {$colour}" . ($nw === '' ? ' (no net weight)' : '');
         $block = $blockOf($doc, $bx, $by, $bw);
@@ -250,7 +255,7 @@ foreach ($templates as $name => $tpl) {
         }
     }
 }
-check($bad === [], 'on every stock template, with a colour, "none" and without a net weight, the block keeps its top, x and width and its bottom is on the divider line', $bad);
+check($bad === [], 'on every stock template, with a colour, white and without a net weight, the block keeps its top, x and width and its bottom is on the divider line; "none" draws no block', $bad);
 check(array_keys($shrunk) === ['OL575WR', 'OL800WX'], 'OL575WR and OL800WX blocks shrink (they ran 2-3 mm below the line); OL2097WR and OL835 already ended on it', array_keys($shrunk));
 
 // User templates: a block wholly below or above the line is unchanged; one

@@ -39,6 +39,15 @@
             </small>
         </div>
 
+        <?php /* Private label (owner, 2026-12-23): the product's active private label items; loaded from /labels/private-label-items when the product changes. */ ?>
+        <div class="form-group" id="privateLabelGroup">
+            <label for="private_label_item_id">Private Label Item</label>
+            <select name="private_label_item_id" id="private_label_item_id" class="input" disabled>
+                <option value="">Select a product first</option>
+            </select>
+            <small class="text-muted" id="privateLabelNote">Pick one to print the customer's item code and description instead of our code.</small>
+        </div>
+
         <div class="form-row" style="display: flex; gap: 0.75rem; flex-wrap: wrap;">
             <div class="form-group" style="flex: 0 0 140px;">
                 <label for="lot_number">Lot Number <span class="text-danger">*</span></label>
@@ -62,7 +71,12 @@
                     <?php endif; ?>
                 </select>
                 <small class="text-muted"><a href="/label-templates">Manage templates</a></small>
-                <?php if (empty($esTemplateIds) && !empty($templates)): ?>
+                <?php if (empty($esTemplateIds) && !empty($esArchived)): ?>
+                    <small class="text-muted" id="esTemplateMissing" style="display: block;">
+                        Mexico / South America (Spanish) labels print on <?= e(\SDS\Services\SpanishLabel::TEMPLATE_NAME) ?>, which is archived:
+                        restore it on <a href="/label-templates">Label Templates</a>.
+                    </small>
+                <?php elseif (empty($esTemplateIds) && !empty($templates)): ?>
                     <?php /* The Mexico / South America label finds the template named OL835 (SpanishLabel::isTemplate()): say so when none has that name. */ ?>
                     <small class="text-muted" id="esTemplateMissing" style="display: block;">
                         Mexico / South America (Spanish) labels print on the template named <?= e(\SDS\Services\SpanishLabel::TEMPLATE_NAME) ?>, and none has that name now:
@@ -163,30 +177,21 @@
                     <?php endforeach; ?>
                 </select>
             </div>
-            <small class="text-muted">A colored ID block printed on the label to help shipping and production identify the product. "No Color" prints a black outline only.</small>
+            <small class="text-muted">A colored ID block printed on the label to help shipping and production identify the product. "No Color" prints no block.</small>
         </div>
 
-        <?php if (!empty($manufacturers)): ?>
         <div class="form-group" id="manufacturerGroup" style="flex: 1 1 280px; max-width: 480px;">
             <label for="manufacturer_id">Manufacturer on Label</label>
-            <select name="manufacturer_id" id="manufacturer_id" class="input">
-                <option value=""><?= e($companyName) ?></option>
+            <select name="manufacturer_id" id="manufacturer_id" class="input" autocomplete="off">
+                <option value="">None</option>
+                <option value="company"><?= e($companyName) ?></option>
                 <?php foreach ($manufacturers as $mfg): ?>
                     <option value="<?= (int) $mfg['id'] ?>">
                         <?= e($mfg['name']) ?>
                     </option>
                 <?php endforeach; ?>
             </select>
-            <small class="text-muted">Select which manufacturer appears on the label</small>
-        </div>
-        <?php endif; ?>
-
-        <div class="form-group form-group-check" id="privateLabelGroup" style="flex: 0 0 auto;">
-            <label style="display: inline-flex; align-items: center; gap: 0.5rem; cursor: pointer;">
-                <input type="checkbox" name="private_label" id="private_label" value="1">
-                <span>Private Label?</span>
-            </label>
-            <small class="text-muted" style="display: block;">Hides manufacturer info from the label</small>
+            <small class="text-muted">Prints the name, address and phone. None unless you pick one.</small>
         </div>
         </div>
 
@@ -226,11 +231,11 @@
 <details class="card">
     <summary class="card-title">GHS label elements (reference)</summary>
     <ul>
-        <li><strong>Product Identifier</strong> — Product name and item code</li>
+        <li><strong>Product Identifier</strong> — Our item code, after the lot number. On a private label: the customer's item code and description in their own space, and the lot number alone</li>
         <li><strong>Signal Word</strong> — "DANGER" or "WARNING", in bold black</li>
         <li><strong>Hazard and Precautionary Statements</strong> — One combined statement area: "Hazard Statements:" and the hazard statements, then on the same line "Precautionary Statements:" and the precautionary statements (prevention, response, storage, disposal). Words only, no H- or P-codes; 6 pt or larger; as many as fit, with a note to see the SDS when some do not. A template has one Hazard &amp; Precautionary Statements field for them. An older template that still has separate hazard and precautionary fields (another field is in the way) fills them as one area, hazard field first. A product with no statements, no signal word and no pictograms prints "Hazard Statements: None required. Precautionary Statements: None required.", and when it is not classified, "Not classified as hazardous under OSHA 29 CFR 1910.1200." Not when its classification calls for statements (for example a hazard override that lists Skin Corrosion but no H-codes): the area then stays blank.</li>
         <li><strong>Pictograms</strong> — GHS hazard pictograms (red diamond symbols). A product with none prints "No GHS pictograms required." in their place. A classified product does not when its classification calls for a pictogram (for example a hazard override that lists Skin Corrosion but no pictogram) or uses a hazard class the system does not know, or when its hazard override has only a Signal Word (no Hazard Class and no H-Code).</li>
-        <li><strong>Supplier Identification</strong> — Company name, address, and phone number</li>
+        <li><strong>Supplier Identification</strong> — Company name, address, and phone number of the manufacturer picked under Manufacturer on Label. None is printed unless one is picked</li>
         <li><strong>Lot Number</strong> — Up to 12-digit production lot identifier</li>
     </ul>
 </details>
@@ -271,24 +276,15 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 
-    // Color block swatch preview
+    // Color block swatch preview: the block as it prints; dashed for no block.
     var colorSelect = document.getElementById('color_code');
     var colorSwatch = document.getElementById('colorSwatch');
-    var colorHex = {
-        none: null, yellow: '#FFDD00', magenta: '#EC008C', cyan: '#009EE0',
-        black: '#000000', brown: '#7B3F00', orange: '#F47920',
-        green: '#009245', purple: '#662D91'
-    };
+    var colorHex = <?= json_encode($colorHex) ?>;
     function updateSwatch() {
         if (!colorSelect || !colorSwatch) return;
         var hex = colorHex[colorSelect.value];
-        if (!hex) {
-            colorSwatch.style.background = '#fff';
-            colorSwatch.style.border = '2px solid #000';
-        } else {
-            colorSwatch.style.background = hex;
-            colorSwatch.style.border = '1px solid #999';
-        }
+        colorSwatch.style.background = hex || 'transparent';
+        colorSwatch.style.border = hex ? '2px solid #000' : '2px dashed #b5bcc4';
     }
     if (colorSelect) colorSelect.addEventListener('change', updateSwatch);
     updateSwatch();
@@ -339,12 +335,75 @@ document.addEventListener('DOMContentLoaded', function() {
 
     updateTotalUnits();
 
+    // ── Private label item ─────────────────────────────────────────────
+    // The choices follow the product. With an item picked, the only
+    // manufacturers left to pick are us and the item's own (the server
+    // checks both again).
+    var plSelect = document.getElementById('private_label_item_id');
+    var plNote = document.getElementById('privateLabelNote');
+    var plNoteText = plNote ? plNote.textContent : '';
+    var mfgSelect = document.getElementById('manufacturer_id');
+    var plRequest = 0;
+    var plLoaded = false;   // the list is the product's and has items
+    var plMfg = '';         // the manufacturer of the item picked
+
+    function setPlOptions(text, items) {
+        plSelect.innerHTML = '';
+        plSelect.add(new Option(text, ''));
+        (items || []).forEach(function(it) {
+            var o = new Option(it.manufacturer + ': ' + it.code + (it.description ? ' \u2014 ' + it.description : ''), it.id);
+            o.setAttribute('data-manufacturer-id', it.manufacturer_id);
+            plSelect.add(o);
+        });
+        plLoaded = !!(items && items.length);
+        plSelect.disabled = !plLoaded;
+        if (plNote) plNote.style.display = plLoaded ? '' : 'none';
+        syncManufacturers();
+    }
+    function syncManufacturers() {
+        if (!mfgSelect || !plSelect) return;
+        var opt = plSelect.options[plSelect.selectedIndex];
+        var own = plSelect.value && opt ? opt.getAttribute('data-manufacturer-id') : '';
+        // An item dropped (None, or another product): its customer's name goes
+        // too, or it would print on the next label of our own.
+        if (plMfg && plMfg !== own && mfgSelect.value === plMfg) mfgSelect.value = '';
+        plMfg = own;
+        Array.prototype.forEach.call(mfgSelect.options, function(o) {
+            var other = !!own && o.value !== '' && o.value !== 'company' && o.value !== own;
+            o.disabled = other;
+            if (other && o.selected) mfgSelect.value = '';
+        });
+    }
+    function loadPrivateLabels() {
+        if (!plSelect) return;
+        var req = ++plRequest;
+        if (!fgIdInput.value && !resaleInput.value) {
+            setPlOptions('Select a product first');
+            return;
+        }
+        setPlOptions('Loading…');
+        var q = 'finished_good_id=' + encodeURIComponent(fgIdInput.value) + '&resale_code=' + encodeURIComponent(resaleInput.value) + '&label_source=' + encodeURIComponent(sourceInput.value);
+        fetch('/labels/private-label-items?' + q, { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+            .then(function(r) { return r.json(); })
+            .then(function(d) {
+                if (req !== plRequest) return;
+                if (!d.ok) { setPlOptions(d.message || 'Could not load the private label items'); return; }
+                setPlOptions(d.items.length ? 'None: our own label' : 'This product has no private label items', d.items);
+                applySpanish();   // stays off while the Spanish label is on
+            })
+            .catch(function() {
+                if (req === plRequest) setPlOptions('Could not load the private label items. Pick the product again.');
+            });
+    }
+    if (plSelect) plSelect.addEventListener('change', syncManufacturers);
+    if (productSelect) productSelect.addEventListener('change', loadPrivateLabels);
+
     // ── Mexico / South America (Spanish) label ─────────────────────────
     // The box shows only while an OL835 template is picked. Ticked: the
     // three lists show (their fields are posted only then: a disabled
     // field is not sent), the unit list keeps the weight units, the
-    // Manufacturer and Private Label fields hide (no company block on that
-    // label), the Color Block hides and is not posted (no colour block on
+    // Manufacturer and Private Label Item fields hide (no company block and
+    // no private label on that label), the Color Block hides and is not posted (no colour block on
     // that label, owner 2026-12-18), and the Product code list is asked for
     // again whenever the product changes. Unticked, the form is as it
     // always was.
@@ -418,7 +477,7 @@ document.addEventListener('DOMContentLoaded', function() {
         if (esFields) esFields.style.display = on ? '' : 'none';
         setFieldsDisabled(esFields, !on);
         if (mfgGroup) { mfgGroup.style.display = on ? 'none' : ''; setFieldsDisabled(mfgGroup, on); }
-        if (plGroup) { plGroup.style.display = on ? 'none' : ''; setFieldsDisabled(plGroup, on); }
+        if (plGroup) { plGroup.style.display = on ? 'none' : ''; setFieldsDisabled(plGroup, on || !plLoaded); }
         if (colorGroup) { colorGroup.style.display = on ? 'none' : ''; setFieldsDisabled(colorGroup, on); }
         if (unitSelect) {
             if (on && !unitsFiltered && esWeightUnits.length > 0) {
@@ -452,6 +511,7 @@ document.addEventListener('DOMContentLoaded', function() {
         if (esCheck && esCheck.checked && isOl835()) loadCodes();
     });
     syncTemplateBox();
+    loadPrivateLabels();   // a product selected by /labels?code=...
 });
 </script>
 

@@ -14,7 +14,7 @@
  *   [1] template labels: the stock OL575WR, OL800WX, OL2097WR and OL835
  *       rows (two old statement fields) and OL835 with one Statements
  *       field; Danger, Warning and a lower-case "danger"; colour block
- *       none, yellow and magenta; private label; a full sheet: DANGER /
+ *       none, yellow and red; no manufacturer; a full sheet: DANGER /
  *       WARNING once per label, bold, black;
  *   [2] the legacy big and small labels, with and without private label;
  *   [3] the Mexico / South America label (Spanish, OL835): PELIGRO and
@@ -200,12 +200,12 @@ $fixtures = ['Danger' => [$dang, 'DANGER'], 'Warning' => [$warn, 'WARNING'], 'da
 foreach ($templates as $tn => $tpl) {
     $sheet = (int) $tpl['cols'] * (int) $tpl['rows'];
     foreach ($fixtures as $fn => [$data, $word]) {
-        foreach (['none', 'yellow', 'magenta'] as $colour) {
+        foreach (['none', 'yellow', 'red'] as $colour) {
             $pdf = (new LabelPDFService())->generateFromTemplate($data, $fg, '261218014', $tpl, $sheet, '50 LBS', false, $colour);
             checkSignal("{$tn}, {$fn}, colour {$colour}, {$sheet} labels", $pdf, $word, $sheet);
         }
         $pdf = (new LabelPDFService())->generateFromTemplate($data, $fg, '261218014', $tpl, 2, '50 LBS', true, 'none');
-        checkSignal("{$tn}, {$fn}, private label", $pdf, $word, 2);
+        checkSignal("{$tn}, {$fn}, no manufacturer", $pdf, $word, 2);
     }
 }
 

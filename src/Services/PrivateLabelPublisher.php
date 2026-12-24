@@ -48,6 +48,30 @@ final class PrivateLabelPublisher
      * ----------------------------------------------------------------*/
 
     /**
+     * R4 — why an item's shared alias may not be printed any more: a CMS
+     * sync can delete an alias or re-point it to a different product. Null
+     * for an item without one, and while the alias is this product's. The
+     * publish (publishOne()) and the GHS label (LabelController::generate())
+     * share it.
+     *
+     * @param array $item joined PrivateLabelItem row
+     */
+    public static function aliasBlock(array $item): ?string
+    {
+        $aliasId = (int) ($item['alias_id'] ?? 0);
+        if ($aliasId <= 0) {
+            return null;
+        }
+        $aliasBase = $item['alias_internal_code_base'] ?? null;
+        if ($aliasBase === null) {
+            return 'Shared alias #' . $aliasId . ' not found';
+        }
+        $base = PrivateLabelItem::baseProduct($item);
+        return PrivateLabelItem::aliasBelongsTo($base, (string) $aliasBase) ? null
+            : 'Shared alias ' . PackExtensions::strip((string) ($item['alias_customer_code'] ?? ('#' . $aliasId))) . ' no longer belongs to ' . $base['code'];
+    }
+
+    /**
      * Resolve the identity the NEXT publish will print, from a joined
      * PrivateLabelItem row.
      *
@@ -681,15 +705,9 @@ final class PrivateLabelPublisher
         $label    = $code . ' / ' . $mfgName;
 
         // R4 — a CMS sync can re-point an alias to a different product.
-        if ($aliasId !== null) {
-            $aliasBase = $item['alias_internal_code_base'] ?? null;
-            $aliasCode = PackExtensions::strip((string) ($item['alias_customer_code'] ?? ('#' . $aliasId)));
-            if ($aliasBase === null) {
-                return ['ok' => false, 'error' => $label . ': Shared alias #' . $aliasId . ' not found'];
-            }
-            if (!PrivateLabelItem::aliasBelongsTo($base, (string) $aliasBase)) {
-                return ['ok' => false, 'error' => $label . ': Shared alias ' . $aliasCode . ' no longer belongs to ' . $base['code']];
-            }
+        $aliasBlock = self::aliasBlock($item);
+        if ($aliasBlock !== null) {
+            return ['ok' => false, 'error' => $label . ': ' . $aliasBlock];
         }
 
         // Manufacturer company info (cached per manufacturer for this call)

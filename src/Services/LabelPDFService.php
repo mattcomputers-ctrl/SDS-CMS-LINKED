@@ -25,6 +25,11 @@ use SDS\Models\LabelTemplate;
  *
  * Plus: lot number, item code, optional net weight.
  *
+ * Template labels print no manufacturer unless one is picked, and can print
+ * as a private label: the customer's item code and description in their own
+ * 'private_label_item' field and the lot number without our code (owner,
+ * 2026-12-23; generateFromTemplate()).
+ *
  * Hazard and precautionary statements print as words only, without their
  * H / P codes, in one combined statement area per label: one paragraph,
  * "Hazard Statements:" and then "Precautionary Statements:" inline, as many
@@ -59,6 +64,17 @@ class LabelPDFService
      * smaller rather than printed over the lot number).
      */
     private const NET_WEIGHT_MIN_FONT_SIZE = 4.0;
+
+    /**
+     * Private label item field (owner, 2026-12-23): the word before the code,
+     * and the smallest size (pt) of a code too long for its field at 6 pt.
+     */
+    private const PRIVATE_LABEL_PREFIX = 'ITEM:';
+    private const PRIVATE_LABEL_CODE_MIN_FONT_SIZE = 4.0;
+
+    /** Prop 65 warning: padding inside its field, and the gap between pictogram and text (mm). */
+    private const PROP65_PAD = 0.8;
+    private const PROP65_GAP = 0.5;
 
     /**
      * Smallest size (pt) of the "See SDS" note printed alone when not even
@@ -283,42 +299,61 @@ class LabelPDFService
     /**
      * RGB fill values for the product-identification color block.
      * Keyed by the value submitted from the labels form. The 'none' option
-     * has no entry — it renders as a black outline only. Values approximate
-     * common process/spot ink colors so shipping and production can match a
-     * printed swatch at a glance.
+     * has no entry: no block prints. White prints as a white box in the thin
+     * black border every block has. Silver and gold are the flat colors that
+     * read as such on a color laser printer (no metallic ink); gold is dark
+     * enough to tell from yellow and light enough to tell from brown.
      */
     private const COLOR_BLOCK_RGB = [
         'yellow'  => [255, 221, 0],
-        'magenta' => [236, 0, 140],
-        'cyan'    => [0, 158, 224],
+        'red'     => [218, 37, 29],
+        'blue'    => [0, 84, 166],
         'black'   => [0, 0, 0],
-        'brown'   => [123, 63, 0],
-        'orange'  => [244, 121, 32],
         'green'   => [0, 146, 69],
+        'orange'  => [244, 121, 32],
+        'brown'   => [123, 63, 0],
         'purple'  => [102, 45, 145],
+        'white'   => [255, 255, 255],
+        'silver'  => [168, 172, 178],
+        'gold'    => [193, 147, 35],
     ];
 
     /**
      * Ordered color choices for the labels form dropdown: value => label.
      * Single source of truth shared by the view (options), the controller
-     * (validation), and this service (rendering). 'none' means no fill —
-     * just a black outline of the block area.
+     * (validation), and this service (rendering). 'none' prints no block
+     * (2026-12-24: with White in the list, the empty box it printed before
+     * would read as White).
      */
     public static function colorOptions(): array
     {
         // "No Color" stays first so it remains the default selection; the
-        // actual colors follow in alphabetical order by label.
+        // colors follow in the owner's order (2026-12-24).
         return [
             'none'    => 'No Color',
-            'black'   => 'Black',
-            'brown'   => 'Brown',
-            'cyan'    => 'Cyan',
-            'green'   => 'Green',
-            'magenta' => 'Magenta',
-            'orange'  => 'Orange',
-            'purple'  => 'Purple/Violet',
             'yellow'  => 'Yellow',
+            'red'     => 'Red',
+            'blue'    => 'Blue',
+            'black'   => 'Black',
+            'green'   => 'Green',
+            'orange'  => 'Orange',
+            'brown'   => 'Brown',
+            'purple'  => 'Purple/Violet',
+            'white'   => 'White',
+            'silver'  => 'Silver',
+            'gold'    => 'Gold',
         ];
+    }
+
+    /**
+     * The colors as CSS hex values ('yellow' => '#FFDD00'), for the swatch
+     * on the labels form: what the label prints.
+     *
+     * @return array<string,string>
+     */
+    public static function colorHex(): array
+    {
+        return array_map(static fn(array $rgb): string => sprintf('#%02X%02X%02X', ...$rgb), self::COLOR_BLOCK_RGB);
     }
 
     // Legacy label specs (kept for backward compatibility)
@@ -349,6 +384,17 @@ class LabelPDFService
 
     /**
      * Generate labels using a user-configurable template from the database.
+     *
+     * $privateLabelItem (owner, 2026-12-23) makes them private label labels:
+     * the customer's item code and description print in the template's
+     * 'private_label_item' field, "Have a separate space on the private label
+     * for their product code and description", and our own code is nowhere on
+     * them: not after the lot number, not in the PDF's title. Null (our own
+     * labels): the field prints nothing.
+     *
+     * @param bool $hideManufacturer no manufacturer on the label (Section 1's otherwise)
+     * @param array{code:string,description?:string}|null $privateLabelItem
+     * @throws \RuntimeException when a private label item cannot be printed on this template (no field, or too small for the code)
      */
     public function generateFromTemplate(
         array $sdsData,
@@ -357,8 +403,9 @@ class LabelPDFService
         array $template,
         int $quantity,
         string $netWeight = '',
-        bool $privateLabel = false,
-        string $colorCode = 'none'
+        bool $hideManufacturer = false,
+        string $colorCode = 'none',
+        ?array $privateLabelItem = null
     ): string {
         $labelW = (float) $template['label_width'];
         $labelH = (float) $template['label_height'];
@@ -374,6 +421,11 @@ class LabelPDFService
         // in the database.
         $layout = LabelTemplate::mergeStatementFields($template) ?? LabelTemplate::decodeLayout($template);
 
+        if ($privateLabelItem === null) {
+            // Our own label: that space is not part of it.
+            unset($layout['private_label_item']);
+        }
+
         $labelsPerSheet = $cols * $rows;
 
         // Extract GHS data
@@ -381,7 +433,8 @@ class LabelPDFService
         $section2 = $sdsData['sections'][2] ?? [];
         $hazard   = $sdsData['hazard_result'] ?? [];
 
-        $itemCode     = $fg['product_code'];
+        // The code printed after the lot number: none on a private label.
+        $itemCode     = $privateLabelItem === null ? $fg['product_code'] : '';
         $signalWord   = $section2['signal_word'] ?? $hazard['signal_word'] ?? null;
         $pictograms   = $section2['pictograms'] ?? $hazard['pictograms'] ?? [];
         $hStatements  = self::labelHazardStatements($section2, $hazard);
@@ -411,11 +464,30 @@ class LabelPDFService
         // Create TCPDF instance
         $pdf = new \TCPDF('P', 'mm', 'LETTER', true, 'UTF-8', false);
         $pdf->SetCreator('SDS System');
-        $pdf->SetTitle('GHS Label - ' . $itemCode);
+        $pdf->SetTitle('GHS Label - ' . ($privateLabelItem === null ? $itemCode : trim((string) $privateLabelItem['code'])));
         $pdf->setPrintHeader(false);
         $pdf->setPrintFooter(false);
         $pdf->SetMargins(0, 0, 0);
         $pdf->SetAutoPageBreak(false, 0);
+
+        // Laid out before any label: a private label never prints without its code.
+        $privateLabelLines = null;
+        if ($privateLabelItem !== null) {
+            $name = (string) ($template['name'] ?? '');
+            $moved = false;
+            if ($prop65Text !== '') {
+                [$layout, $moved] = $this->clearPrivateLabelOfProp65($layout, $labelW, $labelH, $defaultFont, $prop65Text);
+            }
+            try {
+                $privateLabelLines = $this->privateLabelLayout($pdf, $layout, $labelW, $labelH, $defaultFont, $privateLabelItem, $name);
+            } catch (\RuntimeException $e) {
+                if (!$moved) {
+                    throw $e;
+                }
+                throw new \RuntimeException('The Prop 65 warning of this product is so long that it leaves no room for the private label item on label template "' . $name
+                    . '". On Label Templates, make the Hazard & Precautionary Statements field shorter and move the Prop 65 Warning field up.', 0, $e);
+            }
+        }
 
         $labelIndex = 0;
 
@@ -437,7 +509,8 @@ class LabelPDFService
                 $itemCode, $lotNumber, $signalWord,
                 $pictograms, $hStatements, $pStatements,
                 $supplierName, $supplierAddress, $supplierPhone,
-                $netWeight, $privateLabel, $prop65Text, $colorCode, $noStatements, $pictogramNote
+                $netWeight, $hideManufacturer, $prop65Text, $colorCode, $noStatements, $pictogramNote,
+                $privateLabelLines
             );
 
             $labelIndex++;
@@ -933,6 +1006,7 @@ class LabelPDFService
      *                              are no statements (noStatementsTail())
      * @param bool $pictogramNote "No GHS pictograms required." in the
      *                            pictogram field (pictogramNoteApplies())
+     * @param ?array $privateLabelLines privateLabelLayout(); null on our own labels
      */
     private function renderTemplateLabel(
         \TCPDF $pdf,
@@ -941,9 +1015,9 @@ class LabelPDFService
         string $itemCode, string $lotNumber, ?string $signalWord,
         array $pictograms, array $hStatements, array $pStatements,
         string $supplierName, string $supplierAddress, string $supplierPhone,
-        string $netWeight, bool $privateLabel, string $prop65Text = '',
+        string $netWeight, bool $hideManufacturer, string $prop65Text = '',
         string $colorCode = 'none', ?string $noStatements = null,
-        bool $pictogramNote = false
+        bool $pictogramNote = false, ?array $privateLabelLines = null
     ): void {
         $pad = 1.0; // mm padding inside label
 
@@ -1036,8 +1110,20 @@ class LabelPDFService
                     }
                     break;
 
+                case 'private_label_item':
+                    if ($privateLabelLines !== null) {
+                        // A line above it as above the supplier block, unless it is at the top of the label.
+                        if ((float) $pos['y'] > 0) {
+                            $pdf->SetLineWidth(0.3);
+                            $pdf->Line($fx, $fy, $fx + $fw, $fy);
+                            $pdf->SetLineWidth(0.2);
+                        }
+                        $this->drawLines($pdf, [['x' => $fx, 'y' => $fy, 'w' => $fw, 'h' => $fh]], $privateLabelLines, false, true);
+                    }
+                    break;
+
                 case 'supplier_info':
-                    if (!$privateLabel) {
+                    if (!$hideManufacturer) {
                         $fieldAlign = isset($pos['align']) ? strtoupper((string) $pos['align']) : 'C';
                         $dividerTop = !isset($pos['divider_top']) || !empty($pos['divider_top']);
                         $this->renderSupplierInfo($pdf, $fx, $fy, $fw, $fh, $fieldFont, $supplierName, $supplierAddress, $supplierPhone, $fieldAlign, $dividerTop);
@@ -1084,14 +1170,18 @@ class LabelPDFService
     }
 
     /**
-     * Where the colour block of a label goes before colorBlockSpan(): a
-     * placed 'color_block' field (null under 1 mm either way), else the
-     * default top-right square when a real colour is chosen, else null.
+     * Where the colour block of a label goes before colorBlockSpan(): null
+     * for no colour ('none' or an unknown code: no block), else a placed
+     * 'color_block' field (null under 1 mm either way), else the default
+     * top-right square.
      *
      * @return array{x:float,y:float,w:float,h:float}|null
      */
     private static function colorBlockRect(array $layout, float $labelX, float $labelY, float $labelW, float $labelH, float $pad, string $colorCode): ?array
     {
+        if (!isset(self::COLOR_BLOCK_RGB[strtolower(trim($colorCode))])) {
+            return null;
+        }
         $pos = $layout['color_block'] ?? null;
         if (is_array($pos) && isset($pos['x'], $pos['y'], $pos['width'], $pos['height'])) {
             $r = [
@@ -1102,12 +1192,7 @@ class LabelPDFService
             ];
             return $r['w'] < 1 || $r['h'] < 1 ? null : $r;
         }
-        // No placed field: only a default block when an actual color is
-        // selected (there is no block area to outline otherwise).
-        $key = strtolower(trim($colorCode));
-        if ($key === '' || $key === 'none') {
-            return null;
-        }
+        // No placed field: a default block.
         $size = min($labelW - 2 * $pad, $labelH - 2 * $pad) * 0.16;
         $size = max(3.0, min($size, 8.0)); // clamp to a sensible 3–8 mm square
         return ['x' => $labelX + $labelW - $pad - $size, 'y' => $labelY + $pad, 'w' => $size, 'h' => $size];
@@ -1118,13 +1203,11 @@ class LabelPDFService
      *
      * Position priority:
      *   1. A 'color_block' field explicitly placed in the template layout.
-     *   2. Otherwise a default square in the top-right corner — only when a
-     *      real color is chosen. With no placed field and 'none', there is no
-     *      defined block area, so nothing is drawn.
+     *   2. Otherwise a default square in the top-right corner.
      *
-     * When a block IS drawn, 'none' (or an unknown code) renders as a black
-     * outline of the block area; a named color fills it with a thin border.
-     * Either way no divider line crosses it (colorBlockSpan()).
+     * No color ('none', or an unknown code) draws nothing. A color fills the
+     * block inside a thin black border (white: a white box). No divider line
+     * crosses it (colorBlockSpan()).
      *
      * @param list<float> $dividers y (mm) of the lot / net weight divider lines drawn
      */
@@ -1142,25 +1225,20 @@ class LabelPDFService
     }
 
     /**
-     * Render the color block rectangle. A known color fills the box with a
-     * thin black border; 'none' / unknown draws only the black outline.
-     * Restores TCPDF draw/fill/line defaults before returning.
+     * Render the color block rectangle: the color inside a thin black
+     * border. Restores TCPDF draw/fill/line defaults before returning.
      */
     private function renderColorBlock(\TCPDF $pdf, float $x, float $y, float $w, float $h, string $colorCode): void
     {
-        $key = strtolower(trim($colorCode));
-        $rgb = self::COLOR_BLOCK_RGB[$key] ?? null;
+        $rgb = self::COLOR_BLOCK_RGB[strtolower(trim($colorCode))] ?? null;
+        if ($rgb === null) {
+            return;
+        }
 
         $pdf->SetLineWidth(0.3);
         $pdf->SetDrawColor(0, 0, 0);
-
-        if ($rgb === null) {
-            // No Color — outline only.
-            $pdf->Rect($x, $y, $w, $h, 'D');
-        } else {
-            $pdf->SetFillColor($rgb[0], $rgb[1], $rgb[2]);
-            $pdf->Rect($x, $y, $w, $h, 'DF');
-        }
+        $pdf->SetFillColor($rgb[0], $rgb[1], $rgb[2]);
+        $pdf->Rect($x, $y, $w, $h, 'DF');
 
         // Restore defaults so later drawing (e.g. dividers) is unaffected.
         $pdf->SetLineWidth(0.2);
@@ -1169,6 +1247,136 @@ class LabelPDFService
     }
 
     // ── Template-based field renderers ────────────────────────────────────
+
+    /**
+     * Keep a long Prop 65 warning off the private label item below it
+     * (2026-12-24). The warning prints at its field's size and runs on below
+     * its field when it is long (a dozen chemicals on OL835: into the empty
+     * strip, where a private label has the customer's item). On a private
+     * label it is set smaller, down to 6 pt, until it ends above the private
+     * label field; when it does not at 6 pt, that field starts where the
+     * warning ends and keeps its bottom. Our own labels never come here.
+     *
+     * @return array{0:array,1:bool} the layout, and whether the private label field gave up room
+     */
+    private function clearPrivateLabelOfProp65(array $layout, float $labelW, float $labelH, float $defaultFont, string $prop65Text): array
+    {
+        $warning = $layout['prop65_warning'] ?? null;
+        $item = $layout['private_label_item'] ?? null;
+        foreach ([$warning, $item] as $pos) {
+            if (!is_array($pos) || !isset($pos['x'], $pos['y'], $pos['width'], $pos['height'])) {
+                return [$layout, false];
+            }
+        }
+        $innerW = $labelW - 2;
+        $innerH = $labelH - 2;
+        $w = ($warning['width'] / 100) * $innerW;
+        if ($w < 1 || ($warning['height'] / 100) * $innerH < 1   // not printed (renderTemplateLabel())
+            || $item['y'] <= $warning['y']
+            || $item['x'] >= $warning['x'] + $warning['width'] || $warning['x'] >= $item['x'] + $item['width']) {
+            return [$layout, false];
+        }
+        $room = (($item['y'] - $warning['y']) / 100) * $innerH;
+        $base = max(6.0, isset($warning['font_size']) && (float) $warning['font_size'] > 0 ? (float) $warning['font_size'] : $defaultFont);
+        $height = 0.0;
+        foreach (self::statementSizes($base, 6.0) as $size) {
+            $height = $this->prop65Height($w, $size, $prop65Text);
+            $layout['prop65_warning']['font_size'] = $size;
+            if ($height <= $room) {
+                return [$layout, false];
+            }
+        }
+        $down = ($height - $room) / $innerH * 100;
+        $layout['private_label_item']['y'] = $item['y'] + $down;
+        $layout['private_label_item']['height'] = max(0.0, $item['height'] - $down);
+        return [$layout, true];
+    }
+
+    /**
+     * How far below the top of its field a Prop 65 warning ends (mm), text
+     * and pictogram, printed by renderProp65Warning() $w mm wide at $size pt:
+     * the same HTML written on a page of its own.
+     */
+    private function prop65Height(float $w, float $size, string $prop65Text): float
+    {
+        $pdf = new \TCPDF('P', 'mm', 'LETTER', true, 'UTF-8', false);
+        $pdf->setPrintHeader(false);
+        $pdf->setPrintFooter(false);
+        $pdf->SetMargins(0, 0, 0);
+        $pdf->SetAutoPageBreak(false, 0);
+        $pdf->AddPage();
+        $picto = PictogramHelper::pdfImage('PROP65') !== '' ? self::prop65PictogramSize($size) : 0.0;
+        $textX = self::PROP65_PAD + ($picto > 0 ? $picto + self::PROP65_GAP : 0.0);
+        $pdf->SetFont('helvetica', '', $size);
+        $pdf->writeHTMLCell($w - self::PROP65_PAD - $textX, 0, $textX, self::PROP65_PAD, self::prop65Html($prop65Text, $size), 0, 1, false, true, 'L', true);
+        return max($pdf->GetY(), self::PROP65_PAD + $picto);
+    }
+
+    /**
+     * The private label item (owner, 2026-12-23) laid out for the template's
+     * 'private_label_item' field: "ITEM: <code> — <description>", the code
+     * bold, as Section 1 of their SDS writes the product; the code alone
+     * when there is no description. The largest size from the field's
+     * font_size (else the template default) down to 6 pt at which all of it
+     * fits, on one line or more (statementLines()). When it does not fit at
+     * 6 pt the description is cut after a whole word and ends in "..."; the
+     * code never is: alone it may go down to PRIVATE_LABEL_CODE_MIN_FONT_SIZE,
+     * and when it does not fit even then nothing is printed at all.
+     *
+     * @param array $layout the template's fields
+     * @param array{code:string,description?:string} $item
+     * @return array{size:float,lines:list<array>} drawLines()
+     * @throws \RuntimeException the template has no such field, or it is too small for the code
+     */
+    private function privateLabelLayout(\TCPDF $pdf, array $layout, float $labelW, float $labelH, float $defaultFont, array $item, string $templateName): array
+    {
+        $code = trim((string) ($item['code'] ?? ''));
+        $description = trim((string) preg_replace('/\s+/u', ' ', (string) ($item['description'] ?? '')));
+        $on = $templateName !== '' ? 'Label template "' . $templateName . '"' : 'This label template';
+        if ($code === '') {
+            throw new \RuntimeException('The private label item has no item code.');
+        }
+        if (!LabelTemplate::hasPrivateLabelField(['label_width' => $labelW, 'label_height' => $labelH, 'field_layout' => $layout])) {
+            throw new \RuntimeException($on . ' has no Private Label Item field. Add it on Label Templates.');
+        }
+        $pos = $layout['private_label_item'];
+        $w = ($pos['width'] / 100) * ($labelW - 2);
+        $h = ($pos['height'] / 100) * ($labelH - 2);
+        $base = isset($pos['font_size']) && (float) $pos['font_size'] > 0 ? (float) $pos['font_size'] : $defaultFont;
+
+        $head = [['', self::PRIVATE_LABEL_PREFIX], ['B', $code]];
+        $fit = function (array $segments, float $from, float $floor) use ($pdf, $w, $h): ?array {
+            foreach (self::statementSizes($from, $floor) as $size) {
+                $lines = $this->statementLines($pdf, $segments, [[$w, $h]], $size);
+                if ($lines !== null) {
+                    return ['size' => $size, 'lines' => $lines];
+                }
+            }
+            return null;
+        };
+        $min = self::MIN_STATEMENT_FONT_SIZE;
+        $all = $fit($description === '' ? $head : [...$head, ['', "\u{2014} " . $description]], $base, $min);
+        if ($all !== null) {
+            return $all;
+        }
+        // The most words of the description that fit at 6 pt.
+        $words = $description === '' ? [] : explode(' ', $description);
+        for ($n = count($words) - 1; $n > 0; $n--) {
+            $cut = $fit([...$head, ['', "\u{2014} " . rtrim(implode(' ', array_slice($words, 0, $n)), ' ,;:-') . '...']], $min, $min);
+            if ($cut !== null) {
+                error_log(sprintf('GHS label: the description of private label item %s does not fit its space (%.1f x %.1f mm) at 6 pt; cut after %d of %d words.', $code, $w, $h, $n, count($words)));
+                return $cut;
+            }
+        }
+        $alone = $fit($head, $base, self::PRIVATE_LABEL_CODE_MIN_FONT_SIZE);
+        if ($alone === null) {
+            throw new \RuntimeException(sprintf('The Private Label Item field of %s is too small for the item code %s. Make it larger on Label Templates.', lcfirst($on), $code));
+        }
+        if ($description !== '') {
+            error_log(sprintf('GHS label: the description of private label item %s does not fit its space (%.1f x %.1f mm); only the code printed.', $code, $w, $h));
+        }
+        return $alone;
+    }
 
     private function renderLotItemCode(\TCPDF $pdf, float $x, float $y, float $w, float $h, float $baseFontSize, string $lotNumber, string $itemCode, bool $bold = true, ?float $labelX = null, ?float $labelW = null): void
     {
@@ -1342,45 +1550,48 @@ class LabelPDFService
 
     private function renderProp65Warning(\TCPDF $pdf, float $x, float $y, float $w, float $h, float $baseFontSize, string $prop65Text): void
     {
-        $innerPad = 0.8;
+        $innerPad = self::PROP65_PAD;
         $ix = $x + $innerPad;
         $iy = $y + $innerPad;
         $iw = $w - 2 * $innerPad;
         $ih = $h - 2 * $innerPad;
 
         // Prop 65 warning pictogram + bold "WARNING:" header (minimum 6pt font per CA regulation)
-        $headerSize = max(6.0, $baseFontSize);
-        $headerH = $headerSize * 0.5;
-        $pictoSize = $headerH * 1.8;
+        $fontSize = max(6.0, $baseFontSize);
+        $pictoSize = self::prop65PictogramSize($fontSize);
 
         $prop65Png = PictogramHelper::pdfImage('PROP65');
         $textOffsetX = 0.0;
         if ($prop65Png !== '') {
             $pdf->Image($this->imageSource($prop65Png, $pictoSize, $pictoSize), $ix, $iy, $pictoSize, $pictoSize, '', '', '', true, self::IMAGE_DPI, '', false, false, 0);
-            $textOffsetX = $pictoSize + 0.5;
-        }
-
-        // Strip the leading "WARNING: " prefix — we render it inline as bold
-        $bodyText = $prop65Text;
-        if (str_starts_with($bodyText, 'WARNING: ')) {
-            $bodyText = substr($bodyText, 9);
+            $textOffsetX = $pictoSize + self::PROP65_GAP;
         }
 
         // Render "WARNING:" bold + body text inline to the right of the pictogram
-        $bodyFontSize = max(6.0, $baseFontSize);
         $textX = $ix + $textOffsetX;
         $textW = $iw - $textOffsetX;
         $textH = $ih;
 
-        // Use HTML so "WARNING:" stays bold inline with the regular body text
-        $htmlContent = '<span style="font-weight: bold; font-size: ' . $headerSize . 'pt;">WARNING:</span> '
-            . '<span style="font-size: ' . $bodyFontSize . 'pt;">' . htmlspecialchars($bodyText) . '</span>';
-
         // The HTML takes its font from the current one: set it here, not
         // left to whatever field was drawn before.
-        $pdf->SetFont('helvetica', '', $bodyFontSize);
+        $pdf->SetFont('helvetica', '', $fontSize);
         $pdf->SetXY($textX, $iy);
-        $pdf->writeHTMLCell($textW, $textH, $textX, $iy, $htmlContent, 0, 0, false, true, 'L', true);
+        $pdf->writeHTMLCell($textW, $textH, $textX, $iy, self::prop65Html($prop65Text, $fontSize), 0, 0, false, true, 'L', true);
+    }
+
+    /** Side (mm) of the Prop 65 pictogram beside text of $size pt. */
+    private static function prop65PictogramSize(float $size): float
+    {
+        return $size * 0.5 * 1.8;
+    }
+
+    /** The warning as HTML, so "WARNING:" stays bold inline with the regular body text. */
+    private static function prop65Html(string $prop65Text, float $size): string
+    {
+        // Strip the leading "WARNING: " prefix — it is rendered inline as bold
+        $body = str_starts_with($prop65Text, 'WARNING: ') ? substr($prop65Text, 9) : $prop65Text;
+        return '<span style="font-weight: bold; font-size: ' . $size . 'pt;">WARNING:</span> '
+            . '<span style="font-size: ' . $size . 'pt;">' . htmlspecialchars($body) . '</span>';
     }
 
     /**

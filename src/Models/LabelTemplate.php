@@ -22,10 +22,56 @@ class LabelTemplate
      */
     public const LINE_FLOOR_MM = 2.6;
 
+    /** Every template, archived ones too (isArchived()). */
     public static function all(): array
     {
         $db = Database::getInstance();
         return $db->fetchAll('SELECT * FROM label_templates ORDER BY is_default DESC, name ASC');
+    }
+
+    /* ------------------------------------------------------------------
+     *  Archived templates (migration 079; owner, 2026-12-23: "archive the
+     *  other templates so they don't appear as options to general users.
+     *  I'd like the ability to bring these templates back to life")
+     * ----------------------------------------------------------------*/
+
+    /** Whether a label_templates row is archived. Before migration 079 (no archived_at) no template is. */
+    public static function isArchived(array $template): bool
+    {
+        return !empty($template['archived_at']);
+    }
+
+    /** The templates GHS Labels offers: all() without the archived ones. */
+    public static function active(): array
+    {
+        return array_values(array_filter(self::all(), static fn(array $t): bool => !self::isArchived($t)));
+    }
+
+    /** Whether label_templates.archived_at exists (update.sh copies the code before it runs migration 079). */
+    public static function canArchive(): bool
+    {
+        return Database::getInstance()->fetch(
+            "SELECT 1 AS x FROM INFORMATION_SCHEMA.COLUMNS
+              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'label_templates' AND COLUMN_NAME = 'archived_at'"
+        ) !== null;
+    }
+
+    /**
+     * Archive a template: GHS Labels no longer offers it; its layout stays
+     * for restore(). It stops being the default; ensureDefaultExists() then
+     * promotes another.
+     */
+    public static function archive(int $id): void
+    {
+        Database::getInstance()->query('UPDATE label_templates SET archived_at = NOW(), is_default = 0 WHERE id = ?', [$id]);
+        self::ensureDefaultExists();
+    }
+
+    /** Bring an archived template back, as it was (not as the default, unless there is none). */
+    public static function restore(int $id): void
+    {
+        Database::getInstance()->query('UPDATE label_templates SET archived_at = NULL WHERE id = ?', [$id]);
+        self::ensureDefaultExists();
     }
 
     public static function findById(int $id): ?array
@@ -52,10 +98,15 @@ class LabelTemplate
         $db->delete('label_templates', 'id = ?', [$id]);
     }
 
+    /** The default template (never an archived one). */
     public static function getDefault(): ?array
     {
-        $db = Database::getInstance();
-        return $db->fetch('SELECT * FROM label_templates WHERE is_default = 1 LIMIT 1');
+        foreach (self::active() as $t) {
+            if (!empty($t['is_default'])) {
+                return $t;
+            }
+        }
+        return null;
     }
 
     /**
@@ -71,19 +122,18 @@ class LabelTemplate
 
     /**
      * Guarantee a default exists: if none is currently flagged (e.g. the
-     * default template was just deleted) but templates remain, promote the
-     * first one by name. No-op when a default already exists or there are
-     * no templates.
+     * default template was just deleted or archived) but templates remain,
+     * promote the first one by name that is not archived. No-op when a
+     * default already exists or there are no such templates.
      */
     public static function ensureDefaultExists(): void
     {
-        $db = Database::getInstance();
-        if ($db->fetch('SELECT id FROM label_templates WHERE is_default = 1 LIMIT 1')) {
+        if (self::getDefault() !== null) {
             return;
         }
-        $first = $db->fetch('SELECT id FROM label_templates ORDER BY name ASC LIMIT 1');
-        if ($first) {
-            $db->update('label_templates', ['is_default' => 1], 'id = ?', [(int) $first['id']]);
+        $first = self::active()[0] ?? null;   // no default: ordered by name
+        if ($first !== null) {
+            self::setDefault((int) $first['id']);
         }
     }
 
@@ -115,8 +165,25 @@ class LabelTemplate
             'net_weight'               => 'Net Weight',
             'prop65_warning'           => 'Prop 65 Warning',
             'supplier_info'            => 'Supplier Info',
+            'private_label_item'       => 'Private Label Item',
             'color_block'              => 'Color Block',
         ];
+    }
+
+    /**
+     * Whether private label labels can print on this template: it has a
+     * 'private_label_item' field (the customer's item code and description,
+     * owner 2026-12-23) of at least 1 mm by 1 mm, as LabelPDFService places
+     * fields.
+     *
+     * @param array $template a label_templates row (label_width, label_height, field_layout)
+     */
+    public static function hasPrivateLabelField(array $template): bool
+    {
+        $pos = self::decodeLayout($template)['private_label_item'] ?? null;
+        return self::hasRect($pos)
+            && ($pos['width'] / 100) * ((float) ($template['label_width'] ?? 0) - 2) >= 1
+            && ($pos['height'] / 100) * ((float) ($template['label_height'] ?? 0) - 2) >= 1;
     }
 
     /**

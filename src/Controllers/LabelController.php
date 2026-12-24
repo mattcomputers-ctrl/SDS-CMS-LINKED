@@ -9,8 +9,11 @@ use SDS\Core\Database;
 use SDS\Models\FinishedGood;
 use SDS\Models\LabelTemplate;
 use SDS\Models\Manufacturer;
+use SDS\Models\PrivateLabelItem;
 use SDS\Services\AliasResolver;
+use SDS\Services\PrivateLabelPublisher;
 use SDS\Services\SDSGenerator;
+use SDS\Services\SDSReadinessService;
 use SDS\Services\LabelPDFService;
 use SDS\Services\SpanishLabel;
 use SDS\Services\SpanishLabelLists;
@@ -82,7 +85,9 @@ class LabelController
             $products[] = $entry;
         }
 
-        $templates = LabelTemplate::all();
+        // Archived templates are not offered (owner, 2026-12-23).
+        $allTemplates = LabelTemplate::all();
+        $templates = array_values(array_filter($allTemplates, static fn(array $t): bool => !LabelTemplate::isArchived($t)));
 
         // Load net weight unit options from admin settings
         $unitRow = $db->fetch("SELECT `value` FROM settings WHERE `key` = 'label.net_weight_units'");
@@ -94,8 +99,8 @@ class LabelController
         $manufacturers = Manufacturer::all();
 
         // Company name (from admin settings, falling back to config) so the
-        // manufacturer dropdown's default option reads as the real company
-        // rather than a generic "Default (company settings)" label.
+        // manufacturer dropdown's option for us reads as the real company.
+        // The default is no manufacturer (owner, 2026-12-23).
         $companyRow  = $db->fetch("SELECT `value` FROM settings WHERE `key` = 'company.name'");
         $companyName = ($companyRow['value'] ?? '') !== ''
             ? $companyRow['value']
@@ -126,8 +131,10 @@ class LabelController
             'netWeightUnits' => $netWeightUnits,
             'manufacturers'  => $manufacturers,
             'colorOptions'   => LabelPDFService::colorOptions(),
+            'colorHex'       => LabelPDFService::colorHex(),
             'companyName'    => $companyName,
             'esTemplateIds'  => array_values(array_map(static fn(array $t): int => (int) $t['id'], array_filter($templates, [SpanishLabel::class, 'isTemplate']))),
+            'esArchived'     => array_filter(array_filter($allTemplates, [LabelTemplate::class, 'isArchived']), [SpanishLabel::class, 'isTemplate']) !== [],
             'esAvailable'    => $esAvailable,
             'esImporters'    => $esAvailable ? SpanishLabelLists::importers($db) : [],
             'esProductTypes' => $esAvailable ? SpanishLabelLists::productTypes($db) : [],
@@ -164,6 +171,89 @@ class LabelController
         exit;
     }
 
+    /**
+     * GET /labels/private-label-items?finished_good_id=..|resale_code=..&label_source=..
+     * (JSON): the Private Label Item choices of the product picked at the
+     * top of the GHS Labels page (owner, 2026-12-23), one per active item of
+     * the private label registry: {id, code, description, manufacturer_id,
+     * manufacturer}, the code and description its next SDS prints. The page
+     * asks again whenever the product changes. {ok, items, message}.
+     */
+    public function privateLabelItems(): void
+    {
+        header('Content-Type: application/json; charset=utf-8');
+        if (!can_read('labels')) {
+            http_response_code(403);
+            echo json_encode(['ok' => false, 'items' => [], 'message' => 'You do not have permission to access GHS Labels.']);
+            exit;
+        }
+        session_release();
+        $items = array_map(static function (array $item): array {
+            $identity = PrivateLabelPublisher::resolveIdentity($item);
+            return [
+                'id'              => (int) $item['id'],
+                'code'            => $identity['code'],
+                'description'     => $identity['description'],
+                'manufacturer_id' => (int) $item['manufacturer_id'],
+                'manufacturer'    => (string) $item['manufacturer_name'],
+            ];
+        }, self::privateLabelItemsOf(
+            (int) ($_GET['finished_good_id'] ?? 0),
+            trim((string) ($_GET['resale_code'] ?? '')),
+            (($_GET['label_source'] ?? '') === 'rm')
+        ));
+        echo json_encode(['ok' => true, 'items' => $items, 'message' => ''], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        exit;
+    }
+
+    /**
+     * The active private label items (joined PrivateLabelItem rows, frozen
+     * ones too) of a product as the GHS Labels page posts it, by
+     * manufacturer, then code. A finished good: its own items. A raw
+     * material: the items of every raw material with its code before the
+     * first hyphen, as the product list shows them as one entry (an item on
+     * KT25-024U-01HA-5GR is found under KT25-024U-01HA). A code that is a
+     * customer code (alias), or unknown, has none.
+     *
+     * @return list<array>
+     */
+    private static function privateLabelItemsOf(int $finishedGoodId, string $resaleCode, bool $rawMaterialOnly): array
+    {
+        $rmId = 0;
+        if ($resaleCode !== '') {
+            $target = self::resolveLabelTarget($resaleCode, $rawMaterialOnly);
+            if ($target === null || isset($target['refused'])) {
+                return [];
+            }
+            $rmId = (int) ($target['rm_id'] ?? 0);
+            $finishedGoodId = $rmId > 0 ? 0 : (int) $target['fg']['id'];
+        }
+
+        if ($rmId > 0) {
+            $items = [];
+            $rows = Database::getInstance()->fetchAll(
+                "SELECT id FROM raw_materials WHERE SUBSTRING_INDEX(internal_code, '-', 1) = ? ORDER BY id",
+                [AliasResolver::stripPack($resaleCode)]
+            );
+            foreach ($rows as $row) {
+                array_push($items, ...PrivateLabelItem::forRawMaterial((int) $row['id'], false));
+            }
+        } else {
+            $items = $finishedGoodId > 0 ? PrivateLabelItem::forFinishedGood($finishedGoodId, false) : [];
+        }
+        usort($items, static fn(array $a, array $b): int => strcasecmp((string) $a['manufacturer_name'], (string) $b['manufacturer_name'])
+            ?: strnatcasecmp(PrivateLabelPublisher::resolveIdentity($a)['code'], PrivateLabelPublisher::resolveIdentity($b)['code'])
+            ?: (int) $a['id'] <=> (int) $b['id']);
+        return $items;
+    }
+
+    /** Back to the page with why a private label item's label does not print. */
+    private static function refusePrivateLabel(array $item, string $why): never
+    {
+        $_SESSION['_flash']['error'] = 'No label printed for ' . PrivateLabelPublisher::resolveIdentity($item)['code'] . '. ' . $why;
+        redirect('/labels');
+    }
+
     public function generate(): void
     {
         if (!can_read('labels')) {
@@ -187,8 +277,11 @@ class LabelController
         $netWeightValue  = trim($_POST['net_weight_value'] ?? '');
         $netWeightUnit   = trim($_POST['net_weight_unit'] ?? '');
         $netWeight       = $netWeightValue !== '' ? $netWeightValue . ($netWeightUnit !== '' ? ' ' . $netWeightUnit : '') : '';
-        $privateLabel    = !empty($_POST['private_label']);
-        $manufacturerId  = (int) ($_POST['manufacturer_id'] ?? 0);
+        // The manufacturer on the label (owner, 2026-12-23): none unless one is
+        // picked, 'company' (ours, as the SDS prints it) or a manufacturer's id.
+        $manufacturerPick = trim((string) ($_POST['manufacturer_id'] ?? ''));
+        // A private label item of the product (PrivateLabelItem id), or 0: our own label.
+        $privateLabelId  = (int) ($_POST['private_label_item_id'] ?? 0);
 
         // Product-identification color block. Validate against the known
         // options; anything unexpected falls back to 'none' (outline only).
@@ -210,7 +303,44 @@ class LabelController
         $sdsData    = null;
         $productCode = null;
 
-        if ($resaleCode !== '') {
+        // A private label of the product: one of the choices the page lists.
+        $privateLabelItem = null;
+        if ($privateLabelId > 0) {
+            foreach (self::privateLabelItemsOf($finishedGoodId, $resaleCode, $rawMaterialOnly) as $item) {
+                if ((int) $item['id'] === $privateLabelId) {
+                    $privateLabelItem = $item;
+                    break;
+                }
+            }
+            if ($privateLabelItem === null) {
+                $_SESSION['_flash']['error'] = 'That private label item is not (or no longer) an active item of this product. Pick the product and its private label item again.';
+                redirect('/labels');
+            }
+            // Refused where its private label SDS is: its alias now belongs to
+            // another product (the code would print with the wrong product's
+            // hazards), or its raw material is not reviewed, has no
+            // composition, ... (it would print with no hazards).
+            $block = PrivateLabelPublisher::aliasBlock($privateLabelItem);
+            $block = $block !== null ? $block . '. Correct the item under Private Label SDS.'
+                : (PrivateLabelPublisher::rawMaterialAutoBlocks([$privateLabelItem], Database::getInstance())[$privateLabelId] ?? null);
+            if ($block !== null) {
+                self::refusePrivateLabel($privateLabelItem, $block);
+            }
+        }
+
+        if ($privateLabelItem !== null && (int) ($privateLabelItem['raw_material_id'] ?? 0) > 0) {
+            // The item's own raw material, whose data its private label SDS
+            // prints (the page's entry may stand for several pack sizes).
+            $itemRmId = (int) $privateLabelItem['raw_material_id'];
+            $rm = \SDS\Models\RawMaterial::findById($itemRmId);
+            if ($rm === null) {
+                $_SESSION['_flash']['error'] = 'Please select a valid product.';
+                redirect('/labels');
+            }
+            $productCode = AliasResolver::rawMaterialPrintCode($rm, $resaleCode);
+            $fg          = self::buildResaleFg($rm, $productCode, (string) ($rm['supplier_product_name'] ?? $productCode));
+            $sdsData     = (new SDSGenerator())->generateForResaleRawMaterial($itemRmId, 'en');
+        } elseif ($resaleCode !== '') {
             $resolved = self::resolveLabelTarget($resaleCode, $rawMaterialOnly);
             if (isset($resolved['refused'])) {
                 // A customer code (alias): no label. The page says whose code it is and links our own code's label.
@@ -255,12 +385,38 @@ class LabelController
         if ($templateId > 0) {
             $template = LabelTemplate::findById($templateId);
         }
+        if ($template !== null && LabelTemplate::isArchived($template)) {
+            $_SESSION['_flash']['error'] = 'Label template "' . $template['name'] . '" has been archived. Pick another one.';
+            redirect('/labels');
+        }
         if ($template === null) {
             $template = LabelTemplate::getDefault();
         }
         if ($template === null) {
             $_SESSION['_flash']['error'] = 'No label template found. Please create one first.';
             redirect('/labels');
+        }
+
+        if ($privateLabelItem !== null && !LabelTemplate::hasPrivateLabelField($template)) {
+            $_SESSION['_flash']['error'] = 'Label template "' . $template['name'] . '" has no space for the private label item code and description. '
+                . 'Pick another template, or add the Private Label Item field to it on Label Templates.';
+            redirect('/labels');
+        }
+
+        // The manufacturer picked, if any.
+        $manufacturer = null;
+        if ($manufacturerPick !== '' && $manufacturerPick !== 'company') {
+            $manufacturer = ctype_digit($manufacturerPick) ? Manufacturer::findById((int) $manufacturerPick) : null;
+            if ($manufacturer === null) {
+                $_SESSION['_flash']['error'] = 'That manufacturer no longer exists. Pick the manufacturer again.';
+                redirect('/labels');
+            }
+            // One customer's item never prints with another customer's name.
+            if ($privateLabelItem !== null && (int) $manufacturer['id'] !== (int) $privateLabelItem['manufacturer_id']) {
+                $_SESSION['_flash']['error'] = 'The private label item belongs to ' . $privateLabelItem['manufacturer_name'] . ', not ' . $manufacturer['name']
+                    . '. Pick ' . $privateLabelItem['manufacturer_name'] . ' or no manufacturer.';
+                redirect('/labels');
+            }
         }
 
         // Convert sheets to total label count
@@ -275,26 +431,33 @@ class LabelController
                 $sdsData   = $generator->generate($finishedGoodId, 'en');
             }
 
+            // A customer's label never says "Not classified as hazardous"
+            // because hazard data is missing: the gate its SDS has.
+            $block = $privateLabelItem !== null ? SDSReadinessService::missingHazardDataError($sdsData, Database::getInstance()) : null;
+            if ($block !== null) {
+                // $block names formula CAS numbers and percentages: only for
+                // users who can open the SDS itself.
+                self::refusePrivateLabel($privateLabelItem, can_read('sds') ? $block
+                    : 'Hazard data is missing for one or more of its ingredients, so its SDS cannot be published either. Ask someone who publishes SDSs.');
+            }
+
             // Override manufacturer info if a specific manufacturer is selected
-            if ($manufacturerId > 0) {
-                $mfg = Manufacturer::findById($manufacturerId);
-                if ($mfg) {
-                    $mfgInfo = Manufacturer::toCompanyInfo($mfg);
-                    // Same supplier builder as the SDS itself (name, address
-                    // incl. country, phone, email, website).
-                    $sdsData['sections'][1] = array_merge(
-                        $sdsData['sections'][1] ?? [],
-                        SDSGenerator::buildManufacturerBlock($mfgInfo)
-                    );
-                }
+            if ($manufacturer !== null) {
+                // Same supplier builder as the SDS itself (name, address
+                // incl. country, phone, email, website).
+                $sdsData['sections'][1] = array_merge(
+                    $sdsData['sections'][1] ?? [],
+                    SDSGenerator::buildManufacturerBlock(Manufacturer::toCompanyInfo($manufacturer))
+                );
             }
 
             // Generate PDF
+            $identity   = $privateLabelItem !== null ? PrivateLabelPublisher::resolveIdentity($privateLabelItem) : null;
             $pdfService = new LabelPDFService();
-            $pdfContent = $pdfService->generateFromTemplate($sdsData, $fg, $lotNumber, $template, $quantity, $netWeight, $privateLabel, $colorCode);
+            $pdfContent = $pdfService->generateFromTemplate($sdsData, $fg, $lotNumber, $template, $quantity, $netWeight, $manufacturerPick === '', $colorCode, $identity);
 
-            // Output PDF
-            $filename = $productCode . '_label_' . $lotNumber . '.pdf';
+            // Output PDF: a private label is named after the customer's code.
+            $filename = ($identity !== null ? sds_file_code($identity['code']) : $productCode) . '_label_' . $lotNumber . '.pdf';
             header('Content-Type: application/pdf');
             header('Content-Disposition: inline; filename="' . $filename . '"');
             header('Content-Length: ' . strlen($pdfContent));
@@ -358,8 +521,12 @@ class LabelController
         $templateId = (int) ($_POST['template_id'] ?? 0);
         $template = $templateId > 0 ? LabelTemplate::findById($templateId) : null;
         $template ??= LabelTemplate::getDefault();
-        if ($template === null || !SpanishLabel::isTemplate($template)) {
-            if (array_filter(LabelTemplate::all(), [SpanishLabel::class, 'isTemplate']) === []) {
+        if ($template === null || !SpanishLabel::isTemplate($template) || LabelTemplate::isArchived($template)) {
+            $spanishTemplates = array_filter(LabelTemplate::all(), [SpanishLabel::class, 'isTemplate']);
+            if ($spanishTemplates !== [] && array_filter($spanishTemplates, static fn(array $t): bool => !LabelTemplate::isArchived($t)) === []) {
+                $refuse('Mexico / South America labels print on the ' . SpanishLabel::TEMPLATE_NAME . ' template, which is archived. Restore it on Label Templates.');
+            }
+            if ($spanishTemplates === []) {
                 $refuse('Mexico / South America labels print on the template named ' . SpanishLabel::TEMPLATE_NAME . ', and no label template has that name now. '
                     . 'On Label Templates, rename the 6" x 1.5" template back to ' . SpanishLabel::TEMPLATE_NAME . ' (the label finds it by its name).');
             }

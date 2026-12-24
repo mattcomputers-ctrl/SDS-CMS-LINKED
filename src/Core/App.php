@@ -17,7 +17,7 @@ class App
      * Kept in code, not in config/config.php (update.sh never touches that
      * file), so each deploy shows the version it brought.
      */
-    public const VERSION = '1.30';
+    public const VERSION = '1.31';
 
     /** @var array Full configuration array */
     private static array $config = [];
@@ -426,6 +426,7 @@ class App
         $router->post('/labels/generate', 'LabelController@generate');
         // Mexico / South America labels (Spanish OL835; migration 076)
         $router->get('/labels/es-codes',                               'LabelController@esCodes');
+        $router->get('/labels/private-label-items',                    'LabelController@privateLabelItems');
         $router->get('/labels/es-lists',                               'SpanishLabelListsController@index');
         $router->post('/labels/es-lists/importers',                    'SpanishLabelListsController@addImporter');
         $router->post('/labels/es-lists/importers/{id}/remove',        'SpanishLabelListsController@removeImporter');
@@ -440,6 +441,8 @@ class App
         $router->post('/label-templates/{id}',        'LabelTemplateController@update');
         $router->post('/label-templates/{id}/delete', 'LabelTemplateController@delete');
         $router->post('/label-templates/{id}/set-default', 'LabelTemplateController@setDefault');
+        $router->post('/label-templates/{id}/archive', 'LabelTemplateController@archive');
+        $router->post('/label-templates/{id}/restore', 'LabelTemplateController@restore');
 
         // ── Bulk SDS Export (permission-gated) ──────────────────────
         $router->get('/bulk-export',                      'ExportController@exportPage');

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace SDS\Controllers;
 
+use SDS\Core\CSRF;
 use SDS\Models\LabelTemplate;
 
 class LabelTemplateController
@@ -18,8 +19,11 @@ class LabelTemplateController
         $templates = LabelTemplate::all();
 
         view('label-templates/index', [
-            'pageTitle' => 'Label Templates',
-            'templates' => $templates,
+            'pageTitle'  => 'Label Templates',
+            'templates'  => array_values(array_filter($templates, static fn(array $t): bool => !LabelTemplate::isArchived($t))),
+            'archived'   => array_values(array_filter($templates, [LabelTemplate::class, 'isArchived'])),
+            'canArchive' => LabelTemplate::canArchive(),
+            'canEdit'    => can_edit('label_templates'),
         ]);
     }
 
@@ -43,6 +47,7 @@ class LabelTemplateController
             $_SESSION['_flash']['error'] = 'You do not have permission to manage label templates.';
             redirect('/label-templates');
         }
+        CSRF::validateRequest();
 
         $data = $this->validateInput();
         if ($data === null) {
@@ -89,6 +94,7 @@ class LabelTemplateController
             $_SESSION['_flash']['error'] = 'You do not have permission to manage label templates.';
             redirect('/label-templates');
         }
+        CSRF::validateRequest();
 
         $template = LabelTemplate::findById((int) $id);
         if (!$template) {
@@ -121,10 +127,17 @@ class LabelTemplateController
             $_SESSION['_flash']['error'] = 'You do not have permission to manage label templates.';
             redirect('/label-templates');
         }
+        CSRF::validateRequest();
 
         $template = LabelTemplate::findById((int) $id);
         if (!$template) {
             $_SESSION['_flash']['error'] = 'Template not found.';
+            redirect('/label-templates');
+            return;
+        }
+
+        if (LabelTemplate::isArchived($template)) {
+            $_SESSION['_flash']['error'] = '"' . $template['name'] . '" is archived. Restore it first.';
             redirect('/label-templates');
             return;
         }
@@ -134,16 +147,96 @@ class LabelTemplateController
         redirect('/label-templates');
     }
 
+    /**
+     * POST /label-templates/{id}/archive: GHS Labels no longer offers the
+     * template; it stays on this page under Archived, with Restore (owner,
+     * 2026-12-23). The last one in use cannot be archived. Archiving the
+     * default makes another one the default.
+     */
+    public function archive(string $id): void
+    {
+        if (!can_edit('label_templates')) {
+            $_SESSION['_flash']['error'] = 'You do not have permission to manage label templates.';
+            redirect('/label-templates');
+        }
+        CSRF::validateRequest();
+
+        $template = LabelTemplate::findById((int) $id);
+        if (!$template) {
+            $_SESSION['_flash']['error'] = 'Template not found.';
+            redirect('/label-templates');
+            return;
+        }
+        if (!LabelTemplate::canArchive()) {
+            $_SESSION['_flash']['error'] = 'Archiving needs migration 079: run update.sh.';
+            redirect('/label-templates');
+            return;
+        }
+        if (LabelTemplate::isArchived($template)) {
+            redirect('/label-templates');
+            return;
+        }
+        if (count(LabelTemplate::active()) <= 1) {
+            $_SESSION['_flash']['error'] = '"' . $template['name'] . '" is the only template in use, so it cannot be archived: GHS Labels would have none.';
+            redirect('/label-templates');
+            return;
+        }
+
+        LabelTemplate::archive((int) $id);
+        $message = '"' . $template['name'] . '" is archived. GHS Labels no longer offers it.';
+        $default = LabelTemplate::getDefault();
+        if (!empty($template['is_default']) && $default !== null) {
+            $message .= ' The default is now "' . $default['name'] . '".';
+        }
+        $_SESSION['_flash']['success'] = $message;
+        if (\SDS\Services\SpanishLabel::isTemplate($template)) {
+            $_SESSION['_flash']['warning'] = 'The Mexico / South America (Spanish) label prints on ' . \SDS\Services\SpanishLabel::TEMPLATE_NAME
+                . ', so it cannot be printed until this template is restored.';
+        }
+        redirect('/label-templates');
+    }
+
+    /** POST /label-templates/{id}/restore: GHS Labels offers an archived template again, with its layout as it was. */
+    public function restore(string $id): void
+    {
+        if (!can_edit('label_templates')) {
+            $_SESSION['_flash']['error'] = 'You do not have permission to manage label templates.';
+            redirect('/label-templates');
+        }
+        CSRF::validateRequest();
+
+        $template = LabelTemplate::findById((int) $id);
+        if (!$template) {
+            $_SESSION['_flash']['error'] = 'Template not found.';
+            redirect('/label-templates');
+            return;
+        }
+
+        if (LabelTemplate::isArchived($template)) {
+            LabelTemplate::restore((int) $id);
+            $_SESSION['_flash']['success'] = '"' . $template['name'] . '" is restored. GHS Labels offers it again.';
+        }
+        redirect('/label-templates');
+    }
+
     public function delete(string $id): void
     {
         if (!can_edit('label_templates')) {
             $_SESSION['_flash']['error'] = 'You do not have permission to manage label templates.';
             redirect('/label-templates');
         }
+        CSRF::validateRequest();
 
         $template = LabelTemplate::findById((int) $id);
         if (!$template) {
             $_SESSION['_flash']['error'] = 'Template not found.';
+            redirect('/label-templates');
+            return;
+        }
+
+        // As archive(): GHS Labels keeps a template while there are any.
+        if (!LabelTemplate::isArchived($template) && count(LabelTemplate::active()) <= 1 && count(LabelTemplate::all()) > 1) {
+            $_SESSION['_flash']['error'] = '"' . $template['name'] . '" is the only template in use, so it cannot be deleted: GHS Labels would have none. Restore an archived template first.';
             redirect('/label-templates');
             return;
         }

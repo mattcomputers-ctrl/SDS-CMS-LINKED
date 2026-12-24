@@ -14,6 +14,7 @@ $fieldIcons = [
     'statements'               => '&#128308;',
     'net_weight'               => '&#9878;',
     'supplier_info'            => '&#127963;',
+    'private_label_item'       => '&#128230;',
     'color_block'              => '&#127912;',
 ];
 ?>
@@ -67,25 +68,25 @@ $fieldIcons = [
             </div>
             <div class="form-group">
                 <label for="margin_left_inches">Left Margin (in)</label>
-                <input type="number" name="margin_left_inches" id="margin_left_inches" class="input" step="0.001" min="0"
+                <input type="number" name="margin_left_inches" id="margin_left_inches" class="input" step="0.0001" min="0"
                        value="<?= $isEdit ? number_format((float) $template['margin_left'] / 25.4, 4) : '0.4375' ?>">
                 <input type="hidden" name="margin_left" id="margin_left">
             </div>
             <div class="form-group">
                 <label for="margin_top_inches">Top Margin (in)</label>
-                <input type="number" name="margin_top_inches" id="margin_top_inches" class="input" step="0.001" min="0"
+                <input type="number" name="margin_top_inches" id="margin_top_inches" class="input" step="0.0001" min="0"
                        value="<?= $isEdit ? number_format((float) $template['margin_top'] / 25.4, 4) : '0.4375' ?>">
                 <input type="hidden" name="margin_top" id="margin_top">
             </div>
             <div class="form-group">
                 <label for="h_spacing_inches">H-Spacing (in)</label>
-                <input type="number" name="h_spacing_inches" id="h_spacing_inches" class="input" step="0.001" min="0"
+                <input type="number" name="h_spacing_inches" id="h_spacing_inches" class="input" step="0.0001" min="0"
                        value="<?= $isEdit ? number_format((float) $template['h_spacing'] / 25.4, 4) : '0.125' ?>">
                 <input type="hidden" name="h_spacing" id="h_spacing">
             </div>
             <div class="form-group">
                 <label for="v_spacing_inches">V-Spacing (in)</label>
-                <input type="number" name="v_spacing_inches" id="v_spacing_inches" class="input" step="0.001" min="0"
+                <input type="number" name="v_spacing_inches" id="v_spacing_inches" class="input" step="0.0001" min="0"
                        value="<?= $isEdit ? number_format((float) $template['v_spacing'] / 25.4, 4) : '0.125' ?>">
                 <input type="hidden" name="v_spacing" id="v_spacing">
             </div>
@@ -104,6 +105,7 @@ $fieldIcons = [
                 <h3 style="margin-bottom: 0.75rem;">Fields</h3>
                 <p class="text-muted" style="font-size: 0.85rem; margin-bottom: 0.75rem;">Drag fields onto the label, or click to add. Resize by dragging edges.</p>
                 <p class="text-muted" style="font-size: 0.85rem; margin-bottom: 0.75rem;">Hazard and precautionary statements print together in the Hazard &amp; Precautionary Statements field.</p>
+                <p class="text-muted" style="font-size: 0.85rem; margin-bottom: 0.75rem;">Private Label Item is the customer's item code and description. It prints on private label labels only, so on our own labels its space stays blank.</p>
                 <div id="fieldPalette">
                     <?php foreach (\SDS\Models\LabelTemplate::fieldTypes() as $key => $label): ?>
                     <div class="template-field-palette-item" data-field-type="<?= $key ?>" draggable="true">

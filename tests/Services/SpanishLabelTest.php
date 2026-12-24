@@ -546,8 +546,9 @@ check($order === $sorted, 'generateSpanish(): product, lot, template, migration,
 foreach (['labels print on the \' . SpanishLabel::TEMPLATE_NAME . \' template only', 'need migration 076', 'Pick the product code', 'or one of its aliases', 'Pick a product type (PRODUCTO)', 'Pick an importer (IMPORTADOR)'] as $msg) {
     check(str_contains($sp, $msg), "refusal message: {$msg}");
 }
-check(str_contains($sp, 'no label template has that name now') && str_contains($sp, "array_filter(LabelTemplate::all(), [SpanishLabel::class, 'isTemplate']) === []"),
-    'generateSpanish(): when no template is named OL835 any more, the refusal says so (review 2026-12-18)');
+check(str_contains($sp, 'no label template has that name now') && str_contains($sp, "\$spanishTemplates = array_filter(LabelTemplate::all(), [SpanishLabel::class, 'isTemplate']);")
+    && str_contains($sp, 'if ($spanishTemplates === []) {') && str_contains($sp, 'template, which is archived. Restore it on Label Templates.'),
+    'generateSpanish(): when no template is named OL835 any more, the refusal says so (review 2026-12-18); when it is archived, that (2026-12-24)');
 $st = substr($ctl, (int) strpos($ctl, 'private static function spanishTarget('));
 $st = substr($st, 0, (int) strpos($st, 'private static function spanishProductCodes('));
 $rmBranch = substr($st, (int) strpos($st, "if (!empty(\$resolved['rm_id'])) {"));
@@ -591,10 +592,10 @@ check(preg_match('/id="esBox" style="[^"]*display: none;/', $view) === 1 && preg
 foreach (['es_product_code', 'es_product_type_id', 'es_importer_id'] as $field) {
     check(preg_match('/<select name="' . $field . '" id="' . $field . '" class="input" required disabled>/', $view) === 1, "page: {$field} disabled (not posted) until the box is ticked");
 }
-check(str_contains($view, 'id="privateLabelGroup"') && str_contains($view, 'id="manufacturerGroup"') && str_contains($view, '/labels/es-lists'), 'page: Private Label and Manufacturer hide; Manage lists link');
+check(str_contains($view, 'id="privateLabelGroup"') && str_contains($view, 'id="manufacturerGroup"') && str_contains($view, '/labels/es-lists'), 'page: Private Label Item and Manufacturer hide; Manage lists link');
 check(str_contains($view, '<div class="form-group" id="colorBlockGroup"') && str_contains($view, "if (colorGroup) { colorGroup.style.display = on ? 'none' : ''; setFieldsDisabled(colorGroup, on); }"),
     'page: the Color Block hides and is disabled (not posted) while the box is ticked');
-check(str_contains($view, '<?php if (empty($esTemplateIds) && !empty($templates)): ?>') && str_contains($view, 'id="esTemplateMissing"'), 'page: a note when no template is named OL835 (only then)');
+check(str_contains($view, '<?php if (empty($esTemplateIds) && !empty($esArchived)): ?>') && str_contains($view, '<?php elseif (empty($esTemplateIds) && !empty($templates)): ?>') && str_contains($view, 'id="esTemplateMissing"'), 'page: a note when no template is named OL835, another when it is archived');
 $mig = (string) file_get_contents($basePath . '/migrations/076_spanish_label_lists.sql');
 check(str_contains($mig, 'CREATE TABLE IF NOT EXISTS `label_importers`') && str_contains($mig, 'CREATE TABLE IF NOT EXISTS `label_product_types`')
     && str_contains($mig, "INSERT IGNORE INTO `label_product_types` (`name`) VALUES ('TINTAS PARA LITOGRAFÍA')") && str_contains($mig, "('076_spanish_label_lists')"),

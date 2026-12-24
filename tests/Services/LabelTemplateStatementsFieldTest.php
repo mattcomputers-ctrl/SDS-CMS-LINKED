@@ -289,8 +289,8 @@ check(($types['statements'] ?? null) === 'Hazard & Precautionary Statements' && 
 check(LabelTemplate::legacyFieldTypes() === ['hazard_statements' => 'Hazard Statements (old)', 'precautionary_statements' => 'Precautionary Statements (old)']
     && array_intersect_key($types, LabelTemplate::legacyFieldTypes()) === [],
     'legacyFieldTypes(): "Hazard Statements (old)", "Precautionary Statements (old)"', LabelTemplate::legacyFieldTypes());
-check(array_keys($types) === ['lot_item_code', 'pictograms', 'signal_word', 'statements', 'net_weight', 'prop65_warning', 'supplier_info', 'color_block'],
-    'the palette keeps its other fields and order, Statements where the hazard field was', array_keys($types));
+check(array_keys($types) === ['lot_item_code', 'pictograms', 'signal_word', 'statements', 'net_weight', 'prop65_warning', 'supplier_info', 'private_label_item', 'color_block'],
+    'the palette keeps its other fields and order, Statements where the hazard field was (Private Label Item: 2026-12-24)', array_keys($types));
 
 // ---------------------------------------------------------------------
 echo "\nc. Where the rule is used\n";

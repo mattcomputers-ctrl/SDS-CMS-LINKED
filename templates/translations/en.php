@@ -238,7 +238,7 @@ return [
         // Audit #35 — UV acrylate rule pack (UVAcrylateRulePack)
         'uv_respiratory' => 'Use local exhaust ventilation when handling uncured product; if mist or vapor is generated, use a NIOSH-approved air-purifying respirator with organic vapor cartridges (29 CFR 1910.134).',
         'uv_hand_protection' => 'For uncured acrylate product, wear chemical-resistant gloves (nitrile, minimum 0.4 mm thickness recommended) and replace them regularly and at the first sign of glove failure.',
-        'uv_eye_protection' => 'Wraparound safety glasses are the required minimum when handling uncured acrylate product under normal conditions of use. Chemical splash goggles, or a face shield worn over the safety glasses, are recommended when splashing is more likely.',
+        'uv_eye_protection' => 'Wraparound safety glasses meeting ANSI/ISEA Z87.1 are the required minimum when handling uncured acrylate product under normal conditions of use. Chemical splash goggles, or a face shield worn over the safety glasses, are recommended when splashing is more likely.',
         'uv_skin_protection' => 'Avoid prolonged or repeated skin contact with uncured product.',
         // PPE sentences, selected per field by HazardEngine::derivePPE tier
         // (section8.ppe.<field>.<tier>). 'general' = classified product, no

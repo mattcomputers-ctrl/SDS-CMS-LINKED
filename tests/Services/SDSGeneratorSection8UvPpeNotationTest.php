@@ -84,7 +84,7 @@ check($p['hand_protection'] === $tr('uv_hand_protection'), 'H315/H317/H319: hand
 check(substr_count(strtolower($p['hand_protection']), 'nitrile') === 1, 'hand names nitrile once (no tier sentence)', $p['hand_protection']);
 check($p['eye_protection'] === $tr('uv_eye_protection'), 'H315/H317/H319: eye is the UV sentence alone', $p['eye_protection']);
 check($p['hand_protection'] === 'For uncured acrylate product, wear chemical-resistant gloves (nitrile, minimum 0.4 mm thickness recommended) and replace them regularly and at the first sign of glove failure.', 'hand: replace gloves regularly and at the first sign of glove failure (owner 2026-12-28)', $p['hand_protection']);
-check($p['eye_protection'] === 'Wraparound safety glasses are the required minimum when handling uncured acrylate product under normal conditions of use. Chemical splash goggles, or a face shield worn over the safety glasses, are recommended when splashing is more likely.', 'eye: wraparound safety glasses minimum, goggles, or face shield over the glasses, when splashing is more likely (owner 2026-12-28)', $p['eye_protection']);
+check($p['eye_protection'] === 'Wraparound safety glasses meeting ANSI/ISEA Z87.1 are the required minimum when handling uncured acrylate product under normal conditions of use. Chemical splash goggles, or a face shield worn over the safety glasses, are recommended when splashing is more likely.', 'eye: wraparound safety glasses minimum, goggles, or face shield over the glasses, when splashing is more likely (owner 2026-12-28)', $p['eye_protection']);
 check($p['respiratory'] === $tr('ppe.respiratory.general') . ' ' . $tr('uv_respiratory'), 'respiratory: tier + UV appended (unchanged)', $p['respiratory']);
 check($p['skin_protection'] === 'Wear protective clothing to prevent skin contact. Remove contaminated clothing and launder before reuse. Avoid prolonged or repeated skin contact with uncured product.', 'skin: no sleeves, apron or barrier cream (owner 2026-12-28)', $p['skin_protection']);
 
@@ -138,6 +138,7 @@ foreach (['es', 'fr', 'de'] as $lang) {
     $sl = m($gl, 'section8')->invoke($gl, $hzS, [], [], $liq, true);
     check($sl['hand_protection'] === $tl->get('section8.uv_hand_protection'), "{$lang}: hand is the translated UV sentence", $sl['hand_protection']);
     check($sl['eye_protection'] === $tl->get('section8.uv_eye_protection'), "{$lang}: eye is the translated UV sentence", $sl['eye_protection']);
+    check(str_contains($sl['eye_protection'], 'ANSI/ISEA Z87.1'), "{$lang}: the UV eyewear sentence names ANSI/ISEA Z87.1", $sl['eye_protection']);
     check($sl['skin_protection'] === $tl->get('section8.ppe.skin_protection.clothing') . ' ' . $tl->get('section8.uv_skin_protection') && $sl['skin_protection'] !== $p8['skin_protection'], "{$lang}: skin is the translated clothing + UV wording", $sl['skin_protection']);
     $sl2 = m($gl, 'section2')->invoke($gl, $hzS, [])['ppe_recommendations'];
     check([$sl2['hand_protection'], $sl2['eye_protection'], $sl2['skin_protection']] === [$sl['hand_protection'], $sl['eye_protection'], $sl['skin_protection']], "{$lang}: Section 2 prints the same gloves / eyes / skin text", $sl2);

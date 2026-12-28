@@ -223,7 +223,7 @@ return [
         // Audit #35 — UV acrylate rule pack (UVAcrylateRulePack)
         'uv_respiratory' => 'Utiliser une ventilation par aspiration locale lors de la manipulation du produit non réticulé ; en cas de formation de brouillards ou de vapeurs, utiliser un respirateur à épuration d\'air homologué NIOSH avec cartouches pour vapeurs organiques (29 CFR 1910.134).',
         'uv_hand_protection' => 'Pour le produit acrylate non réticulé, porter des gants résistants aux produits chimiques (nitrile, épaisseur minimale de 0,4 mm recommandée) et les remplacer régulièrement et dès le premier signe de défaillance des gants.',
-        'uv_eye_protection' => 'Des lunettes de sécurité enveloppantes constituent la protection minimale requise lors de la manipulation du produit acrylate non réticulé dans les conditions normales d\'utilisation. Des lunettes-masque de protection contre les éclaboussures chimiques, ou un écran facial porté par-dessus les lunettes de sécurité, sont recommandés lorsque les éclaboussures sont plus probables.',
+        'uv_eye_protection' => 'Des lunettes de sécurité enveloppantes conformes à ANSI/ISEA Z87.1 constituent la protection minimale requise lors de la manipulation du produit acrylate non réticulé dans les conditions normales d\'utilisation. Des lunettes-masque de protection contre les éclaboussures chimiques, ou un écran facial porté par-dessus les lunettes de sécurité, sont recommandés lorsque les éclaboussures sont plus probables.',
         'uv_skin_protection' => 'Éviter tout contact prolongé ou répété de la peau avec le produit non réticulé.',
         'ppe' => [
             'respiratory' => [

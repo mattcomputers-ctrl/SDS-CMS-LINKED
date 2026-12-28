@@ -223,7 +223,7 @@ return [
         // Audit #35 — UV acrylate rule pack (UVAcrylateRulePack)
         'uv_respiratory' => 'Beim Umgang mit ungehärtetem Produkt örtliche Absaugung verwenden; bei Nebel- oder Dampfbildung ein NIOSH-zugelassenes Filtergerät mit Filtern für organische Dämpfe verwenden (29 CFR 1910.134).',
         'uv_hand_protection' => 'Für ungehärtetes Acrylatprodukt chemikalienbeständige Schutzhandschuhe tragen (Nitril, Mindestdicke 0,4 mm empfohlen) und regelmäßig sowie beim ersten Anzeichen eines Versagens der Handschuhe wechseln.',
-        'uv_eye_protection' => 'Beim Umgang mit ungehärtetem Acrylatprodukt ist unter normalen Verwendungsbedingungen mindestens eine umlaufende Schutzbrille mit Seitenschutz (Wraparound-Schutzbrille) erforderlich. Bei erhöhter Spritzgefahr wird eine Chemikalienschutzbrille (Korbbrille) oder ein über der Schutzbrille getragener Gesichtsschutz empfohlen.',
+        'uv_eye_protection' => 'Beim Umgang mit ungehärtetem Acrylatprodukt ist unter normalen Verwendungsbedingungen mindestens eine umlaufende Schutzbrille mit Seitenschutz (Wraparound-Schutzbrille) gemäß ANSI/ISEA Z87.1 erforderlich. Bei erhöhter Spritzgefahr wird eine Chemikalienschutzbrille (Korbbrille) oder ein über der Schutzbrille getragener Gesichtsschutz empfohlen.',
         'uv_skin_protection' => 'Längeren oder wiederholten Hautkontakt mit ungehärtetem Produkt vermeiden.',
         'ppe' => [
             'respiratory' => [

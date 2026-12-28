@@ -864,12 +864,12 @@ Owner, 2026-12-28: "please resize the private label manufacturer's logo to fit i
 5. - [ ] Pick a Private Label Manufacturer: **Manufacturer on Label** changes to it, and can be changed to None or our company. With the manufacturer still selected there, set Private Label Manufacturer back to None: Manufacturer on Label goes back to None too.
 6. - [ ] Tests end "0 failures" (no database): `php /var/www/sds-system/tests/Services/SdsHeaderLogoTest.php` and `php /var/www/sds-system/tests/Services/PrivateLabelGhsLabelTest.php`.
 
-### 3.8ah Glove, eyewear and clothing wording (2026-12-28, v1.35, no migration)
+### 3.8ah Glove, eyewear and clothing wording (2026-12-28, v1.35 and v1.36, no migration)
 
 Owner, 2026-12-28: ink always gets on gloves, so "replace them at the first sign of contamination" cannot be followed. Section 8 and Section 2 (Recommended PPE) change on every product that prints these sentences, in English, Spanish, French and German:
 
 - UV gloves: "... and replace them regularly and at the first sign of glove failure."
-- UV eyewear: "Wraparound safety glasses are the required minimum when handling uncured acrylate product under normal conditions of use. Chemical splash goggles, or a face shield worn over the safety glasses, are recommended when splashing is more likely." UV products with H314 or H318 keep "Chemical splash goggles and a face shield ...".
+- UV eyewear: "Wraparound safety glasses meeting ANSI/ISEA Z87.1 are the required minimum when handling uncured acrylate product under normal conditions of use. Chemical splash goggles, or a face shield worn over the safety glasses, are recommended when splashing is more likely." UV products with H314 or H318 keep "Chemical splash goggles and a face shield ...".
 - UV skin: no barrier cream sentence.
 - Every product, UV or not: "Wear protective clothing to prevent skin contact. ..." without "(long sleeves and an impervious apron)", and skin sensitizer gloves "Change gloves frequently and at the first sign of glove failure to prevent sensitization." Products with H310, H311 or H314 keep the chemical-resistant suit, apron and boots.
 

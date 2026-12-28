@@ -223,7 +223,7 @@ return [
         // Audit #35 — UV acrylate rule pack (UVAcrylateRulePack)
         'uv_respiratory' => 'Usar extracción localizada al manipular el producto sin curar; si se generan nieblas o vapores, usar un respirador purificador de aire aprobado por NIOSH con cartuchos para vapores orgánicos (29 CFR 1910.134).',
         'uv_hand_protection' => 'Para el producto de acrilato sin curar, usar guantes resistentes a productos químicos (se recomienda nitrilo de al menos 0,4 mm de espesor) y sustituirlos con regularidad y al primer signo de falla de los guantes.',
-        'uv_eye_protection' => 'Las gafas de seguridad envolventes son la protección mínima obligatoria al manipular el producto de acrilato sin curar en condiciones normales de uso. Se recomiendan gafas protectoras herméticas (goggles) contra salpicaduras químicas, o una pantalla facial colocada sobre las gafas de seguridad, cuando las salpicaduras sean más probables.',
+        'uv_eye_protection' => 'Las gafas de seguridad envolventes conforme a ANSI/ISEA Z87.1 son la protección mínima obligatoria al manipular el producto de acrilato sin curar en condiciones normales de uso. Se recomiendan gafas protectoras herméticas (goggles) contra salpicaduras químicas, o una pantalla facial colocada sobre las gafas de seguridad, cuando las salpicaduras sean más probables.',
         'uv_skin_protection' => 'Evitar el contacto prolongado o repetido de la piel con el producto sin curar.',
         'ppe' => [
             'respiratory' => [

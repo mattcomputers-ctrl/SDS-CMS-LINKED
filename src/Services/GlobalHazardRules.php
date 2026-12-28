@@ -137,7 +137,8 @@ final class GlobalHazardRules
             . 'sentence; Section 11 symptoms line and the repeated eye contact sentence. A product with H319 or H320 has it replaced by '
             . 'H318 (its P statements that no other hazard needs are removed).',
         'Eye Irritation - Category 2A' =>
-            'Section 2 eye-protection line; Section 4 contact lens sentence and the symptoms line; Section 8 goggles; Section 11 '
+            'Section 2 eye-protection line; Section 4 contact lens sentence and the symptoms line; Section 8 goggles (on UV '
+            . 'products the UV eyewear sentence: wraparound safety glasses as the minimum); Section 11 '
             . 'symptoms line and the repeated eye contact sentence. A product with H320 has it replaced by H319.',
         'Eye Irritation - Category 2B' =>
             'Section 2 eye-protection line; Section 4 symptoms line (the eye first aid text is unchanged); Section 8 safety glasses; '

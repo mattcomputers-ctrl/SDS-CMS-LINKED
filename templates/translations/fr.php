@@ -222,9 +222,9 @@ return [
         'skin_notation'         => 'Composants portant la mention « peau » (l\'absorption par la peau peut contribuer de manière significative à l\'exposition totale ; éviter tout contact avec la peau) : :names.',
         // Audit #35 — UV acrylate rule pack (UVAcrylateRulePack)
         'uv_respiratory' => 'Utiliser une ventilation par aspiration locale lors de la manipulation du produit non réticulé ; en cas de formation de brouillards ou de vapeurs, utiliser un respirateur à épuration d\'air homologué NIOSH avec cartouches pour vapeurs organiques (29 CFR 1910.134).',
-        'uv_hand_protection' => 'Pour le produit acrylate non réticulé, porter des gants résistants aux produits chimiques (nitrile, épaisseur minimale de 0,4 mm recommandée) et les remplacer dès le premier signe de contamination.',
-        'uv_eye_protection' => 'Des lunettes de protection contre les projections chimiques ou un écran facial sont requis lors de la manipulation du produit acrylate non réticulé.',
-        'uv_skin_protection' => 'Éviter tout contact prolongé ou répété de la peau avec le produit non réticulé. Une crème barrière est recommandée pour la peau exposée.',
+        'uv_hand_protection' => 'Pour le produit acrylate non réticulé, porter des gants résistants aux produits chimiques (nitrile, épaisseur minimale de 0,4 mm recommandée) et les remplacer régulièrement et dès le premier signe de défaillance des gants.',
+        'uv_eye_protection' => 'Des lunettes de sécurité enveloppantes constituent la protection minimale requise lors de la manipulation du produit acrylate non réticulé dans les conditions normales d\'utilisation. Des lunettes-masque de protection contre les éclaboussures chimiques, ou un écran facial porté par-dessus les lunettes de sécurité, sont recommandés lorsque les éclaboussures sont plus probables.',
+        'uv_skin_protection' => 'Éviter tout contact prolongé ou répété de la peau avec le produit non réticulé.',
         'ppe' => [
             'respiratory' => [
                 'scba'       => 'Lorsque les mesures techniques ne permettent pas de maintenir les concentrations dans l\'air en dessous des limites d\'exposition applicables, utiliser un appareil respiratoire à adduction d\'air ou un appareil respiratoire isolant autonome (ARA) approuvé par le NIOSH, dans le cadre d\'un programme de protection respiratoire conforme au 29 CFR 1910.134. Les respirateurs à cartouches filtrantes ne conviennent pas pour ce produit.',
@@ -235,7 +235,7 @@ return [
             ],
             'hand_protection' => [
                 'impervious' => 'Gants imperméables résistants aux produits chimiques (caoutchouc butyle ou fluoroélastomère (Viton) recommandés) conformes au 29 CFR 1910.138. Le port de deux paires de gants est recommandé. Vérifier le temps de perméation auprès du fabricant des gants (ASTM F739) et remplacer les gants dès le premier signe de dégradation.',
-                'sensitizer' => 'Gants résistants aux produits chimiques (nitrile recommandé) conformes au 29 CFR 1910.138. Changer fréquemment de gants et dès tout signe de contamination afin de prévenir la sensibilisation. Vérifier le temps de perméation auprès du fabricant des gants (ASTM F739).',
+                'sensitizer' => 'Gants résistants aux produits chimiques (nitrile recommandé) conformes au 29 CFR 1910.138. Changer de gants fréquemment et dès le premier signe de défaillance afin de prévenir la sensibilisation. Vérifier le temps de perméation auprès du fabricant des gants (ASTM F739).',
                 'resistant'  => 'Gants résistants aux produits chimiques (nitrile ou néoprène recommandés) conformes au 29 CFR 1910.138. Vérifier le temps de perméation auprès du fabricant des gants (ASTM F739).',
                 'general'    => 'Des gants résistants aux produits chimiques (nitrile ou néoprène) sont recommandés comme bonne pratique d\'hygiène industrielle afin de minimiser le contact avec la peau.',
                 'none'       => 'Aucune protection particulière des mains n\'est requise dans les conditions normales d\'utilisation. Des gants peuvent être portés comme bonne pratique d\'hygiène industrielle.',
@@ -249,7 +249,7 @@ return [
             ],
             'skin_protection' => [
                 'suit'     => 'Combinaison ou vêtements de protection résistants aux produits chimiques, tablier résistant aux produits chimiques et bottes imperméables. Une douche de sécurité et une station de lavage oculaire doivent être immédiatement accessibles. Retirer immédiatement les vêtements contaminés et les laver avant réutilisation.',
-                'clothing' => 'Porter des vêtements de protection (manches longues et tablier imperméable) pour éviter tout contact avec la peau. Retirer les vêtements contaminés et les laver avant réutilisation.',
+                'clothing' => 'Porter des vêtements de protection pour éviter tout contact avec la peau. Retirer les vêtements contaminés et les laver avant réutilisation.',
                 'general'  => 'Porter des vêtements de travail appropriés pour minimiser le contact avec la peau. Laver les vêtements contaminés avant réutilisation.',
                 'none'     => 'Aucun vêtement de protection particulier n\'est requis dans les conditions normales d\'utilisation.',
             ],

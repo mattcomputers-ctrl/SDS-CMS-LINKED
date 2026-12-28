@@ -222,9 +222,9 @@ return [
         'skin_notation'         => 'Bestandteile mit Hautresorptionsvermerk (Skin; die Aufnahme über die Haut kann wesentlich zur Gesamtexposition beitragen; Hautkontakt vermeiden): :names.',
         // Audit #35 — UV acrylate rule pack (UVAcrylateRulePack)
         'uv_respiratory' => 'Beim Umgang mit ungehärtetem Produkt örtliche Absaugung verwenden; bei Nebel- oder Dampfbildung ein NIOSH-zugelassenes Filtergerät mit Filtern für organische Dämpfe verwenden (29 CFR 1910.134).',
-        'uv_hand_protection' => 'Für ungehärtetes Acrylatprodukt chemikalienbeständige Schutzhandschuhe tragen (Nitril, Mindestdicke 0,4 mm empfohlen) und beim ersten Anzeichen einer Verunreinigung wechseln.',
-        'uv_eye_protection' => 'Beim Umgang mit ungehärtetem Acrylatprodukt sind eine Chemikalienschutzbrille oder ein Gesichtsschutz erforderlich.',
-        'uv_skin_protection' => 'Längeren oder wiederholten Hautkontakt mit ungehärtetem Produkt vermeiden. Für exponierte Haut wird eine Hautschutzcreme empfohlen.',
+        'uv_hand_protection' => 'Für ungehärtetes Acrylatprodukt chemikalienbeständige Schutzhandschuhe tragen (Nitril, Mindestdicke 0,4 mm empfohlen) und regelmäßig sowie beim ersten Anzeichen eines Versagens der Handschuhe wechseln.',
+        'uv_eye_protection' => 'Beim Umgang mit ungehärtetem Acrylatprodukt ist unter normalen Verwendungsbedingungen mindestens eine umlaufende Schutzbrille mit Seitenschutz (Wraparound-Schutzbrille) erforderlich. Bei erhöhter Spritzgefahr wird eine Chemikalienschutzbrille (Korbbrille) oder ein über der Schutzbrille getragener Gesichtsschutz empfohlen.',
+        'uv_skin_protection' => 'Längeren oder wiederholten Hautkontakt mit ungehärtetem Produkt vermeiden.',
         'ppe' => [
             'respiratory' => [
                 'scba'       => 'Wenn technische Maßnahmen die Konzentrationen in der Luft nicht unterhalb der geltenden Expositionsgrenzwerte halten können, ein NIOSH-zugelassenes Atemschutzgerät mit Druckluftversorgung oder ein umgebungsluftunabhängiges Atemschutzgerät (PA) im Rahmen eines Atemschutzprogramms gemäß 29 CFR 1910.134 verwenden. Filtergeräte mit Gasfilter sind für diesen Stoff nicht ausreichend.',
@@ -235,7 +235,7 @@ return [
             ],
             'hand_protection' => [
                 'impervious' => 'Undurchlässige chemikalienbeständige Schutzhandschuhe (Butylkautschuk oder Fluorelastomer (Viton) empfohlen) gemäß 29 CFR 1910.138. Das Tragen von zwei Paar Handschuhen wird empfohlen. Durchbruchzeit beim Handschuhhersteller erfragen (ASTM F739) und Handschuhe bei ersten Anzeichen von Beschädigung ersetzen.',
-                'sensitizer' => 'Chemikalienbeständige Schutzhandschuhe (Nitril empfohlen) gemäß 29 CFR 1910.138. Handschuhe häufig und bei jedem Anzeichen von Verunreinigung wechseln, um einer Sensibilisierung vorzubeugen. Durchbruchzeit beim Handschuhhersteller erfragen (ASTM F739).',
+                'sensitizer' => 'Chemikalienbeständige Schutzhandschuhe (Nitril empfohlen) gemäß 29 CFR 1910.138. Handschuhe häufig und beim ersten Anzeichen eines Versagens wechseln, um einer Sensibilisierung vorzubeugen. Durchbruchzeit beim Handschuhhersteller erfragen (ASTM F739).',
                 'resistant'  => 'Chemikalienbeständige Schutzhandschuhe (Nitril oder Neopren empfohlen) gemäß 29 CFR 1910.138. Durchbruchzeit beim Handschuhhersteller erfragen (ASTM F739).',
                 'general'    => 'Chemikalienbeständige Schutzhandschuhe (Nitril oder Neopren) werden als gute Arbeitshygienepraxis empfohlen, um Hautkontakt zu minimieren.',
                 'none'       => 'Unter normalen Verwendungsbedingungen ist kein besonderer Handschutz erforderlich. Handschuhe können als gute Arbeitshygienepraxis getragen werden.',
@@ -249,7 +249,7 @@ return [
             ],
             'skin_protection' => [
                 'suit'     => 'Chemikalienbeständiger Schutzanzug oder Overall, chemikalienbeständige Schürze und undurchlässige Stiefel. Notdusche und Augenspülstation müssen unmittelbar erreichbar sein. Kontaminierte Kleidung sofort ausziehen und vor erneutem Tragen waschen.',
-                'clothing' => 'Schutzkleidung (lange Ärmel und undurchlässige Schürze) tragen, um Hautkontakt zu vermeiden. Kontaminierte Kleidung ausziehen und vor erneutem Tragen waschen.',
+                'clothing' => 'Schutzkleidung tragen, um Hautkontakt zu vermeiden. Kontaminierte Kleidung ausziehen und vor erneutem Tragen waschen.',
                 'general'  => 'Geeignete Arbeitskleidung tragen, um Hautkontakt zu minimieren. Kontaminierte Kleidung vor erneutem Tragen waschen.',
                 'none'     => 'Unter normalen Verwendungsbedingungen ist keine besondere Schutzkleidung erforderlich.',
             ],

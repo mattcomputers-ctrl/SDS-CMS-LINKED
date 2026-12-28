@@ -17,7 +17,7 @@ class App
      * Kept in code, not in config/config.php (update.sh never touches that
      * file), so each deploy shows the version it brought.
      */
-    public const VERSION = '1.34';
+    public const VERSION = '1.35';
 
     /** @var array Full configuration array */
     private static array $config = [];

@@ -222,9 +222,9 @@ return [
         'skin_notation'         => 'Componentes con notación «piel» (la absorción a través de la piel puede contribuir significativamente a la exposición total; evitar el contacto con la piel): :names.',
         // Audit #35 — UV acrylate rule pack (UVAcrylateRulePack)
         'uv_respiratory' => 'Usar extracción localizada al manipular el producto sin curar; si se generan nieblas o vapores, usar un respirador purificador de aire aprobado por NIOSH con cartuchos para vapores orgánicos (29 CFR 1910.134).',
-        'uv_hand_protection' => 'Para el producto de acrilato sin curar, usar guantes resistentes a productos químicos (se recomienda nitrilo de al menos 0,4 mm de espesor) y sustituirlos al primer signo de contaminación.',
-        'uv_eye_protection' => 'Se requieren gafas protectoras herméticas (goggles) contra salpicaduras químicas o pantalla facial al manipular el producto de acrilato sin curar.',
-        'uv_skin_protection' => 'Evitar el contacto prolongado o repetido de la piel con el producto sin curar. Se recomienda una crema de barrera para la piel expuesta.',
+        'uv_hand_protection' => 'Para el producto de acrilato sin curar, usar guantes resistentes a productos químicos (se recomienda nitrilo de al menos 0,4 mm de espesor) y sustituirlos con regularidad y al primer signo de falla de los guantes.',
+        'uv_eye_protection' => 'Las gafas de seguridad envolventes son la protección mínima obligatoria al manipular el producto de acrilato sin curar en condiciones normales de uso. Se recomiendan gafas protectoras herméticas (goggles) contra salpicaduras químicas, o una pantalla facial colocada sobre las gafas de seguridad, cuando las salpicaduras sean más probables.',
+        'uv_skin_protection' => 'Evitar el contacto prolongado o repetido de la piel con el producto sin curar.',
         'ppe' => [
             'respiratory' => [
                 'scba'       => 'Cuando los controles de ingeniería no puedan mantener las concentraciones en el aire por debajo de los límites de exposición aplicables, usar un respirador con suministro de aire o un equipo de respiración autónomo (ERA) aprobado por NIOSH, dentro de un programa de protección respiratoria conforme a 29 CFR 1910.134. Los respiradores purificadores de aire con cartucho no son adecuados para este material.',
@@ -235,7 +235,7 @@ return [
             ],
             'hand_protection' => [
                 'impervious' => 'Guantes impermeables resistentes a productos químicos (se recomienda caucho de butilo o fluoroelastómero (Viton)) conforme a 29 CFR 1910.138. Se recomienda el uso de doble guante. Verificar el tiempo de ruptura (permeación) con el fabricante de los guantes (ASTM F739) y reemplazar los guantes ante el primer signo de deterioro.',
-                'sensitizer' => 'Guantes resistentes a productos químicos (se recomienda nitrilo) conforme a 29 CFR 1910.138. Cambiar los guantes con frecuencia y ante cualquier signo de contaminación para prevenir la sensibilización. Verificar el tiempo de ruptura (permeación) con el fabricante de los guantes (ASTM F739).',
+                'sensitizer' => 'Guantes resistentes a productos químicos (se recomienda nitrilo) conforme a 29 CFR 1910.138. Cambiar los guantes con frecuencia y al primer signo de falla para prevenir la sensibilización. Verificar el tiempo de ruptura (permeación) con el fabricante de los guantes (ASTM F739).',
                 'resistant'  => 'Guantes resistentes a productos químicos (se recomienda nitrilo o neopreno) conforme a 29 CFR 1910.138. Verificar el tiempo de ruptura (permeación) con el fabricante de los guantes (ASTM F739).',
                 'general'    => 'Se recomiendan guantes resistentes a productos químicos (nitrilo o neopreno) como buena práctica de higiene industrial para minimizar el contacto con la piel.',
                 'none'       => 'No se requiere protección especial de las manos en condiciones normales de uso. Pueden usarse guantes como buena práctica de higiene industrial.',
@@ -249,7 +249,7 @@ return [
             ],
             'skin_protection' => [
                 'suit'     => 'Traje o mono de protección resistente a productos químicos, delantal resistente a productos químicos y botas impermeables. Debe haber una ducha de emergencia y una estación lavaojos accesibles de inmediato. Quitarse inmediatamente la ropa contaminada y lavarla antes de volver a usarla.',
-                'clothing' => 'Usar ropa protectora (mangas largas y delantal impermeable) para evitar el contacto con la piel. Quitarse la ropa contaminada y lavarla antes de volver a usarla.',
+                'clothing' => 'Usar ropa protectora para evitar el contacto con la piel. Quitarse la ropa contaminada y lavarla antes de volver a usarla.',
                 'general'  => 'Usar ropa de trabajo adecuada para minimizar el contacto con la piel. Lavar la ropa contaminada antes de volver a usarla.',
                 'none'     => 'No se requiere ropa protectora especial en condiciones normales de uso.',
             ],

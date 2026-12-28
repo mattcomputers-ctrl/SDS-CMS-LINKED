@@ -434,7 +434,7 @@ Items A1–A12 of the fixed-text review. Do this after 3.8c and before 3.9. Most
    - [ ] Pressed after items 2–7. The 3.8c item 6 query shows `bumped` = `total` for a timestamp taken just before pressing it.
 9. **Live-DB suites.** Re-run 3.8. `HazardEngineGoldenTest` may report the two new result keys (`stot_details`, `stot_incomplete`). If that is the only difference, refresh its expected output; anything else is a regression.
 10. **Spot checks (EN + one other language, PDF and `?html=1` preview).**
-    - [ ] UV ink: Section 2 Other hazards "Uncured product may polymerize …"; the Section 2 and Section 8 glove and eyewear lines are the UV sentences alone (no nitrile-vs-butyl or glasses-then-goggles pair); Section 4 Notes "If exposed or concerned: Get medical advice/attention." when H340–H373 apply; Section 7 lists "peroxides and free-radical initiators" and, with a family storage range, "Store between X and Y °C (A–B °F)."; Section 10 "Hazardous polymerization may occur …" plus the inhibitor sentence only when acrylates are present; Section 13 "Small amounts of non-hazardous residue may be cured before disposal where permitted." (clean RCRA, complete composition only); Section 14 "UV/EB-curable product: protect from heat and direct sunlight …".
+    - [ ] UV ink: Section 2 Other hazards "Uncured product may polymerize …"; the Section 2 and Section 8 glove and eyewear lines are the UV sentences alone (no tier sentence in front of them; wording of 2026-12-28: 3.8ah); Section 4 Notes "If exposed or concerned: Get medical advice/attention." when H340–H373 apply; Section 7 lists "peroxides and free-radical initiators" and, with a family storage range, "Store between X and Y °C (A–B °F)."; Section 10 "Hazardous polymerization may occur …" plus the inhibitor sentence only when acrylates are present; Section 13 "Small amounts of non-hazardous residue may be cured before disposal where permitted." (clean RCRA, complete composition only); Section 14 "UV/EB-curable product: protect from heat and direct sunlight …".
     - [ ] Water-based ink: Section 7 "Protect from freezing."; Section 10 conditions include freezing and "temperatures above Y °C"; Section 9 pH "8.0 – 9.5 (typical)" when the family has one.
     - [ ] Solvent ink: Section 5 "Combustion may produce carbon monoxide, carbon dioxide, [nitrogen oxides / sulfur oxides / hydrogen halides,] and other toxic gases." names the same elements as Section 10; Section 5 and Section 9 print the identical "NN °C (NNN °F) (calculated)" flash point; Section 14 adds the Class 3 (and marine pollutant) fragments.
     - [ ] Every sheet: Section 13 "Contaminated Packaging" line; Section 6 aquatic sentence word-for-word equal to the Section 2 H400–H413 statement; Section 8 skin-notation line names the components whose limit Notes carry "Skin" (trade secrets by description); a product with no exposure-limit rows starts Engineering Controls with a sentence that does not mention exposure limits; Section 15 Prop 65 reads "… which is known …" / "… which are known …" by count, cancer clause first; Section 16 defines SDS/HDS/FDS, ASTM, ISEA and PBT where they appear.
@@ -863,6 +863,20 @@ Owner, 2026-12-28: "please resize the private label manufacturer's logo to fit i
 4. - [ ] The same product without a private label: the label is as before.
 5. - [ ] Pick a Private Label Manufacturer: **Manufacturer on Label** changes to it, and can be changed to None or our company. With the manufacturer still selected there, set Private Label Manufacturer back to None: Manufacturer on Label goes back to None too.
 6. - [ ] Tests end "0 failures" (no database): `php /var/www/sds-system/tests/Services/SdsHeaderLogoTest.php` and `php /var/www/sds-system/tests/Services/PrivateLabelGhsLabelTest.php`.
+
+### 3.8ah Glove, eyewear and clothing wording (2026-12-28, v1.35, no migration)
+
+Owner, 2026-12-28: ink always gets on gloves, so "replace them at the first sign of contamination" cannot be followed. Section 8 and Section 2 (Recommended PPE) change on every product that prints these sentences, in English, Spanish, French and German:
+
+- UV gloves: "... and replace them regularly and at the first sign of glove failure."
+- UV eyewear: "Wraparound safety glasses are the required minimum when handling uncured acrylate product under normal conditions of use. Chemical splash goggles, or a face shield worn over the safety glasses, are recommended when splashing is more likely." UV products with H314 or H318 keep "Chemical splash goggles and a face shield ...".
+- UV skin: no barrier cream sentence.
+- Every product, UV or not: "Wear protective clothing to prevent skin contact. ..." without "(long sleeves and an impervious apron)", and skin sensitizer gloves "Change gloves frequently and at the first sign of glove failure to prevent sensitization." Products with H310, H311 or H314 keep the chemical-resistant suit, apron and boots.
+
+1. - [ ] Open the SDS preview of a UV ink and of a product that is not UV: Sections 2 and 8 print the new sentences.
+2. - [ ] Published SDSs (aliases, private labels and resale items too) keep the old wording until they are published again; nothing marks them for it. To change them all at once: Settings → Maintenance → **Bump ALL unblocked SDSs**, then Bulk SDS Publish (several hours).
+3. - [ ] A product with its own typed Section 8 text for gloves, eyes or skin keeps that text: SDS editor, Section 8.
+4. - [ ] `php /var/www/sds-system/tests/Services/SDSGeneratorSection8UvPpeNotationTest.php` ends "0 failures" (no database).
 
 ### 3.9 Finish
 

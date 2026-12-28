@@ -237,9 +237,9 @@ return [
         'skin_notation'         => 'Components with a skin notation (absorption through the skin can contribute significantly to overall exposure; avoid skin contact): :names.',
         // Audit #35 — UV acrylate rule pack (UVAcrylateRulePack)
         'uv_respiratory' => 'Use local exhaust ventilation when handling uncured product; if mist or vapor is generated, use a NIOSH-approved air-purifying respirator with organic vapor cartridges (29 CFR 1910.134).',
-        'uv_hand_protection' => 'For uncured acrylate product, wear chemical-resistant gloves (nitrile, minimum 0.4 mm thickness recommended) and replace them at the first sign of contamination.',
-        'uv_eye_protection' => 'Chemical splash goggles or a face shield are required when handling uncured acrylate product.',
-        'uv_skin_protection' => 'Avoid prolonged or repeated skin contact with uncured product. A barrier cream is recommended for exposed skin.',
+        'uv_hand_protection' => 'For uncured acrylate product, wear chemical-resistant gloves (nitrile, minimum 0.4 mm thickness recommended) and replace them regularly and at the first sign of glove failure.',
+        'uv_eye_protection' => 'Wraparound safety glasses are the required minimum when handling uncured acrylate product under normal conditions of use. Chemical splash goggles, or a face shield worn over the safety glasses, are recommended when splashing is more likely.',
+        'uv_skin_protection' => 'Avoid prolonged or repeated skin contact with uncured product.',
         // PPE sentences, selected per field by HazardEngine::derivePPE tier
         // (section8.ppe.<field>.<tier>). 'general' = classified product, no
         // H-code on this route; 'none' = no H-codes at all.
@@ -253,7 +253,7 @@ return [
             ],
             'hand_protection' => [
                 'impervious' => 'Impervious chemical-resistant gloves (butyl rubber or fluoroelastomer (Viton) recommended) meeting 29 CFR 1910.138. Double gloving is recommended. Verify breakthrough time with the glove manufacturer (ASTM F739) and replace gloves at the first sign of degradation.',
-                'sensitizer' => 'Chemical-resistant gloves (nitrile recommended) meeting 29 CFR 1910.138. Change gloves frequently and at any sign of contamination to prevent sensitization. Verify breakthrough time with the glove manufacturer (ASTM F739).',
+                'sensitizer' => 'Chemical-resistant gloves (nitrile recommended) meeting 29 CFR 1910.138. Change gloves frequently and at the first sign of glove failure to prevent sensitization. Verify breakthrough time with the glove manufacturer (ASTM F739).',
                 'resistant'  => 'Chemical-resistant gloves (nitrile or neoprene recommended) meeting 29 CFR 1910.138. Verify breakthrough time with the glove manufacturer (ASTM F739).',
                 'general'    => 'Chemical-resistant gloves (nitrile or neoprene) are recommended as good industrial hygiene practice to minimize skin contact.',
                 'none'       => 'No special hand protection required under normal conditions of use. Gloves may be worn as good industrial hygiene practice.',
@@ -267,7 +267,7 @@ return [
             ],
             'skin_protection' => [
                 'suit'     => 'Chemical-resistant protective suit or coveralls, chemical-resistant apron and impervious boots. An emergency safety shower and eyewash station must be immediately accessible. Remove contaminated clothing immediately and launder before reuse.',
-                'clothing' => 'Wear protective clothing (long sleeves and an impervious apron) to prevent skin contact. Remove contaminated clothing and launder before reuse.',
+                'clothing' => 'Wear protective clothing to prevent skin contact. Remove contaminated clothing and launder before reuse.',
                 'general'  => 'Wear suitable work clothing to minimize skin contact. Launder contaminated clothing before reuse.',
                 'none'     => 'No special protective clothing required under normal conditions of use.',
             ],

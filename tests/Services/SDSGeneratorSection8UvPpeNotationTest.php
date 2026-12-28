@@ -83,9 +83,10 @@ $p = $s8->invoke($gen, hz(['H315', 'H317', 'H319']), [], [], $liq, true);
 check($p['hand_protection'] === $tr('uv_hand_protection'), 'H315/H317/H319: hand is the UV sentence alone', $p['hand_protection']);
 check(substr_count(strtolower($p['hand_protection']), 'nitrile') === 1, 'hand names nitrile once (no tier sentence)', $p['hand_protection']);
 check($p['eye_protection'] === $tr('uv_eye_protection'), 'H315/H317/H319: eye is the UV sentence alone', $p['eye_protection']);
-check(!str_contains(strtolower($p['eye_protection']), 'safety glasses'), 'eye no longer offers safety glasses', $p['eye_protection']);
+check($p['hand_protection'] === 'For uncured acrylate product, wear chemical-resistant gloves (nitrile, minimum 0.4 mm thickness recommended) and replace them regularly and at the first sign of glove failure.', 'hand: replace gloves regularly and at the first sign of glove failure (owner 2026-12-28)', $p['hand_protection']);
+check($p['eye_protection'] === 'Wraparound safety glasses are the required minimum when handling uncured acrylate product under normal conditions of use. Chemical splash goggles, or a face shield worn over the safety glasses, are recommended when splashing is more likely.', 'eye: wraparound safety glasses minimum, goggles, or face shield over the glasses, when splashing is more likely (owner 2026-12-28)', $p['eye_protection']);
 check($p['respiratory'] === $tr('ppe.respiratory.general') . ' ' . $tr('uv_respiratory'), 'respiratory: tier + UV appended (unchanged)', $p['respiratory']);
-check($p['skin_protection'] === $tr('ppe.skin_protection.clothing') . ' ' . $tr('uv_skin_protection'), 'skin: tier + UV appended (unchanged)', $p['skin_protection']);
+check($p['skin_protection'] === 'Wear protective clothing to prevent skin contact. Remove contaminated clothing and launder before reuse. Avoid prolonged or repeated skin contact with uncured product.', 'skin: no sleeves, apron or barrier cream (owner 2026-12-28)', $p['skin_protection']);
 
 $p = $s8->invoke($gen, hz(['H315', 'H319']), [], [], $liq, true);
 check($p['hand_protection'] === $tr('uv_hand_protection'), 'H315/H319: resistant tier replaced by UV hand', $p['hand_protection']);
@@ -128,6 +129,8 @@ check(
 $off = $s8->invoke($gen, $hzS, [], [], $liq, false);
 check($off['hand_protection'] === $tr('ppe.hand_protection.sensitizer'), 'pack off: sensitizer glove tier', $off['hand_protection']);
 check($off['eye_protection'] === $tr('ppe.eye_protection.goggles'), 'pack off: goggles tier', $off['eye_protection']);
+check($off['skin_protection'] === 'Wear protective clothing to prevent skin contact. Remove contaminated clothing and launder before reuse.', 'not UV: the same clothing sentence, no sleeves or apron (owner 2026-12-28)', $off['skin_protection']);
+check(str_contains($off['hand_protection'], 'Change gloves frequently and at the first sign of glove failure to prevent sensitization.'), 'not UV: change gloves at the first sign of glove failure (owner 2026-12-28)', $off['hand_protection']);
 foreach (['es', 'fr', 'de'] as $lang) {
     $tl = new TranslationService($lang);
     $gl = new SDSGenerator($tl);
@@ -135,6 +138,18 @@ foreach (['es', 'fr', 'de'] as $lang) {
     $sl = m($gl, 'section8')->invoke($gl, $hzS, [], [], $liq, true);
     check($sl['hand_protection'] === $tl->get('section8.uv_hand_protection'), "{$lang}: hand is the translated UV sentence", $sl['hand_protection']);
     check($sl['eye_protection'] === $tl->get('section8.uv_eye_protection'), "{$lang}: eye is the translated UV sentence", $sl['eye_protection']);
+    check($sl['skin_protection'] === $tl->get('section8.ppe.skin_protection.clothing') . ' ' . $tl->get('section8.uv_skin_protection') && $sl['skin_protection'] !== $p8['skin_protection'], "{$lang}: skin is the translated clothing + UV wording", $sl['skin_protection']);
+    $sl2 = m($gl, 'section2')->invoke($gl, $hzS, [])['ppe_recommendations'];
+    check([$sl2['hand_protection'], $sl2['eye_protection'], $sl2['skin_protection']] === [$sl['hand_protection'], $sl['eye_protection'], $sl['skin_protection']], "{$lang}: Section 2 prints the same gloves / eyes / skin text", $sl2);
+}
+
+// Owner 2026-12-28: ink always gets on gloves; no sleeves / apron / barrier cream. Gone from every sentence in every language.
+foreach (['en' => ['contamination', 'sleeves', 'impervious apron', 'barrier cream'], 'es' => ['contaminación', 'mangas largas', 'delantal impermeable', 'crema de barrera'],
+    'fr' => ['contamination', 'manches longues', 'tablier imperméable', 'crème barrière'], 'de' => ['Verunreinigung', 'lange Ärmel', 'undurchlässige Schürze', 'Hautschutzcreme']] as $lang => $gone) {
+    $s = (require $basePath . '/templates/translations/' . $lang . '.php')['section8'];
+    $texts = array_merge($s['ppe']['hand_protection'], $s['ppe']['skin_protection'], [$s['uv_hand_protection'], $s['uv_skin_protection']]);
+    $left = array_filter($texts, static fn(string $v): bool => str_replace($gone, '', $v) !== $v);
+    check($left === [], "{$lang}: no old glove / clothing wording left", $left);
 }
 
 // ---------------------------------------------------------------------

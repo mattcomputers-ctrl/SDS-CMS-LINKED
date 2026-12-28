@@ -265,7 +265,8 @@ class UVAcrylateRulePack
 
     /**
      * UV acrylate PPE sentences, one per HazardEngine::PPE_FIELDS entry, that
-     * SDSGenerator::resolvePPE() appends to a field whose tier is hazard-driven or when the mixture carries H317 (audit #35, #29).
+     * SDSGenerator::resolvePPE() uses for a field whose tier is hazard-driven or when the mixture carries H317 (audit #35, #29):
+     * gloves and eyewear replace the tier sentence, respiratory and clothing are appended to it.
      *
      * @return array<string,string>  field => translated sentence
      */

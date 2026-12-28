@@ -202,7 +202,7 @@
                     </option>
                 <?php endforeach; ?>
             </select>
-            <small class="text-muted">Prints the name, address and phone. None unless you pick one.</small>
+            <small class="text-muted">Prints the name, address and phone. Picking a private label manufacturer selects it here; you can change it.</small>
         </div>
         </div>
 
@@ -246,7 +246,7 @@
         <li><strong>Signal Word</strong> — "DANGER" or "WARNING", in bold black</li>
         <li><strong>Hazard and Precautionary Statements</strong> — One combined statement area: "Hazard Statements:" and the hazard statements, then on the same line "Precautionary Statements:" and the precautionary statements (prevention, response, storage, disposal). Words only, no H- or P-codes; 6 pt or larger; as many as fit, with a note to see the SDS when some do not. A template has one Hazard &amp; Precautionary Statements field for them. An older template that still has separate hazard and precautionary fields (another field is in the way) fills them as one area, hazard field first. A product with no statements, no signal word and no pictograms prints "Hazard Statements: None required. Precautionary Statements: None required.", and when it is not classified, "Not classified as hazardous under OSHA 29 CFR 1910.1200." Not when its classification calls for statements (for example a hazard override that lists Skin Corrosion but no H-codes): the area then stays blank.</li>
         <li><strong>Pictograms</strong> — GHS hazard pictograms (red diamond symbols). A product with none prints "No GHS pictograms required." in their place. A classified product does not when its classification calls for a pictogram (for example a hazard override that lists Skin Corrosion but no pictogram) or uses a hazard class the system does not know, or when its hazard override has only a Signal Word (no Hazard Class and no H-Code).</li>
-        <li><strong>Supplier Identification</strong> — Company name, address, and phone number of the manufacturer picked under Manufacturer on Label. None is printed unless one is picked</li>
+        <li><strong>Supplier Identification</strong> — Company name, address, and phone number of the manufacturer picked under Manufacturer on Label. A private label starts with its own manufacturer picked; otherwise none is printed unless you pick one</li>
         <li><strong>Lot Number</strong> — Up to 12-digit production lot identifier</li>
     </ul>
 </details>
@@ -349,8 +349,8 @@ document.addEventListener('DOMContentLoaded', function() {
     // ── Private label: product, manufacturer, item ─────────────────────
     // The manufacturers are those with an item of the product, the items
     // those of the manufacturer picked; the only item is picked at once.
-    // With a manufacturer picked, "Manufacturer on Label" offers us and
-    // them only (the server checks it all again).
+    // With a manufacturer picked, "Manufacturer on Label" goes to them and
+    // offers them, us and None only (the server checks it all again).
     var plMfgSelect = document.getElementById('private_label_manufacturer_id');
     var plSelect = document.getElementById('private_label_item_id');
     var mfgSelect = document.getElementById('manufacturer_id');
@@ -403,10 +403,19 @@ document.addEventListener('DOMContentLoaded', function() {
     function syncManufacturers() {
         if (!mfgSelect) return;
         var own = plMfgSelect.value;
-        // A customer dropped (None, or another product): the name goes from
-        // the label too, or it would print on the next label of our own.
-        if (plMfg && plMfg !== own && mfgSelect.value === plMfg) mfgSelect.value = '';
-        plMfg = own;
+        if (plMfg !== own) {
+            if (own) {
+                // A customer picked: their name goes on the label (owner,
+                // 2026-12-28); None or our company can still be picked after.
+                mfgSelect.value = own;
+                if (mfgSelect.selectedIndex < 0) mfgSelect.value = '';
+            } else if (mfgSelect.value === plMfg) {
+                // Dropped (None, or another product): the name goes from the
+                // label too, or it would print on the next label of our own.
+                mfgSelect.value = '';
+            }
+            plMfg = own;
+        }
         Array.prototype.forEach.call(mfgSelect.options, function(o) {
             var other = !!own && o.value !== '' && o.value !== 'company' && o.value !== own;
             o.disabled = other;

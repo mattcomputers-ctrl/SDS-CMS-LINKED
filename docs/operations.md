@@ -1660,7 +1660,11 @@ Code and Description on the GHS label." English labels only: the Mexico /
 South America label is unchanged. SDSs are unchanged.
 
 - **Manufacturer on Label:** None (the default), our company, or a private
-  label manufacturer. The one picked prints its name, address and phone.
+  label manufacturer. Picking a **Private Label Manufacturer** selects it
+  here too (owner, 2026-12-28); it can be changed to None or our company.
+  Setting the private label manufacturer back to None, or picking another
+  product, takes that name off again. The one picked prints its name,
+  address and phone.
   OSHA 29 CFR 1910.1200(f)(1) asks for the name, address and phone of the
   manufacturer, importer or other responsible party on containers that
   leave the workplace: pick one, or have it on another label of the

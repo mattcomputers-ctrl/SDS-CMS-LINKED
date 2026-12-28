@@ -549,6 +549,7 @@ check(str_contains($view, 'name="private_label_item_id"') && strpos($view, 'id="
 check(str_contains($view, 'plSelect.required = !plSelect.disabled;') && str_contains($view, "return String(it.manufacturer_id) === own;"), 'page: the items of the manufacturer picked, and one must be picked');
 $mfgAt = (int) strpos($view, 'id="manufacturer_id"');
 check(preg_match('/id="manufacturer_id" class="input" autocomplete="off">\s*<option value="">None<\/option>\s*<option value="company"><\?= e\(\$companyName\) \?><\/option>\s*<\?php foreach \(\$manufacturers/', $view) === 1, 'page: manufacturer None (first, so the default), our company, then the private label manufacturers', substr($view, $mfgAt, 300));
+check(preg_match("/if \(plMfg !== own\) \{\s+if \(own\) \{[^}]*?mfgSelect\.value = own;/", $view) === 1, 'page: picking the private label manufacturer selects it under Manufacturer on Label (owner, 2026-12-28)');
 $ctl = $src('src/Controllers/LabelController.php');
 $gen = substr($ctl, (int) strpos($ctl, 'public function generate(): void'), (int) strpos($ctl, 'private function generateSpanish(') - (int) strpos($ctl, 'public function generate(): void'));
 check(str_contains($gen, 'self::privateLabelItemsOf($finishedGoodId, $resaleCode, $rawMaterialOnly)') && str_contains($gen, 'rawMaterialAutoBlocks([$privateLabelItem]')
@@ -569,7 +570,7 @@ check($aliasAt !== false && $gateAt !== false && $aliasAt < $gateAt && $gateAt <
 check(str_contains($gen, "self::refusePrivateLabel(\$privateLabelItem, can_read('sds') ? \$block"), 'generate(): the missing CAS numbers and percentages only for users who can open the SDS');
 $idx = substr($ctl, (int) strpos($ctl, 'public function index(): void'), (int) strpos($ctl, 'public function esCodes(') - (int) strpos($ctl, 'public function index(): void'));
 check(str_contains($idx, 'static fn(array $t): bool => !LabelTemplate::isArchived($t)'), 'index(): offers no archived template');
-check(str_contains($view, "if (plMfg && plMfg !== own && mfgSelect.value === plMfg) mfgSelect.value = '';"), 'page: the customer\'s name goes when its item is dropped');
+check(preg_match("/\} else if \(mfgSelect\.value === plMfg\) \{[^}]*?mfgSelect\.value = '';/", $view) === 1, 'page: the customer\'s name goes when its item is dropped');
 check(!str_contains($src('src/Views/label-templates/edit.php'), 'step="0.001"'), 'template editor: OL835\'s 0.6875 in margin is a valid value, so it can be saved');
 $spanish = substr($ctl, (int) strpos($ctl, 'private function generateSpanish('));
 check(!str_contains($spanish, 'private_label_item_id') && !str_contains($spanish, 'manufacturerPick'), 'the Mexico / South America label reads neither');

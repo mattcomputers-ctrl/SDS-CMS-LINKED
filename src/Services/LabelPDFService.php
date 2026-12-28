@@ -27,8 +27,8 @@ use SDS\Models\LabelTemplate;
  *
  * Template labels print no manufacturer unless one is picked, and can print
  * as a private label: the customer's item code and description in their own
- * 'private_label_item' field and the lot number without our code (owner,
- * 2026-12-23; generateFromTemplate()).
+ * 'private_label_item' field (owner, 2026-12-23; generateFromTemplate()).
+ * The lot number is always followed by our own product code.
  *
  * Hazard and precautionary statements print as words only, without their
  * H / P codes, in one combined statement area per label: one paragraph,
@@ -71,6 +71,40 @@ class LabelPDFService
      */
     private const PRIVATE_LABEL_PREFIX = 'ITEM:';
     private const PRIVATE_LABEL_CODE_MIN_FONT_SIZE = 4.0;
+
+    /**
+     * A private label on OL835 (owner, 2026-12-28: "I need this to fit on
+     * OL835"; "remove the color block and rearrange if needed to make more
+     * space"), % of the label inside its padding: the item code and
+     * description, the lot number with our code and the net weight on the top line, and
+     * everything below it for the hazard information, as on our own labels.
+     * 'private_label_item' is here the space at the bottom the statements
+     * and the Prop 65 warning grow into (fillLabelHeight()); the item itself
+     * goes to PRIVATE_LABEL_ITEM_FIELD. A manufacturer, when one is picked,
+     * takes one line at the bottom (PRIVATE_LABEL_SUPPLIER_FIELD).
+     */
+    private const PRIVATE_LABEL_FIELDS = [
+        'lot_item_code'      => ['x' => 54, 'y' => 0, 'width' => 25, 'height' => 16, 'font_size' => 7],
+        'net_weight'         => ['x' => 79, 'y' => 0, 'width' => 21, 'height' => 16, 'font_size' => 7],
+        'signal_word'        => ['x' => 0, 'y' => 17, 'width' => 22, 'height' => 8],
+        'pictograms'         => ['x' => 0, 'y' => 25, 'width' => 22, 'height' => 35],
+        'statements'         => ['x' => 23, 'y' => 17, 'width' => 77, 'height' => 43],
+        'prop65_warning'     => ['x' => 0, 'y' => 61, 'width' => 100, 'height' => 19],
+        'private_label_item' => ['x' => 0, 'y' => 80, 'width' => 100, 'height' => 20],
+    ];
+    private const PRIVATE_LABEL_ITEM_FIELD = ['x' => 0, 'y' => 0, 'width' => 54, 'height' => 15, 'font_size' => 10];
+    /**
+     * The top line of it (owner, 2026-12-28): nothing under 7 pt. A long item
+     * code and description goes on up to 4 lines at 7 pt, everything below
+     * lower ("shrink font size and then if that's not enough wrap text and
+     * drop everything down to make room for another line"). A long lot
+     * number with code, or net weight, takes width from it, up to where it
+     * has a quarter of the label ("should have a 7 pt floor also").
+     */
+    private const PRIVATE_LABEL_MIN_SIZE = 7.0;
+    private const PRIVATE_LABEL_MAX_LINES = 4;
+    private const PRIVATE_LABEL_ITEM_MIN_WIDTH = 25.0;
+    private const PRIVATE_LABEL_SUPPLIER_FIELD = ['x' => 0, 'y' => 91, 'width' => 100, 'height' => 9, 'font_size' => 6, 'align' => 'C'];
 
     /** Prop 65 warning: padding inside its field, and the gap between pictogram and text (mm). */
     private const PROP65_PAD = 0.8;
@@ -388,13 +422,17 @@ class LabelPDFService
      * $privateLabelItem (owner, 2026-12-23) makes them private label labels:
      * the customer's item code and description print in the template's
      * 'private_label_item' field, "Have a separate space on the private label
-     * for their product code and description", and our own code is nowhere on
-     * them: not after the lot number, not in the PDF's title. Null (our own
-     * labels): the field prints nothing.
+     * for their product code and description". The lot number is followed by
+     * our own base product code ($fg), as on our own labels, never the alias
+     * (owner, 2026-12-28: "that just doesn't work for our current workflow"
+     * without it); the PDF's title has the customer's code. They have no
+     * colour block (owner, 2026-12-28). A template of OL835's size without
+     * that field prints them in their own arrangement (PRIVATE_LABEL_FIELDS).
+     * Null (our own labels): the field prints nothing.
      *
      * @param bool $hideManufacturer no manufacturer on the label (Section 1's otherwise)
      * @param array{code:string,description?:string}|null $privateLabelItem
-     * @throws \RuntimeException when a private label item cannot be printed on this template (no field, or too small for the code)
+     * @throws \RuntimeException when a private label item cannot be printed on this template (no field, too small for the code, or no room beside the Prop 65 warning)
      */
     public function generateFromTemplate(
         array $sdsData,
@@ -428,8 +466,8 @@ class LabelPDFService
         $section2 = $sdsData['sections'][2] ?? [];
         $hazard   = $sdsData['hazard_result'] ?? [];
 
-        // The code printed after the lot number: none on a private label.
-        $itemCode     = $privateLabelItem === null ? $fg['product_code'] : '';
+        // Our own code, printed after the lot number, on a private label too.
+        $itemCode     = $fg['product_code'];
         $signalWord   = $section2['signal_word'] ?? $hazard['signal_word'] ?? null;
         $pictograms   = $section2['pictograms'] ?? $hazard['pictograms'] ?? [];
         $hStatements  = self::labelHazardStatements($section2, $hazard);
@@ -467,7 +505,34 @@ class LabelPDFService
 
         // Laid out before any label: a private label never prints without its code.
         $privateLabelLines = null;
-        [$layout, $moved] = $this->fitLabelHeight($pdf, $layout, $labelW, $labelH, $defaultFont, $prop65Text, $privateLabelItem !== null, $hStatements, $pStatements);
+        $arranged = false;
+        if ($privateLabelItem !== null) {
+            $colorCode = 'none';
+            $arranged = $labelW >= 150 && $labelH >= 36 && $labelW >= 3 * $labelH   // as large as OL835 (152.4 x 38.1 mm)
+                && !LabelTemplate::hasPrivateLabelField(['label_width' => $labelW, 'label_height' => $labelH, 'field_layout' => $layout]);
+        }
+        if ($arranged) {
+            $name = (string) ($template['name'] ?? '');
+            $top = $this->privateLabelTopLine($pdf, $layout, $labelW, $labelH, $defaultFont, $lotNumber . $itemCode, $netWeight);
+            // Fewer lines for the item when a very long Prop 65 warning needs the room.
+            $fitted = null;
+            for ($maxLines = self::PRIVATE_LABEL_MAX_LINES; $fitted === null && $maxLines >= 1; $maxLines--) {
+                $itemField = $this->privateLabelItemField($pdf, $top['private_label_item'], $labelW, $labelH, $defaultFont, $privateLabelItem, $name, $maxLines);
+                $fitted = $this->privateLabelArrangement($layout, $top, !$hideManufacturer, $labelW, $labelH, $prop65Text, $itemField['height'] - self::PRIVATE_LABEL_ITEM_FIELD['height']);
+                if ($fitted !== null) {
+                    [$fitted] = $this->fitLabelHeight($pdf, $fitted, $labelW, $labelH, $defaultFont, $prop65Text, false, $hStatements, $pStatements);
+                    if ($prop65Text !== '' && $this->leavesOutPrecautions($pdf, $fitted, $labelW, $labelH, $defaultFont, $hStatements, $pStatements)) {
+                        $fitted = null;
+                    }
+                }
+            }
+            if ($fitted === null) {
+                throw new \RuntimeException('The Prop 65 warning of this product is too long for a private label on label template "' . $name . '", so nothing was printed.');
+            }
+            [$layout, $moved] = [['private_label_item' => $itemField] + $fitted, false];
+        } else {
+            [$layout, $moved] = $this->fitLabelHeight($pdf, $layout, $labelW, $labelH, $defaultFont, $prop65Text, $privateLabelItem !== null, $hStatements, $pStatements);
+        }
         if ($privateLabelItem !== null) {
             $name = (string) ($template['name'] ?? '');
             try {
@@ -1241,6 +1306,137 @@ class LabelPDFService
     // ── Template-based field renderers ────────────────────────────────────
 
     /**
+     * The three fields of the top line, in the template's own text size and
+     * weight: the lot number with our code ($lotText) and the net weight at
+     * the largest size that fits their fields, PRIVATE_LABEL_MIN_SIZE or
+     * more. One that does not fit at that size gets a wider field, from the
+     * item's. Only when that would leave the item less than
+     * PRIVATE_LABEL_ITEM_MIN_WIDTH do they get smaller, as on our own labels.
+     *
+     * @return array{private_label_item:array,lot_item_code:array,net_weight:array}
+     */
+    private function privateLabelTopLine(\TCPDF $pdf, array $template, float $labelW, float $labelH, float $defaultFont, string $lotText, string $netWeight): array
+    {
+        $texts = ['lot_item_code' => 'LOT: ' . $lotText, 'net_weight' => $netWeight === '' ? '' : 'NET WT: ' . $netWeight];
+        $pad = self::cellPadding($pdf);
+        $fields = [];
+        foreach ($texts as $key => $text) {
+            $field = self::PRIVATE_LABEL_FIELDS[$key];
+            if (isset($template[$key]['bold'])) {
+                $field['bold'] = $template[$key]['bold'];
+            }
+            $size = (float) ($template[$key]['font_size'] ?? 0) ?: (float) $field['font_size'];
+            // The text (measured in one weight, as fitFontSize() does) and the cell's padding.
+            $needs = static function (float $size) use ($pdf, $pad, $text, $field, $labelW): float {
+                $pdf->SetFont('helvetica', !isset($field['bold']) || !empty($field['bold']) ? 'B' : '', $size);
+                return ($pdf->GetStringWidth($text) + $pad['L'] + $pad['R'] + self::FIT_EPSILON) / ($labelW - 2) * 100;
+            };
+            while ($size > self::PRIVATE_LABEL_MIN_SIZE && $needs($size) > $field['width']) {
+                $size -= 0.25;
+            }
+            $field['font_size'] = max($size, self::PRIVATE_LABEL_MIN_SIZE);
+            if ($text !== '') {
+                $field['width'] = max($field['width'], $needs($field['font_size']));
+            }
+            $fields[$key] = $field;
+        }
+        $over = $fields['lot_item_code']['width'] + $fields['net_weight']['width'] - (100 - self::PRIVATE_LABEL_ITEM_MIN_WIDTH);
+        if ($over > 0) {
+            $scale = 1 - $over / ($fields['lot_item_code']['width'] + $fields['net_weight']['width']);
+            $fields['lot_item_code']['width'] *= $scale;
+            $fields['net_weight']['width'] *= $scale;
+        }
+        $fields['net_weight']['x'] = 100 - $fields['net_weight']['width'];
+        $fields['lot_item_code']['x'] = $fields['net_weight']['x'] - $fields['lot_item_code']['width'];
+        return ['private_label_item' => ['width' => $fields['lot_item_code']['x']] + self::PRIVATE_LABEL_ITEM_FIELD] + $fields;
+    }
+
+    /**
+     * The item's field $field, higher when its code and description need 2
+     * to $maxLines lines at PRIVATE_LABEL_MIN_SIZE. What does not fit even
+     * then (some 180 characters) goes smaller and is then cut
+     * (privateLabelLayout()).
+     */
+    private function privateLabelItemField(\TCPDF $pdf, array $field, float $labelW, float $labelH, float $defaultFont, array $item, string $templateName, int $maxLines): array
+    {
+        $pad = self::cellPadding($pdf);
+        for ($lines = 1; $lines <= $maxLines; $lines++) {
+            $height = ($lines * self::linePitch($pdf, self::PRIVATE_LABEL_MIN_SIZE) + $pad['T'] + $pad['B']) / ($labelH - 2) * 100;
+            $field['height'] = max($field['height'], $height);
+            if ($this->privateLabelLayout($pdf, ['private_label_item' => $field], $labelW, $labelH, $defaultFont, $item, $templateName, self::PRIVATE_LABEL_MIN_SIZE) !== null) {
+                break;
+            }
+        }
+        return $field;
+    }
+
+    /**
+     * PRIVATE_LABEL_FIELDS, the lot number and net weight as $top has them
+     * (privateLabelTopLine()), with the manufacturer's line when there is one,
+     * in the template's own text sizes. A Prop 65
+     * warning too long for its space at 6 pt (about 20 chemicals) starts
+     * higher, and the statements and pictograms end above it. $drop: how much
+     * lower (%) everything under the top line goes for a longer item text.
+     *
+     * @return ?array null: the warning would leave the statements under a fifth of the label (over 900 characters)
+     */
+    private function privateLabelArrangement(array $template, array $top, bool $supplier, float $labelW, float $labelH, string $prop65Text, float $drop): ?array
+    {
+        $fields = ['lot_item_code' => $top['lot_item_code'], 'net_weight' => $top['net_weight']] + self::PRIVATE_LABEL_FIELDS;
+        if ($drop > 0) {
+            foreach (['signal_word', 'pictograms', 'statements', 'prop65_warning'] as $key) {
+                $fields[$key]['y'] += $drop;
+            }
+            $fields['lot_item_code']['height'] += $drop;
+            $fields['net_weight']['height'] += $drop;
+            // Still 1 mm of it above the manufacturer's line.
+            $fields['private_label_item']['y'] = min(86.0, $fields['private_label_item']['y'] + $drop);
+            $fields['private_label_item']['height'] = 100 - $fields['private_label_item']['y'];
+            $fields['prop65_warning']['height'] = $fields['private_label_item']['y'] - $fields['prop65_warning']['y'];
+        }
+        if ($supplier) {
+            $fields['supplier_info'] = self::PRIVATE_LABEL_SUPPLIER_FIELD;
+            $fields['private_label_item']['height'] = $fields['supplier_info']['y'] - 2 - $fields['private_label_item']['y'];   // 0.7 mm clear of its line
+        }
+        // Without a statements field: the old hazard statements field's size.
+        $template['statements'] ??= $template['hazard_statements'] ?? $template['precautionary_statements'] ?? null;
+        foreach ($fields as $key => $field) {
+            foreach (['font_size', 'bold'] as $style) {
+                if (!in_array($key, ['private_label_item', 'lot_item_code', 'net_weight'], true) && isset($template[$key][$style]) && ($style === 'bold' || (float) $template[$key][$style] > 0)) {
+                    $fields[$key][$style] = $template[$key][$style];
+                }
+            }
+        }
+        if ($prop65Text !== '') {
+            $end = $fields['private_label_item']['y'] + $fields['private_label_item']['height'];
+            $y = $end - ($this->prop65Height($labelW - 2, 6.0, $prop65Text) + self::FIT_EPSILON) / ($labelH - 2) * 100;
+            if ($y < $fields['statements']['y'] + 18) {
+                return null;
+            }
+            if ($y < $fields['prop65_warning']['y']) {
+                $fields['prop65_warning']['height'] += $fields['prop65_warning']['y'] - $y;
+                $fields['prop65_warning']['y'] = $y;
+                foreach (['statements', 'pictograms'] as $key) {
+                    $fields[$key]['height'] = min($fields[$key]['height'], $y - $fields[$key]['y']);
+                }
+            }
+        }
+        return $fields;
+    }
+
+    /**
+     * Whether the precautionary statements would be missing with no word of
+     * the SDS: every hazard statement fits, and not even the "See SDS" note
+     * after them (chooseStatementLayout()).
+     */
+    private function leavesOutPrecautions(\TCPDF $pdf, array $layout, float $labelW, float $labelH, float $defaultFont, array $hStatements, array $pStatements): bool
+    {
+        [$frames, $size] = self::templateStatementFrames($layout, 0.0, 0.0, $labelW, $labelH, 1.0, $defaultFont);
+        $dims = array_map(static fn(array $f): array => [$f['w'], $f['h']], $frames);
+        return $dims !== [] && $this->statementLayout($pdf, $hStatements, $pStatements, $dims, $size)['rule'] === 'a: all H, no room for P';
+    }
+
+    /**
      * The template's fields for one label: the Prop 65 warning at the size it
      * fits (fitProp65Warning()), then it and the statements over all the
      * height there is (fillLabelHeight()). When not every statement prints
@@ -1460,10 +1656,11 @@ class LabelPDFService
      *
      * @param array $layout the template's fields
      * @param array{code:string,description?:string} $item
-     * @return array{size:float,lines:list<array>} drawLines()
+     * @param ?float $whole only the whole text at this size or larger, else null
+     * @return array{size:float,lines:list<array>}|null drawLines()
      * @throws \RuntimeException the template has no such field, or it is too small for the code
      */
-    private function privateLabelLayout(\TCPDF $pdf, array $layout, float $labelW, float $labelH, float $defaultFont, array $item, string $templateName): array
+    private function privateLabelLayout(\TCPDF $pdf, array $layout, float $labelW, float $labelH, float $defaultFont, array $item, string $templateName, ?float $whole = null): ?array
     {
         $code = trim((string) ($item['code'] ?? ''));
         $description = trim((string) preg_replace('/\s+/u', ' ', (string) ($item['description'] ?? '')));
@@ -1491,6 +1688,9 @@ class LabelPDFService
         };
         $min = self::MIN_STATEMENT_FONT_SIZE;
         $all = $fit($description === '' ? $head : [...$head, ['', "\u{2014} " . $description]], $base, $min);
+        if ($whole !== null) {
+            return ($all['size'] ?? 0) >= $whole ? $all : null;
+        }
         if ($all !== null) {
             return $all;
         }

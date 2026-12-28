@@ -846,12 +846,22 @@ Owner, 2026-12-23: "I want by default there to be no manufacturer listed on the 
 
 1. - [ ] `update.sh` applies migration 079 ("Applying 079_label_private_label_archive").
 2. - [ ] Label Templates → **Set as Default** on **OL835**, then **Archive** on each of the others. They move to the **Archived** list at the bottom; GHS Labels offers OL835 only. **Restore** one and archive it again to see it come back.
-3. - [ ] Label Templates → OL835 → **Edit**: the **Private Label Item** box is in the bottom strip. If it is not there (the layout had been changed so the strip was taken), drag Private Label Item onto the label and save.
-4. - [ ] GHS Labels → a product with a private label item, OL835 → **Private Label Manufacturer** lists its customers; pick one, then the **Private Label Item**. Print it with Manufacturer on Label **None**: "ITEM: code — description" at the bottom, the lot number without our code, no manufacturer. Print it again with the item's manufacturer: name, address and phone at the top right.
-5. - [ ] The same product with Private Label Manufacturer **None**: our code after the lot number, no ITEM line, and no manufacturer unless one is picked. The statements use the space down to the bottom of the label, or down to the Prop 65 warning at the bottom when the product has one; the private label shows the same warning above the item line.
+3. - [ ] Label Templates → OL835 → **Edit**: the **Private Label Item** box is in the bottom strip. If it is not there (the layout had been changed so the strip was taken), leave it: from v1.32 private labels print on OL835 without it (3.8ag).
+4. - [ ] GHS Labels → a product with a private label item, OL835 → **Private Label Manufacturer** lists its customers; pick one, then the **Private Label Item**. Print it with Manufacturer on Label **None**: "ITEM: code — description", the lot number followed by our own code (since v1.32), no manufacturer. Print it again with the item's manufacturer: name, address and phone print too.
+5. - [ ] The same product with Private Label Manufacturer **None**: our code after the lot number, no ITEM line, and no manufacturer unless one is picked. When OL835 has the Private Label Item field, the statements use the space down to the bottom of the label, or down to the Prop 65 warning at the bottom when the product has one; without the field they print where the template has them, as before. The private label shows the same warning.
 6. - [ ] Color Block lists No Color, Yellow, Red, Blue, Black, Green, Orange, Brown, Purple/Violet, White, Silver, Gold. No Color prints no box. Print one label in each colour on the label printer and check that Silver, Gold, Orange and Yellow are easy to tell apart.
 7. - [ ] OL835 with **Mexico / South America (Spanish)** ticked: Private Label Manufacturer and Item, Manufacturer on Label and Color Block hide; the label is as before.
 8. - [ ] Tests end "0 failures": `php /var/www/sds-system/tests/Services/PrivateLabelGhsLabelTest.php` (no database); `sudo -u www-data php /var/www/sds-system/tests/Services/PrivateLabelGhsLabelLiveTest.php` (rolled back, safe on the live database).
+
+### 3.8ag Private label logo size and OL835 private labels (2026-12-28, v1.32, no migration)
+
+Owner, 2026-12-28: "please resize the private label manufacturer's logo to fit in the spot where the logo goes on the SDS", and, about private label GHS labels, "I need this to fit on OL835". SDSs: only the size of a logo that was too tall changes. Labels: our own do not change.
+
+1. - [ ] Published private label SDSs keep the old logo size until they are republished. For each customer whose logo was too big: Manufacturers → edit it, upload the same logo again, save; then its private label page → **Republish stale**. Open one of its SDSs: the logo ends above the line under the header.
+2. - [ ] GHS Labels → a product with a private label item, OL835 → the Private Label Manufacturer and Item. Color Block hides, and the label prints with "ITEM: code — description", the lot number followed by our own product code (not the alias) and the net weight on the top line; no message about a missing space.
+3. - [ ] An item with a long description (60 or more characters): it prints in full on two to four lines, and everything below it is lower. No text on that top line is smaller than 7 pt, the lot number and net weight included.
+4. - [ ] The same product without a private label: the label is as before.
+5. - [ ] Tests end "0 failures" (no database): `php /var/www/sds-system/tests/Services/SdsHeaderLogoTest.php` and `php /var/www/sds-system/tests/Services/PrivateLabelGhsLabelTest.php`.
 
 ### 3.9 Finish
 

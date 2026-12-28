@@ -151,8 +151,8 @@ class ManufacturerController
             $data['logo_path'] = $logoPath;
         }
 
-        // Handle logo removal
-        if (!empty($_POST['remove_logo']) && !empty($item['logo_path'])) {
+        // Handle logo removal (a new logo wins: it may have the same file name)
+        if (!is_string($logoPath) && !empty($_POST['remove_logo']) && !empty($item['logo_path'])) {
             $oldPath = App::basePath() . '/public' . $item['logo_path'];
             if (file_exists($oldPath)) {
                 @unlink($oldPath);

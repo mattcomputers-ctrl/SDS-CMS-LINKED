@@ -593,7 +593,8 @@ foreach (['es_product_code', 'es_product_type_id', 'es_importer_id'] as $field) 
     check(preg_match('/<select name="' . $field . '" id="' . $field . '" class="input" required disabled>/', $view) === 1, "page: {$field} disabled (not posted) until the box is ticked");
 }
 check(str_contains($view, 'id="privateLabelGroup"') && str_contains($view, 'id="manufacturerGroup"') && str_contains($view, '/labels/es-lists'), 'page: Private Label Item and Manufacturer hide; Manage lists link');
-check(str_contains($view, '<div class="form-group" id="colorBlockGroup"') && str_contains($view, "if (colorGroup) { colorGroup.style.display = on ? 'none' : ''; setFieldsDisabled(colorGroup, on); }"),
+check(str_contains($view, '<div class="form-group" id="colorBlockGroup"') && preg_match("/plOff = on; enablePl\(\); \}\s+syncColorBlock\(\);/", $view) === 1
+    && str_contains($view, 'var off = plOff || !!plMfgSelect.value;') && str_contains($view, "group.style.display = off ? 'none' : '';") && str_contains($view, 'colorSelect.disabled = off;'),
     'page: the Color Block hides and is disabled (not posted) while the box is ticked');
 check(str_contains($view, '<?php if (empty($esTemplateIds) && !empty($esArchived)): ?>') && str_contains($view, '<?php elseif (empty($esTemplateIds) && !empty($templates)): ?>') && str_contains($view, 'id="esTemplateMissing"'), 'page: a note when no template is named OL835, another when it is archived');
 $mig = (string) file_get_contents($basePath . '/migrations/076_spanish_label_lists.sql');

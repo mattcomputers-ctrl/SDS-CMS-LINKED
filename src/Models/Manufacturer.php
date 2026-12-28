@@ -128,7 +128,14 @@ class Manufacturer
             return 0;
         }
 
-        return $db->update('manufacturers', $updateData, 'id = ?', [$id]);
+        $rows = $db->update('manufacturers', $updateData, 'id = ?', [$id]);
+        if (!empty($updateData['logo_path'])) {
+            // A new logo is saved under the same name as the one it replaces:
+            // no column changes, so updated_at would stay and no private
+            // label SDS would read as stale (2026-12-28).
+            $db->query('UPDATE manufacturers SET updated_at = CURRENT_TIMESTAMP WHERE id = ?', [$id]);
+        }
+        return $rows;
     }
 
     public static function delete(int $id): void

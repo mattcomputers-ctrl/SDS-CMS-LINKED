@@ -95,7 +95,8 @@ sudo bash /var/www/sds-system/update.sh
   the OL835 template a Private Label Item field in its empty bottom strip
   (not when a field of a changed layout reaches into it). It archives no
   template. Deploy with `update.sh`. Until it runs, Label Templates has no
-  Archive button and private label labels need the field added by hand.
+  Archive button (OL835 prints private labels without the field, from
+  v1.32).
   See "GHS labels: private label, manufacturer, colours, archived
   templates".
 
@@ -1677,8 +1678,10 @@ South America label is unchanged. SDSs are unchanged.
     shrinks to 6 pt and wraps to fit; a longer description is cut after a
     whole word with "..." (logged). The code is never cut: a field too
     small for it is refused.
-  - The lot line is the lot number alone. Our code is nowhere on the label,
-    in the PDF title or in the file name (`{item code}_label_{lot}.pdf`).
+  - The lot number is followed by our own base product code, as on our own
+    labels and never the alias (owner, 2026-12-28; from 2026-12-24 it was
+    the lot number alone, which did not work for production). The PDF title
+    and the file name (`{item code}_label_{lot}.pdf`) have the customer's.
   - The manufacturer can be None, our company or the item's own; another
     customer's is refused.
   - It is refused, with the reason, where the item's SDS is: its shared
@@ -1687,21 +1690,47 @@ South America label is unchanged. SDSs are unchanged.
     item made from a raw material, the raw material is not reviewed or has
     no composition. Our own labels have no missing-data gate, as before.
   - The Prop 65 warning prints when the product needs one, as on our own
-    labels, above the item line. When it is too long even at 6 pt the item
-    line moves down.
-  - A template without the field is refused: add **Private Label Item** on
-    Label Templates.
+    labels; on a template with the Private Label Item field at the bottom,
+    above the item line. When it is too long even at 6 pt the item line
+    moves down.
+  - **OL835 without that field** (owner, 2026-12-28: "I need this to fit on
+    OL835"; "remove the color block and rearrange if needed to make more
+    space"; `LabelPDFService::PRIVATE_LABEL_FIELDS`): private labels print
+    in their own arrangement, whatever the template's layout. Item code and
+    description, lot number with our code, and net weight on the top line;
+    the statements and the Prop 65 warning on all the rest; the manufacturer, when one is
+    picked, on one line at the bottom. Text sizes come from the template.
+    Migration 079 had added the field only to an OL835 with an empty bottom
+    strip. Our own labels print as the template is laid out.
+  - Nothing on its top line is under 7 pt (owner, 2026-12-28). A long item
+    code and description gets smaller, from 10 to 7 pt; if it still does not
+    fit it wraps, up to four lines at 7 pt, and everything below moves down
+    (0.7, 3.8 and 6.9 mm). That is room for some 180 characters; longer
+    ones get smaller to 6 pt, then are cut with "...". A long lot number
+    with code, or net weight, stays at 7 pt and takes width from the item;
+    only when the two would take over three quarters of the label do they
+    get smaller. With a very long Prop 65 warning the item gets fewer lines.
+  - To lay out private labels yourself, put **Private Label Item** on the
+    template: they then print as it is laid out. Any template at least as
+    large as OL835 and three times as wide as high (OL2097WR) prints the same
+    arrangement without the field; others are refused without it.
+  - A Prop 65 warning of more than about 900 characters (some 30 chemicals)
+    leaves no room for the statements, or none for the precautionary ones or
+    their "See SDS" note: the label is refused, saying so.
+  - No colour block on any private label (owner, 2026-12-28): the page hides
+    Color Block when a private label manufacturer is picked.
 - **The whole label is used** (owner, 2026-12-24; `LabelPDFService::
   fitLabelHeight()`), on a template with a Private Label Item field below
-  the statements and the Prop 65 warning, as OL835 has. On our own labels
+  the statements and the Prop 65 warning (OL835 when migration 079 could
+  add it). On our own labels
   that field's space goes to the statements and the warning; on private
   labels they end above it. The warning takes the height it needs at the
   bottom, set smaller (down to 6 pt) when it is long; the statements get
   the rest, and all of it when there is no warning. So the text is up to
   its full size (7 pt) more often and fewer precautionary statements are
   left to the SDS. When some still are, the Prop 65 symbol is printed one
-  text line high if that lets more of them print. A template without the
-  field prints exactly as it is laid out.
+  text line high if that lets more of them print. Our own labels on a
+  template without the field print exactly as it is laid out.
 - **Colours** (owner, 2026-12-24): Yellow, Red, Blue, Black, Green, Orange,
   Brown, Purple/Violet, White, Silver, Gold (`LabelPDFService::
   COLOR_BLOCK_RGB`). Magenta and Cyan are gone. **No Color** (the default)
@@ -2229,7 +2258,8 @@ Make sure that the pack extensions are not showing up on the SDSs." And:
   the same). A typed code is looked up as our own finished good first,
   then as our own raw material, then as an alias. There are two exceptions: a
   private label item picked under Private Label Item (2026-12-23), where the
-  customer's code and description print and ours does not; and the Mexico /
+  customer's code and description print as the item, and our own code after
+  the lot number as always (2026-12-28); and the Mexico /
   South America label, whose CLAVE DEL PRODUCTO can be one of the product's
   aliases. A shipping label (alias
   code with pack size, alias description) is a later, separate piece of
@@ -2262,6 +2292,16 @@ Make sure that the pack extensions are not showing up on the SDSs." And:
   new version to that FG's active `auto_republish = 1` items. The
   `/sds-updates` "Republish Private Labels Only" button is a re-brand only
   (manufacturer address/logo change) — it never bumps the base SDS.
+- **Logo** (owner, 2026-12-28; `SDSTcpdf::logoBox()`): it prints in the page 1
+  header, 51 mm wide when it then ends above the line; a taller one is made
+  16 mm high and narrower, in its own shape. (Before, every logo was 51 mm wide, so a nearly
+  square one ran over the line and Section 1.) A logo that already fitted
+  prints as before, our own included. Published PDFs are stored files: they
+  keep the old size until they are republished: upload the logo again on the
+  manufacturer's page (this marks its items stale, also under the same file
+  name), then **Republish stale** on its private label page. (**Republish
+  Private Labels Only** on SDS Update Required lists only products that are
+  waiting there, which a logo change does not cause.)
 - Manufacturer page downloads (active items only; retired ones left out):
   **Download all SDSs (.zip)** (`PrivateLabelZip`: the latest PDF of every
   item in every language) and **Summary Spreadsheet** (2026-12-21,

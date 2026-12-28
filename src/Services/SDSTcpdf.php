@@ -15,6 +15,12 @@ namespace SDS\Services;
  */
 class SDSTcpdf extends \TCPDF
 {
+    /** @var float Height (mm) of the page 1 header band: logo + title, above the separator line. */
+    private const HEADER_HEIGHT = 16;
+
+    /** @var float Widest a header logo prints (mm), about 2". */
+    private const LOGO_WIDTH = 51;
+
     /** @var string Absolute filesystem path to the header logo image. */
     protected string $absoluteLogoPath = '';
 
@@ -107,7 +113,7 @@ class SDSTcpdf extends \TCPDF
         $topY = $this->getHeaderMargin();
 
         // The header band height (logo + title area before the separator line)
-        $headerHeight = 16; // mm — enough for a ~2" wide logo at typical aspect ratios
+        $headerHeight = self::HEADER_HEIGHT;
 
         // Document title — right-aligned, vertically centered in header band
         $docTitle = SDSDocumentStrings::resolve($this->documentStrings, 'title');
@@ -118,19 +124,15 @@ class SDSTcpdf extends \TCPDF
         $this->SetX($leftMargin);
         $this->Cell($pageWidth - $leftMargin - $rightMargin, $titleCellH, $docTitle, 0, 1, 'R');
 
-        // Logo — approximately 2" wide (≈ 51 mm), vertically centered in same header band
-        $logoWidth = 51;
+        // Logo — inside the header band, at the left margin
         if ($this->absoluteLogoPath !== '' && file_exists($this->absoluteLogoPath)) {
             $imgType = strtolower(pathinfo($this->absoluteLogoPath, PATHINFO_EXTENSION));
 
-            // Estimate logo height (assume ~3:1 aspect for typical wide logos; TCPDF auto-scales)
-            $logoHeight = 14; // approximate for centering calculation
-            $logoY = $topY + ($headerHeight - $logoHeight) / 2;
-
             if ($imgType === 'svg') {
-                $this->ImageSVG($this->absoluteLogoPath, $leftMargin, $logoY, $logoWidth, 0);
+                $this->ImageSVG($this->absoluteLogoPath, $leftMargin, $topY + 1, self::LOGO_WIDTH, 0);
             } else {
-                $this->Image($this->absoluteLogoPath, $leftMargin, $logoY, $logoWidth);
+                [$logoWidth, $logoHeight, $logoDown] = self::logoBox($this->absoluteLogoPath);
+                $this->Image($this->absoluteLogoPath, $leftMargin, $topY + $logoDown, $logoWidth, $logoHeight);
             }
         }
 
@@ -139,6 +141,29 @@ class SDSTcpdf extends \TCPDF
         $this->SetDrawColor(0, 51, 102);
         $lineY = $topY + $headerHeight + 2;
         $this->Line($leftMargin, $lineY, $pageWidth - $rightMargin, $lineY);
+    }
+
+    /**
+     * Width and height (mm) a logo file prints at, and how far below the top
+     * of the header band: 51 mm wide when it then ends above the separator
+     * line, as before; a taller one (square or upright: a private label manufacturer's, owner
+     * 2026-12-28) as tall as the band and narrower, its shape kept, so it
+     * never runs over the separator line and Section 1.
+     *
+     * @return array{0: float, 1: float, 2: float} height 0 = TCPDF works it out (size unreadable)
+     */
+    public static function logoBox(string $file): array
+    {
+        $size = @getimagesize($file);
+        if ($size === false || $size[0] < 1 || $size[1] < 1) {
+            return [self::LOGO_WIDTH, 0.0, 1.0];
+        }
+        $height = self::LOGO_WIDTH * $size[1] / $size[0];
+        // The line is 2 mm below the band, 0.3 mm thick.
+        if (1.0 + $height <= self::HEADER_HEIGHT + 2 - 0.15) {
+            return [self::LOGO_WIDTH, $height, 1.0];
+        }
+        return [self::HEADER_HEIGHT * $size[0] / $size[1], self::HEADER_HEIGHT, 0.0];
     }
 
     /**

@@ -6,12 +6,19 @@
  * controllers and migration 079.
  *
  *   a. private label: the customer's item code (bold) and description in
- *      their own space, on every label of the sheet; the lot number alone;
- *      our code nowhere in the PDF (text, title or bytes); inside the field
- *      and clear of the rest of the label;
+ *      their own space, on every label of the sheet; our own code right
+ *      after the lot number, as on our own labels (owner, 2026-12-28), and
+ *      nowhere else, our description nowhere; inside the field and clear of
+ *      the rest of the label;
  *   b. the space: a long description wraps, is cut after a whole word at
- *      6 pt; the code is never cut; no field or too small a field: refused;
- *      a long Prop 65 warning never reaches it;
+ *      6 pt; the code is never cut; too small a field: refused; a long
+ *      Prop 65 warning never reaches it;
+ *   b2. an OL835 without the field (owner, 2026-12-28: "I need this to fit
+ *      on OL835"; "remove the color block and rearrange if needed to make
+ *      more space"): whatever its layout, private labels print in their own
+ *      arrangement: the item, lot number and net weight on the top line, the
+ *      statements and the Prop 65 warning on all the rest, no colour block;
+ *      our own label there is as laid out;
  *   c. our own label: the field prints nothing (same PDF text and lines as
  *      without it), the lot line keeps our code;
  *   d. manufacturer: hidden, or the one passed in Section 1;
@@ -110,11 +117,13 @@ $left = 31.75 + 1;
 $right = 31.75 + 152.4 - 1;
 check($runs !== [] && min(array_column($runs, 'x')) >= $left && max(array_column($runs, 'x2')) <= $right, 'inside the label', [min(array_column($runs, 'x')), max(array_column($runs, 'x2')), $left, $right]);
 $lotRuns = array_values(array_filter($doc->runs(1), static fn(array $r): bool => str_contains($r['text'], $lot)));
-check(count($lotRuns) === 6 && array_filter($lotRuns, static fn(array $r): bool => trim(str_replace('LOT:', '', $r['text'])) !== $lot) === [], 'the lot line is the lot number alone', array_column($lotRuns, 'text'));
-check(!str_contains($text, 'ZQ7731') && !str_contains($pdf, 'ZQ7731') && !str_contains($text, 'Our Own Ink Name') && !str_contains($pdf, 'Our Own Ink Name'), 'our code and description are nowhere on it');
+check(count($lotRuns) === 6 && array_filter($lotRuns, static fn(array $r): bool => trim(str_replace('LOT:', '', $r['text'])) !== $lot . 'ZQ7731') === [], 'our own code right after the lot number', array_column($lotRuns, 'text'));
+check(substr_count($text, 'ZQ7731') === 6 && !str_contains($text, 'Our Own Ink Name') && !str_contains($pdf, 'Our Own Ink Name'), 'our code nowhere else, our description nowhere');
+$ownLot = array_values(array_filter(PdfText::fromString($make($tpl, null, 6))->runs(1), static fn(array $r): bool => str_contains($r['text'], $lot)));
+check($ownLot == $lotRuns, 'the lot line as on our own label: same text, size and place');
 // The PDF writes its title as UTF-16BE or as plain bytes.
 $hasTitle = static fn(string $p, string $t): bool => str_contains($p, $t) || str_contains($p, mb_convert_encoding($t, 'UTF-16BE', 'UTF-8'));
-check(!$hasTitle($pdf, 'ZQ7731') && !str_contains($pdf, bin2hex('ZQ7731')) && !str_contains($pdf, mb_convert_encoding('ZQ7731', 'UTF-16BE', 'UTF-8')), 'nor in the PDF title');
+check(!$hasTitle($pdf, 'ZQ7731') && !str_contains($pdf, bin2hex('ZQ7731')) && !str_contains($pdf, mb_convert_encoding('ZQ7731', 'UTF-16BE', 'UTF-8')), 'the PDF title has the customer\'s code, not ours');
 check(!str_contains($text, 'Test Co') && !str_contains($text, 'Test Ink'), 'no manufacturer unless picked');
 
 echo "\nb. The space\n";
@@ -140,8 +149,8 @@ $refusal = static function (array $tpl, array $pl, ?array $d = null) use ($make)
 };
 $tiny = $refusal($ol835('"private_label_item":{"x":60,"y":82,"width":3,"height":8}'), $item);
 check(str_contains($tiny, 'too small for the item code NW-CYAN-01') && str_contains($tiny, 'Label Templates'), 'a field too small for the code: refused, nothing printed', $tiny);
-$noField = $refusal($ol835(), $item);
-check(str_contains($noField, '"OL835" has no Private Label Item field'), 'a template without the field: refused', $noField);
+$noField = $refusal(['label_width' => '63.5', 'label_height' => '39.6875', 'field_layout' => '{"statements":{"x":0,"y":0,"width":100,"height":70},"supplier_info":{"x":0,"y":72,"width":100,"height":28}}'] + $ol835(), $item);
+check(str_contains($noField, '"OL835" has no Private Label Item field'), 'a template of another shape with a field in the way: refused', $noField);
 check($refusal($tpl, ['code' => ' ', 'description' => 'X']) !== '', 'an item without a code: refused');
 
 // A long Prop 65 warning (review 2026-12-24: it printed over the item).
@@ -349,6 +358,182 @@ foreach (['none', '', 'magenta', 'cyan'] as $c) {
     check($x->rects(1) === [] && $x->borders(1) === [], 'no block for ' . ($c === '' ? 'a blank code' : $c));
 }
 
+echo "\nb2. Private labels on an OL835 without the Private Label Item field\n";
+$ol = json_decode('{' . OL835_BASE . '}', true);
+$change = static fn(array $changes): array => ['field_layout' => json_encode(array_replace_recursive($ol, $changes))] + $ol835();
+$layouts = [
+    'OL835 as it ships' => $ol835(),
+    'a field with no size' => $ol835('"private_label_item":{"x":0,"y":0,"width":0,"height":0}'),
+    'everything down to the bottom' => $change(['statements' => ['height' => 85], 'pictograms' => ['height' => 50], 'prop65_warning' => ['y' => 78]]),
+    'the supplier at the bottom' => $change(['supplier_info' => ['x' => 0, 'y' => 82, 'width' => 100, 'height' => 18]]),
+];
+/** What prints over something else on label 1, or outside it. */
+$over = static function (PdfText $doc): array {
+    $boxes = [];
+    foreach ($doc->runs(1) as $r) {
+        if (!$r['invisible'] && trim($r['text']) !== '') {
+            $boxes[] = [$r['x'], $r['y'] - 0.72 * $r['size'] * 25.4 / 72, $r['x2'], $r['y'], trim($r['text'])];
+        }
+    }
+    $texts = count($boxes);
+    foreach ($doc->images(1) as $i) {
+        $boxes[] = [$i['x'], $i['y'], $i['x'] + $i['w'], $i['y'] + $i['h'], 'a picture'];
+    }
+    $found = [];
+    for ($a = 0; $a < $texts; $a++) {
+        for ($b = $a + 1; $b < count($boxes); $b++) {
+            if (min($boxes[$a][2], $boxes[$b][2]) - max($boxes[$a][0], $boxes[$b][0]) > 0.15 && min($boxes[$a][3], $boxes[$b][3]) - max($boxes[$a][1], $boxes[$b][1]) > 0.15) {
+                $found[] = $boxes[$a][4] . ' / ' . $boxes[$b][4];
+            }
+        }
+    }
+    foreach ($boxes as $b) {
+        if ($b[0] < 31.75 || $b[2] > 31.75 + 152.4 || $b[1] < 17.4625 || $b[3] > 17.4625 + 38.1) {
+            $found[] = $b[4] . ' outside the label';
+        }
+    }
+    return $found;
+};
+$danger = SdsFixture::danger($data);
+$withWarning = static fn(array $d, int $n): array => ['prop65_result' => $n === 0 ? ['requires_warning' => false]
+    : ['requires_warning' => true, 'cancer_chemicals' => array_map(static fn(int $i): string => 'Chemical name ' . $i, range(1, $n)), 'repro_chemicals' => []]] + $d;
+$visible = static fn(PdfText $doc): array => array_values(array_filter($doc->runs(1), static fn(array $r): bool => !$r['invisible'] && trim($r['text']) !== ''));
+$first = null;
+foreach ($layouts as $name => $t) {
+    $drawn = [];
+    foreach ([0, 2] as $n) {
+        $doc = PdfText::fromString($make($t, $item, 1, false, 'yellow', $withWarning($danger, $n)));
+        $drawn[] = [$doc->runs(1), $doc->images(1), $doc->segments(1), $doc->rects(1)];
+    }
+    $first ??= $drawn;
+    check($drawn == $first, "{$name}: the same private label");
+}
+$longItem = ['code' => 'CTS-88120-HS', 'description' => 'Heatset web offset process cyan, high strength, low tack, quick setting series for coated and uncoated stock'];
+$longName = $danger;
+$longName['sections'][1] = ['manufacturer_name' => 'Example Holland Ink Corporation of North America', 'manufacturer_address' => '12345 East Industrial Parkway, Building 7, Springfield, IL 62701', 'manufacturer_phone' => '(555) 010-2000'] + $longName['sections'][1];
+// Above the line under the item, the lot number and the net weight.
+$divider = static fn(PdfText $doc): float => min(array_column(array_filter($doc->segments(1), static fn(array $s): bool => abs($s['y1'] - $s['y2']) < 0.05 && $s['x2'] - $s['x1'] > 145), 'y1'));
+$itemRuns = static fn(PdfText $doc): array => array_values(array_filter($visible($doc), static fn(array $r): bool => $r['y'] < $divider($doc) && $r['x'] < 31.75 + 1 + 0.54 * 150.4));
+$longest = ['code' => 'CTS-88120-HS', 'description' => 'Heatset web offset process cyan, high strength, low tack, quick setting series for coated and uncoated stock, recycled board and film, with extra wax'];
+$bad = [];
+$labels = 0;
+foreach (['a few statements' => $data, 'many statements' => $danger, 'a long manufacturer' => $longName] as $which => $d) {
+    foreach ([0, 1, 2, 5, 12, 20, 30] as $n) {
+        foreach ([$item, $longest] as $it) {
+            foreach ([true, false] as $hide) {
+                foreach (['261224001', '261224001234'] as $lotNo) {
+                    $labels++;
+                    $doc = PdfText::fromString((new LabelPDFService())->generateFromTemplate($withWarning($d, $n), $fg, $lotNo, $ol835(), 1, '5 LBS (2.27 KG)', $hide, 'yellow', $it));
+                    $runs = $visible($doc);
+                    $text = $words($runs);
+                    $top = $words($itemRuns($doc));
+                    $label = "{$which}, {$n} chemicals, {$it['code']}, lot {$lotNo}, " . ($hide ? 'no manufacturer' : 'manufacturer') . ': ';
+                    if ($top !== "ITEM: {$it['code']} \u{2014} {$it['description']}") {
+                        $bad[] = $label . 'top line: ' . $top;
+                    }
+                    if (!str_contains($text, 'LOT: ' . $lotNo . 'ZQ7731 ') || substr_count($text, 'ZQ7731') !== 1 || !str_contains($text, 'NET WT: 5 LBS (2.27 KG)') || !str_contains($text, 'Hazard Statements:') || !str_contains($text, 'Precautionary Statements:')
+                        || str_contains($text, 'P65Warnings') !== ($n > 0) || ($n > 0 && !str_contains($text, "Chemical name {$n}. See"))
+                        || str_contains($text, (string) $d['sections'][1]['manufacturer_name']) === $hide || min(array_column($runs, 'size')) < 6 - 0.01) {
+                        $bad[] = $label . $text;
+                    }
+                    if ($doc->rects(1) !== []) {
+                        $bad[] = $label . 'a colour block';
+                    }
+                    foreach ($over($doc) as $o) {
+                        $bad[] = $label . $o;
+                    }
+                }
+            }
+        }
+    }
+}
+check($bad === [] && $labels === 168, 'all 168 labels: the item in full on the top line with the lot number and net weight, every text at 6 pt or larger, the whole Prop 65 warning, the manufacturer only when picked, no colour block, nothing over anything', array_slice($bad, 0, 4));
+// A longer item (owner, 2026-12-28): smaller down to 7 pt, then a second and
+// a third line at 7 pt with everything below them lower.
+$sentence = 'O/S S/F HIGH STRENGTH MIXING WARM RED RUBBER BASE LOW TACK QUICK SETTING FOR COATED AND UNCOATED STOCK WITH EXTRA WAX AND SLIP ADDITIVE FOR WEB PRESSES';
+$bad = [];
+$lines = [];
+$lastTop = 0.0;
+foreach (range(5, 135, 5) as $length) {
+    $it = ['code' => 'EX91301', 'description' => trim(substr($sentence, 0, $length))];
+    $doc = PdfText::fromString($make($ol835(), $it, 1, false, 'none', $withWarning($danger, 2)));
+    $runs = $itemRuns($doc);
+    $size = min(array_column($runs, 'size'));
+    $count = count(array_unique(array_map(static fn(array $r): string => (string) round($r['y'], 1), $runs)));
+    $signal = array_values(array_filter($visible($doc), static fn(array $r): bool => trim($r['text']) === 'DANGER'))[0]['y'] ?? 0.0;
+    $lines[$count][] = $length;
+    if ($words($runs) !== "ITEM: EX91301 \u{2014} {$it['description']}" || $size < 7 - 0.01 || ($count > 1 && abs($size - 7) > 0.01) || $signal < $divider($doc) || $signal < $lastTop - 0.01 || $over($doc) !== []) {
+        $bad[] = [$length, $size, $count, $signal, $words($runs), $over($doc)];
+    }
+    $lastTop = $signal;
+}
+check($bad === [] && array_keys($lines) === [1, 2, 3], 'descriptions of 5 to 135 characters: all of it, at 7 pt or larger, on 1, 2 and then 3 lines, the rest of the label lower and clear of it', [$lines, array_slice($bad, 0, 2)]);
+// Nothing on the top line under 7 pt (owner, 2026-12-28), whatever the
+// template's own size: a long lot number with code or net weight takes its
+// width from the item.
+$bad = [];
+$smallTop = $change(['lot_item_code' => ['font_size' => 6], 'net_weight' => ['font_size' => 5]]);
+foreach (['E1325', 'UV49-9800WR', 'KT25-024U-01HA-5GR'] as $code) {
+    foreach (['261224001', '261224001234'] as $lotNo) {
+        foreach (['', '5 LBS', '1000 GALLONS (US)'] as $net) {
+            foreach ([[$ol835(), $longItem], [$smallTop, $item]] as [$t, $it]) {
+                $doc = PdfText::fromString((new LabelPDFService())->generateFromTemplate($withWarning($danger, 2), ['product_code' => $code] + $fg, $lotNo, $t, 1, $net, true, 'none', $it));
+                $line = array_values(array_filter($visible($doc), static fn(array $r): bool => $r['y'] < $divider($doc)));
+                if (min(array_column($line, 'size')) < 7 - 0.01 || $over($doc) !== [] || !str_contains($words($line), "LOT: {$lotNo}{$code}") || str_contains($words($line), 'NET WT:') !== ($net !== '') || !str_contains($words($line), $net)
+                    || !str_contains($words($line), "ITEM: {$it['code']} \u{2014} {$it['description']}")) {
+                    $bad[] = [$code, $lotNo, $net, min(array_column($line, 'size')), $words($line), $over($doc)];
+                }
+            }
+        }
+    }
+}
+check($bad === [], 'product codes of 5 to 18 characters, 9 and 12 digit lots, no to long net weights: the whole top line at 7 pt or larger, in full, nothing over anything', array_slice($bad, 0, 2));
+$cutItem = ['code' => 'EX91301', 'description' => trim(str_repeat($sentence . ' ', 3))];
+$cutDoc = PdfText::fromString($make($ol835(), $cutItem, 1, false, 'none', $withWarning($danger, 2)));
+check(str_starts_with($words($itemRuns($cutDoc)), "ITEM: EX91301 \u{2014} O/S S/F HIGH") && str_ends_with($words($itemRuns($cutDoc)), '...') && $over($cutDoc) === [], 'a longer one still (460 characters): cut after a whole word with "..."', $words($itemRuns($cutDoc)));
+// Halving: $room chemicals print, $none do not.
+[$room, $none] = [20, 100];
+while ($none - $room > 1) {
+    $n = intdiv($room + $none, 2);
+    $refusal($ol835(), $item, $withWarning($danger, $n)) === '' ? $room = $n : $none = $n;
+}
+$noNote = [];
+foreach (range($room - 6, $room) as $n) {
+    $text = $words($visible(PdfText::fromString($make($ol835(), $item, 1, true, 'none', $withWarning($danger, $n)))));
+    if (!str_contains($text, 'Precautionary Statements:') && !str_contains($text, 'See SDS for')) {
+        $noNote[] = $n;
+    }
+}
+check($noNote === [], 'up to that length the label has its precautionary statements or the "See SDS" note', $noNote);
+check($room > 20 && $none < 100 && $over(PdfText::fromString($make($ol835(), $longest, 1, true, 'none', $withWarning($danger, $room)))) === [], 'the longest Prop 65 warning that prints with a short description prints with a long one too', [$room]);
+$statementText = static function (PdfText $doc) use ($visible, $words): int {
+    return strlen($words(array_values(array_filter($visible($doc), static fn(array $r): bool => $r['x'] > 31.75 + 1 + 0.225 * 150.4 && $r['y'] > 17.4625 + 1 + 0.17 * 36.1))));
+};
+$many = $danger;
+foreach (range(1, 30) as $i) {
+    $many['sections'][2]['p_statements'][] = ['code' => 'P9' . $i, 'text' => "Precaution number {$i} for the handling of this product"];
+}
+$roomy = $statementText(PdfText::fromString($make($ol835(), $item, 1, true, 'none', $withWarning($many, 0))));
+$strip = $statementText(PdfText::fromString($make($tpl, $item, 1, true, 'none', $withWarning($many, 0))));
+check($roomy > 1.3 * $strip, 'over 30% more statement text than with the item in a strip at the bottom', [$roomy, $strip]);
+$big = PdfText::fromString($make($change(['lot_item_code' => ['font_size' => 8, 'bold' => false], 'statements' => ['font_size' => 6.5]]), $item, 1, true, 'none', $withWarning($data, 0)));
+$size = static fn(string $part): float => (float) (array_values(array_filter($visible($big), static fn(array $r): bool => str_contains($r['text'], $part)))[0]['size'] ?? 0);
+check(abs($size($lot) - 8) < 0.01 && abs($size('Hazard Statements:') - 6.5) < 0.01, 'in the text sizes of the template', [$size($lot), $size('Hazard Statements:')]);
+$veryLong = $withWarning($data, 60);
+foreach ($veryLong['prop65_result']['cancer_chemicals'] as &$chemical) {
+    $chemical .= ' (airborne, unbound particles of respirable size)';
+}
+unset($chemical);
+$refused = $refusal($ol835(), $item, $veryLong);
+check(str_contains($refused, 'Prop 65 warning of this product is too long') && str_contains($refused, '"OL835"'), 'a Prop 65 warning that leaves no room for the statements: refused, saying so', $refused);
+$smaller = $refusal(['label_width' => '76.2', 'label_height' => '25.4'] + $ol835(), $item);
+check(str_contains($smaller, 'has no Private Label Item field'), 'a smaller label of the same shape: refused', $smaller);
+check(PdfText::fromString($make($tpl, $item, 1, false, 'yellow'))->rects(1) === [], 'a template with the field: no colour block on a private label either');
+check($over(PdfText::fromString($make($change(['prop65_warning' => ['y' => 40]]), null, 1, false, 'none', $withWarning($danger, 2)))) !== [], '(the check itself finds text printed over text)');
+$own = PdfText::fromString($make($layouts['everything down to the bottom'], null, 1, false, 'yellow', $danger));
+$statementRuns = array_filter($own->runs(1), static fn(array $r): bool => $r['x'] > 31.75 + 1 + 0.22 * 150.4 && $r['y'] > 17.4625 + 1 + 0.15 * 36.1);
+check(!str_contains($own->text(1), 'ITEM:') && str_contains($own->text(1), 'ZQ7731') && $statementRuns !== [] && count($own->rects(1)) > 0, 'our own label on it: no item line, our code after the lot number, its colour block');
+
 echo "\nf. LabelTemplate\n";
 check(LabelTemplate::hasPrivateLabelField($tpl) && !LabelTemplate::hasPrivateLabelField($ol835()) && !LabelTemplate::hasPrivateLabelField($ol835('"private_label_item":{"x":0,"y":0,"width":0,"height":0}')),
     'hasPrivateLabelField(): placed with a size, not when missing or zero-sized');
@@ -369,6 +554,8 @@ $gen = substr($ctl, (int) strpos($ctl, 'public function generate(): void'), (int
 check(str_contains($gen, 'self::privateLabelItemsOf($finishedGoodId, $resaleCode, $rawMaterialOnly)') && str_contains($gen, 'rawMaterialAutoBlocks([$privateLabelItem]')
     && str_contains($gen, "(int) \$manufacturer['id'] !== (int) \$privateLabelItem['manufacturer_id']") && str_contains($gen, "\$manufacturerPick === '', \$colorCode, \$identity)"),
     'generate(): the item must be one of the product\'s; raw-material items gated as their SDS; no other customer\'s manufacturer; none by default');
+check(!str_contains($ctl, 'hasPrivateLabelField'), 'generate(): OL835 is not refused for want of the field (2026-12-28)');
+check(str_contains($view, 'var off = plOff || !!plMfgSelect.value;') && str_contains($view, 'colorSelect.disabled = off;'), 'page: the Color Block hides for a private label');
 check(!str_contains($ctl, "\$_POST['private_label']"), 'generate(): the old tick box is not read');
 $noItem = strpos($gen, 'if ($privateLabelMfgId > 0 && $privateLabelId <= 0) {');
 check($noItem !== false && $noItem < strpos($gen, 'if ($privateLabelId > 0) {') && str_contains($gen, "(int) \$item['manufacturer_id'] === \$privateLabelMfgId"),

@@ -54,7 +54,7 @@
                     <select name="private_label_item_id" id="private_label_item_id" class="input" autocomplete="off" disabled>
                         <option value="">&mdash;</option>
                     </select>
-                    <small class="text-muted">Prints this item code and description instead of our code.</small>
+                    <small class="text-muted">Prints this item code and description. Our own code stays after the lot number.</small>
                 </div>
             </div>
         </div>
@@ -242,7 +242,7 @@
 <details class="card">
     <summary class="card-title">GHS label elements (reference)</summary>
     <ul>
-        <li><strong>Product Identifier</strong> — Our item code, after the lot number. On a private label: the customer's item code and description in their own space, and the lot number alone</li>
+        <li><strong>Product Identifier</strong> — Our item code, after the lot number. On a private label also the customer's item code and description, in their own space</li>
         <li><strong>Signal Word</strong> — "DANGER" or "WARNING", in bold black</li>
         <li><strong>Hazard and Precautionary Statements</strong> — One combined statement area: "Hazard Statements:" and the hazard statements, then on the same line "Precautionary Statements:" and the precautionary statements (prevention, response, storage, disposal). Words only, no H- or P-codes; 6 pt or larger; as many as fit, with a note to see the SDS when some do not. A template has one Hazard &amp; Precautionary Statements field for them. An older template that still has separate hazard and precautionary fields (another field is in the way) fills them as one area, hazard field first. A product with no statements, no signal word and no pictograms prints "Hazard Statements: None required. Precautionary Statements: None required.", and when it is not classified, "Not classified as hazardous under OSHA 29 CFR 1910.1200." Not when its classification calls for statements (for example a hazard override that lists Skin Corrosion but no H-codes): the area then stays blank.</li>
         <li><strong>Pictograms</strong> — GHS hazard pictograms (red diamond symbols). A product with none prints "No GHS pictograms required." in their place. A classified product does not when its classification calls for a pictogram (for example a hazard override that lists Skin Corrosion but no pictogram) or uses a hazard class the system does not know, or when its hazard override has only a Signal Word (no Hazard Class and no H-Code).</li>
@@ -383,6 +383,16 @@ document.addEventListener('DOMContentLoaded', function() {
         });
         enablePl();
         syncManufacturers();
+        syncColorBlock();
+    }
+    // No color block on a private label (owner, 2026-12-28) or on the
+    // Spanish label (2026-12-18): it hides and is not posted.
+    function syncColorBlock() {
+        var group = document.getElementById('colorBlockGroup');
+        if (!group) return;
+        var off = plOff || !!plMfgSelect.value;
+        group.style.display = off ? 'none' : '';
+        colorSelect.disabled = off;
     }
     // A disabled list is not posted; the item is a must once a manufacturer is picked.
     function enablePl() {
@@ -443,7 +453,6 @@ document.addEventListener('DOMContentLoaded', function() {
     var esCodeNote = document.getElementById('esCodeNote');
     var mfgGroup = document.getElementById('manufacturerGroup');
     var plGroup = document.getElementById('privateLabelGroup');
-    var colorGroup = document.getElementById('colorBlockGroup');
     var netHint = document.getElementById('netWeightHint');
     var lotHint = document.getElementById('lotHint');
     var netHintHtml = netHint ? netHint.innerHTML : '';
@@ -505,7 +514,7 @@ document.addEventListener('DOMContentLoaded', function() {
         setFieldsDisabled(esFields, !on);
         if (mfgGroup) { mfgGroup.style.display = on ? 'none' : ''; setFieldsDisabled(mfgGroup, on); }
         if (plGroup) { plGroup.style.display = on ? 'none' : ''; plOff = on; enablePl(); }
-        if (colorGroup) { colorGroup.style.display = on ? 'none' : ''; setFieldsDisabled(colorGroup, on); }
+        syncColorBlock();
         if (unitSelect) {
             if (on && !unitsFiltered && esWeightUnits.length > 0) {
                 fillUnits(esWeightUnits, unitSelect.value);

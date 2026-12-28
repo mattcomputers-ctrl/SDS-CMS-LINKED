@@ -404,12 +404,6 @@ class LabelController
             redirect('/labels');
         }
 
-        if ($privateLabelItem !== null && !LabelTemplate::hasPrivateLabelField($template)) {
-            $_SESSION['_flash']['error'] = 'Label template "' . $template['name'] . '" has no space for the private label item code and description. '
-                . 'Pick another template, or add the Private Label Item field to it on Label Templates.';
-            redirect('/labels');
-        }
-
         // The manufacturer picked, if any.
         $manufacturer = null;
         if ($manufacturerPick !== '' && $manufacturerPick !== 'company') {

@@ -1673,8 +1673,8 @@ South America label is unchanged. SDSs are unchanged.
   picked at once. A raw material lists the items of every pack size of its
   code. A manufacturer without an item is refused, never printed as our own
   label. With an item picked:
-  - "ITEM: **code** — description" prints in the template's **Private Label
-    Item** field, as Section 1 of the item's SDS writes it. The text
+  - "**code** — description" prints in the template's **Private Label
+    Item** field, without the word "ITEM:" (owner, 2026-12-28). The text
     shrinks to 6 pt and wraps to fit; a longer description is cut after a
     whole word with "..." (logged). The code is never cut: a field too
     small for it is refused.

@@ -103,11 +103,11 @@ $text = $doc->text(1);
 check(substr_count($text, 'NW-CYAN-01') === 6 && substr_count($text, 'Northwind Process Cyan') === 6, 'the item code and description on all 6 labels of the sheet', $text);
 $bad = [];
 for ($n = 0; $n < 6; $n++) {
-    if ($words($inField($doc, $n)) !== "ITEM: NW-CYAN-01 \u{2014} Northwind Process Cyan") {
+    if ($words($inField($doc, $n)) !== "NW-CYAN-01 \u{2014} Northwind Process Cyan") {
         $bad[$n] = $words($inField($doc, $n));
     }
 }
-check($bad === [], 'they print in their own space at the bottom: "ITEM: <code> — <description>"', $bad);
+check($bad === [], 'they print in their own space at the bottom: "<code> — <description>", no "ITEM:" before it', $bad);
 $runs = $inField($doc);
 $codeRun = array_values(array_filter($runs, static fn(array $r): bool => str_contains($r['text'], 'NW-CYAN-01')))[0] ?? [];
 $descRun = array_values(array_filter($runs, static fn(array $r): bool => str_contains($r['text'], 'Northwind')))[0] ?? [];
@@ -133,9 +133,9 @@ check(str_contains($words($runs), $long['description']) && count(array_unique(ar
     'a long description wraps to a second line, all of it, at 6 pt or larger', $words($runs));
 $huge = ['code' => 'CTS-88120-HS', 'description' => implode(' ', array_map(static fn(int $i): string => 'word' . $i, range(1, 220)))];
 $cut = $words($inField(PdfText::fromString($make($tpl, $huge))));
-check(preg_match('/^ITEM: CTS-88120-HS — word1 word2 .*word(\d+)\.\.\.$/u', $cut, $m) === 1 && (int) $m[1] > 20 && (int) $m[1] < 220, 'one that does not fit at 6 pt is cut after a whole word, with "..."', $cut);
+check(preg_match('/^CTS-88120-HS — word1 word2 .*word(\d+)\.\.\.$/u', $cut, $m) === 1 && (int) $m[1] > 20 && (int) $m[1] < 220, 'one that does not fit at 6 pt is cut after a whole word, with "..."', $cut);
 $none = $words($inField(PdfText::fromString($make($tpl, ['code' => 'CTS-1', 'description' => '  ']))));
-check($none === 'ITEM: CTS-1', 'no description: the code alone, no dash', $none);
+check($none === 'CTS-1', 'no description: the code alone, no dash', $none);
 $small = $ol835('"private_label_item":{"x":60,"y":82,"width":12,"height":9,"font_size":10}');
 $t = PdfText::fromString($make($small, ['code' => 'NW-CYAN-01', 'description' => 'Northwind Process Cyan']))->text(1);
 check(str_contains($t, 'NW-CYAN-01') && !str_contains($t, 'Northwind'), 'a field with room for the code only: the code, whole', $t);
@@ -180,7 +180,7 @@ foreach ([1, 3, 6, 10, 12, 14, 18] as $n) {
         $low = max(array_map(static fn(array $r): float => $r['y'] + 0.225 * $r['size'] / PdfText::PT_PER_MM, $above));
         $end = max(array_map(static fn(array $r): float => $r['y'] + 0.225 * $r['size'] / PdfText::PT_PER_MM, $below));
         // The longest warning with the longest description: that one is cut after a word.
-        $whole = 'ITEM: ' . $it['code'] . " \u{2014} " . $it['description'];
+        $whole = $it['code'] . " \u{2014} " . $it['description'];
         $printed = $words($below);
         $ok = $printed === $whole || ($n === 18 && $it === $long && str_ends_with($printed, '...') && str_starts_with($whole, substr($printed, 0, -3)));
         if (!$ok || count($url) !== 1 || $low > $line || $end > 17.4625 + 38.1 - 1
@@ -207,7 +207,7 @@ $rest = static function (string $pdf) use ($shape): array {
 check($rest($make($tpl, null, 6, false, 'yellow')) === $rest($make($ol835(), null, 6, false, 'yellow')) && count($rest($make($tpl, null, 6, false, 'yellow'))[0]) >= 24,
     'the private label field changes nothing else on our own labels: lot, net weight, colour, manufacturer, signal word, lines');
 $own = PdfText::fromString($make($tpl, null))->text(1);
-check(str_contains($own, $lot . 'ZQ7731') && !str_contains($own, 'ITEM:'), 'our code still follows the lot number', $own);
+check(str_contains($own, $lot . 'ZQ7731') && !str_contains($own, 'NW-CYAN-01'), 'our code still follows the lot number', $own);
 
 echo "\nc2. The whole label (owner, 2026-12-24)\n";
 $danger = SdsFixture::danger($data);
@@ -226,7 +226,7 @@ $measure = static function (string $pdf) use ($words): array {
     $runs = array_values(array_filter($x->runs(1), static fn(array $r): bool => !$r['invisible'] && trim($r['text']) !== '' && $r['y'] > 17.4625 + 1 + 0.15 * 36.1));
     $line = 17.4625 + 38.1;
     foreach ($runs as $r) {
-        if (trim($r['text']) === 'ITEM:') {
+        if (in_array(trim($r['text']), ['NW-CYAN-01', 'CTS-88120-HS'], true)) {
             $line = max(array_map(static fn(array $s): float => abs($s['y1'] - $s['y2']) < 0.001 && abs($s['x2'] - $s['x1']) > 150 ? $s['y1'] : 0.0, $x->segments(1)));
         }
     }
@@ -428,7 +428,7 @@ foreach (['a few statements' => $data, 'many statements' => $danger, 'a long man
                     $text = $words($runs);
                     $top = $words($itemRuns($doc));
                     $label = "{$which}, {$n} chemicals, {$it['code']}, lot {$lotNo}, " . ($hide ? 'no manufacturer' : 'manufacturer') . ': ';
-                    if ($top !== "ITEM: {$it['code']} \u{2014} {$it['description']}") {
+                    if ($top !== "{$it['code']} \u{2014} {$it['description']}") {
                         $bad[] = $label . 'top line: ' . $top;
                     }
                     if (!str_contains($text, 'LOT: ' . $lotNo . 'ZQ7731 ') || substr_count($text, 'ZQ7731') !== 1 || !str_contains($text, 'NET WT: 5 LBS (2.27 KG)') || !str_contains($text, 'Hazard Statements:') || !str_contains($text, 'Precautionary Statements:')
@@ -462,7 +462,7 @@ foreach (range(5, 135, 5) as $length) {
     $count = count(array_unique(array_map(static fn(array $r): string => (string) round($r['y'], 1), $runs)));
     $signal = array_values(array_filter($visible($doc), static fn(array $r): bool => trim($r['text']) === 'DANGER'))[0]['y'] ?? 0.0;
     $lines[$count][] = $length;
-    if ($words($runs) !== "ITEM: EX91301 \u{2014} {$it['description']}" || $size < 7 - 0.01 || ($count > 1 && abs($size - 7) > 0.01) || $signal < $divider($doc) || $signal < $lastTop - 0.01 || $over($doc) !== []) {
+    if ($words($runs) !== "EX91301 \u{2014} {$it['description']}" || $size < 7 - 0.01 || ($count > 1 && abs($size - 7) > 0.01) || $signal < $divider($doc) || $signal < $lastTop - 0.01 || $over($doc) !== []) {
         $bad[] = [$length, $size, $count, $signal, $words($runs), $over($doc)];
     }
     $lastTop = $signal;
@@ -480,7 +480,7 @@ foreach (['E1325', 'UV49-9800WR', 'KT25-024U-01HA-5GR'] as $code) {
                 $doc = PdfText::fromString((new LabelPDFService())->generateFromTemplate($withWarning($danger, 2), ['product_code' => $code] + $fg, $lotNo, $t, 1, $net, true, 'none', $it));
                 $line = array_values(array_filter($visible($doc), static fn(array $r): bool => $r['y'] < $divider($doc)));
                 if (min(array_column($line, 'size')) < 7 - 0.01 || $over($doc) !== [] || !str_contains($words($line), "LOT: {$lotNo}{$code}") || str_contains($words($line), 'NET WT:') !== ($net !== '') || !str_contains($words($line), $net)
-                    || !str_contains($words($line), "ITEM: {$it['code']} \u{2014} {$it['description']}")) {
+                    || !str_contains($words($line), "{$it['code']} \u{2014} {$it['description']}")) {
                     $bad[] = [$code, $lotNo, $net, min(array_column($line, 'size')), $words($line), $over($doc)];
                 }
             }
@@ -490,7 +490,7 @@ foreach (['E1325', 'UV49-9800WR', 'KT25-024U-01HA-5GR'] as $code) {
 check($bad === [], 'product codes of 5 to 18 characters, 9 and 12 digit lots, no to long net weights: the whole top line at 7 pt or larger, in full, nothing over anything', array_slice($bad, 0, 2));
 $cutItem = ['code' => 'EX91301', 'description' => trim(str_repeat($sentence . ' ', 3))];
 $cutDoc = PdfText::fromString($make($ol835(), $cutItem, 1, false, 'none', $withWarning($danger, 2)));
-check(str_starts_with($words($itemRuns($cutDoc)), "ITEM: EX91301 \u{2014} O/S S/F HIGH") && str_ends_with($words($itemRuns($cutDoc)), '...') && $over($cutDoc) === [], 'a longer one still (460 characters): cut after a whole word with "..."', $words($itemRuns($cutDoc)));
+check(str_starts_with($words($itemRuns($cutDoc)), "EX91301 \u{2014} O/S S/F HIGH") && str_ends_with($words($itemRuns($cutDoc)), '...') && $over($cutDoc) === [], 'a longer one still (460 characters): cut after a whole word with "..."', $words($itemRuns($cutDoc)));
 // Halving: $room chemicals print, $none do not.
 [$room, $none] = [20, 100];
 while ($none - $room > 1) {
@@ -532,7 +532,7 @@ check(PdfText::fromString($make($tpl, $item, 1, false, 'yellow'))->rects(1) === 
 check($over(PdfText::fromString($make($change(['prop65_warning' => ['y' => 40]]), null, 1, false, 'none', $withWarning($danger, 2)))) !== [], '(the check itself finds text printed over text)');
 $own = PdfText::fromString($make($layouts['everything down to the bottom'], null, 1, false, 'yellow', $danger));
 $statementRuns = array_filter($own->runs(1), static fn(array $r): bool => $r['x'] > 31.75 + 1 + 0.22 * 150.4 && $r['y'] > 17.4625 + 1 + 0.15 * 36.1);
-check(!str_contains($own->text(1), 'ITEM:') && str_contains($own->text(1), 'ZQ7731') && $statementRuns !== [] && count($own->rects(1)) > 0, 'our own label on it: no item line, our code after the lot number, its colour block');
+check(!str_contains($own->text(1), 'NW-CYAN-01') && str_contains($own->text(1), 'ZQ7731') && $statementRuns !== [] && count($own->rects(1)) > 0, 'our own label on it: no item line, our code after the lot number, its colour block');
 
 echo "\nf. LabelTemplate\n";
 check(LabelTemplate::hasPrivateLabelField($tpl) && !LabelTemplate::hasPrivateLabelField($ol835()) && !LabelTemplate::hasPrivateLabelField($ol835('"private_label_item":{"x":0,"y":0,"width":0,"height":0}')),

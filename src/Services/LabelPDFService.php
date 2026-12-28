@@ -66,10 +66,9 @@ class LabelPDFService
     private const NET_WEIGHT_MIN_FONT_SIZE = 4.0;
 
     /**
-     * Private label item field (owner, 2026-12-23): the word before the code,
-     * and the smallest size (pt) of a code too long for its field at 6 pt.
+     * Private label item field (owner, 2026-12-23): the smallest size (pt)
+     * of a code too long for its field at 6 pt.
      */
-    private const PRIVATE_LABEL_PREFIX = 'ITEM:';
     private const PRIVATE_LABEL_CODE_MIN_FONT_SIZE = 4.0;
 
     /**
@@ -1645,8 +1644,8 @@ class LabelPDFService
 
     /**
      * The private label item (owner, 2026-12-23) laid out for the template's
-     * 'private_label_item' field: "ITEM: <code> — <description>", the code
-     * bold, as Section 1 of their SDS writes the product; the code alone
+     * 'private_label_item' field: "<code> — <description>", the code bold,
+     * with no "ITEM:" before it (owner, 2026-12-28); the code alone
      * when there is no description. The largest size from the field's
      * font_size (else the template default) down to 6 pt at which all of it
      * fits, on one line or more (statementLines()). When it does not fit at
@@ -1676,7 +1675,7 @@ class LabelPDFService
         $h = ($pos['height'] / 100) * ($labelH - 2);
         $base = isset($pos['font_size']) && (float) $pos['font_size'] > 0 ? (float) $pos['font_size'] : $defaultFont;
 
-        $head = [['', self::PRIVATE_LABEL_PREFIX], ['B', $code]];
+        $head = [['B', $code]];
         $fit = function (array $segments, float $from, float $floor) use ($pdf, $w, $h): ?array {
             foreach (self::statementSizes($from, $floor) as $size) {
                 $lines = $this->statementLines($pdf, $segments, [[$w, $h]], $size);

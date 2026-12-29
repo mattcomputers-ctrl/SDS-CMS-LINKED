@@ -10,14 +10,19 @@ use SDS\Core\App;
  * TranslationService — Internationalisation for SDS content.
  *
  * Loads translation files from templates/translations/{lang}.php and
- * provides key-based lookups with placeholder substitution.
+ * provides key-based lookups with placeholder substitution. A text the admin
+ * changed on Admin > SDS Wording (migration 080) takes the place of the
+ * file's (SdsWordingStore::overlay()); builtIn() has the files' own texts.
  *
  * Supported languages: en, es, fr, de (configurable).
  */
 class TranslationService
 {
-    /** @var array<string, array<string, string>> Loaded translations keyed by language */
+    /** @var array<string, array<string, string>> Texts in use keyed by language: the file's, with the admin's laid over them */
     private static array $cache = [];
+
+    /** @var array<string, array> The files' own texts keyed by file */
+    private static array $files = [];
 
     /** @var string Current language code */
     private string $language;
@@ -78,26 +83,30 @@ class TranslationService
     }
 
     /**
-     * Load a translation file.
+     * The texts in use for a language: the translation file with the admin's
+     * wording in place (SDS Wording, migration 080).
      */
     private function load(string $language): array
     {
-        if (isset(self::$cache[$language])) {
-            return self::$cache[$language];
-        }
+        return self::$cache[$language] ??= SdsWordingStore::overlay($language, self::builtIn($language));
+    }
 
+    /** The built-in texts of a language: its translation file, without the admin's wording. */
+    public static function builtIn(string $language): array
+    {
         $path = App::config('paths.translations', App::basePath() . '/templates/translations');
         $file = $path . '/' . $language . '.php';
-
-        if (!file_exists($file)) {
-            self::$cache[$language] = [];
-            return [];
+        if (!isset(self::$files[$file])) {
+            $data = file_exists($file) ? require $file : [];
+            self::$files[$file] = is_array($data) ? $data : [];
         }
+        return self::$files[$file];
+    }
 
-        $data = require $file;
-        self::$cache[$language] = is_array($data) ? $data : [];
-
-        return self::$cache[$language];
+    /** Forget the texts in use (SdsWordingStore, when the wording changed). */
+    public static function resetCache(): void
+    {
+        self::$cache = [];
     }
 
     /**

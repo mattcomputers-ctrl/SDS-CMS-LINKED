@@ -41,6 +41,7 @@ if (!is_file($basePath . '/config/config.php')) {
     exit(0);
 }
 new \SDS\Core\App();
+\SDS\Services\SdsWordingStore::suspendForTests();   // the built-in texts, whatever the admin changed (080)
 $db  = \SDS\Core\Database::getInstance();
 $pdo = $db->getPdo();
 

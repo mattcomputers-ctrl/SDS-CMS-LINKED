@@ -28,6 +28,7 @@ require_once $basePath . '/vendor/autoload.php';
 // reflection pattern used by smoke_pdf.php.
 try {
     new \SDS\Core\App();
+    \SDS\Services\SdsWordingStore::suspendForTests();   // the built-in texts, whatever the admin changed (080)
 } catch (\RuntimeException $e) {
     $ref = new ReflectionClass(\SDS\Core\App::class);
     $bp  = $ref->getProperty('basePath');

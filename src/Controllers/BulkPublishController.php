@@ -197,6 +197,7 @@ class BulkPublishController
             // urgent correction is never stuck behind a large rule change.
             usort($batch, static fn (array $x, array $y): int =>
                 (self::languageRank($x, $languageOrder) <=> self::languageRank($y, $languageOrder))
+                ?: (!empty($x['wording']) <=> !empty($y['wording']))   // SDS Wording republishes (080) last of all
                 ?: (!empty($x['hazard_rules']) <=> !empty($y['hazard_rules'])));
             $batches[] = $batch;
         }
@@ -611,7 +612,10 @@ class BulkPublishController
      * document's failure is recorded with every language ("en,es,fr,de") and
      * never holds its finished good.
      *
-     * @return array<string, array<string, array{failed_at: string, message: string}>> upper-case code => language => failure
+     * failed_at is when the job ended and wrote its errors; 'since' is when that
+     * job started (the item was tried between the two).
+     *
+     * @return array<string, array<string, array{failed_at: string, message: string, since: string}>> upper-case code => language => failure
      */
     public static function recentPublishFailures(Database $db, string $sinceUtc): array
     {
@@ -621,14 +625,16 @@ class BulkPublishController
         $out = [];
         try {
             foreach ($db->fetchAll(
-                "SELECT item_code, language, message, failed_at FROM sds_publish_failures WHERE failed_at > ? ORDER BY failed_at DESC",
+                "SELECT f.item_code, f.language, f.message, f.failed_at, COALESCE(j.started_at, f.failed_at) AS since
+                   FROM sds_publish_failures f LEFT JOIN bulk_publish_jobs j ON j.id = f.job_id
+                  WHERE f.failed_at > ? ORDER BY f.failed_at DESC",
                 [$sinceUtc]
             ) as $r) {
                 if (str_contains((string) $r['language'], ',')) {
                     continue;
                 }
                 $out[strtoupper(trim((string) $r['item_code']))][strtolower(trim((string) $r['language']))]
-                    ??= ['failed_at' => (string) $r['failed_at'], 'message' => (string) $r['message']];
+                    ??= ['failed_at' => (string) $r['failed_at'], 'message' => (string) $r['message'], 'since' => (string) ($r['since'] ?? $r['failed_at'])];
             }
         } catch (\Throwable $e) {
             error_log('BulkPublishController::recentPublishFailures: ' . $e->getMessage());
@@ -969,6 +975,14 @@ class BulkPublishController
     /** change_summary of finished-good and alias sheets published because a global hazard rule changed their hazards. */
     public const RULE_CHANGE_SUMMARY = 'Bulk publish (global hazard rule)';
 
+    /**
+     * SDS Wording (owner, 2026-12-28; migration 080): change_summary of
+     * finished-good and alias sheets published because their product was sent
+     * for republishing on the SDS Wording page. Resale and private label sheets
+     * keep their own summary.
+     */
+    public const WORDING_CHANGE_SUMMARY = 'Bulk publish (wording change)';
+
     /** Default per-run cap (Admin Settings sds.max_rule_republish_per_run; 0 = no limit). */
     public const MAX_RULE_REPUBLISH_PER_RUN = 500;
 
@@ -1052,6 +1066,98 @@ class BulkPublishController
             'unreadable'    => (int) ($block['unreadable'] ?? 0),
             'phone_waiting' => $companyPhoneError !== null ? count($due) : 0,
         ];
+    }
+
+    /**
+     * SDS Wording (080), in the three planners: whether a fresh product gets a
+     * new version because it was sent for republishing while the version it has
+     * now was current (SdsWordingRepublish::pending()). A new version that
+     * failed in the last AGE_RETRY_HOURS hours is held, like the 2-year
+     * republish; a failure of a run that started before it was sent does not
+     * count (sending it again tries it again).
+     *
+     * @param array{pending:array<int,array{version:int,reason:string,queued_at:string}>, failures:?array, retry:list<array>} $ctx failures filled as read
+     * @return ?array the keys to add to the plan entry; null = nothing to do
+     */
+    private static function wordingDue(Database $db, array &$ctx, int $id, string $code, array $byLang, array $languages, string $lastPub, bool &$held): ?array
+    {
+        $row     = $ctx['pending'][$id] ?? null;
+        $version = $row === null ? 0 : self::currentVersion($byLang, $languages);
+        if ($row === null || $row['version'] !== $version) {
+            return null;   // not sent for republishing, or published again since
+        }
+        $ctx['failures'] ??= self::recentPublishFailures($db, \SDS\Services\PublishClock::nowUtc(time() - self::AGE_RETRY_HOURS * 3600));
+        $failure = self::ageRetryFailure($ctx['failures'][strtoupper(trim($code))] ?? [], self::missingLanguages($byLang, $languages)['missing'] ?? []);
+        if ($failure !== null && ($failure['since'] ?? $failure['failed_at']) >= $row['queued_at']) {
+            $ctx['retry'][] = ['code' => $code, 'failed_at' => $failure['failed_at'], 'reason' => $failure['message']];
+            $held = true;
+            return null;
+        }
+        return ['wording' => ['reason' => $row['reason']], 'first_published_at' => $lastPub, 'current_version' => $version];
+    }
+
+    /** What wordingReport() reads from a plan; nothing when nothing is held. */
+    private static function wordingPlan(array $ctx): array
+    {
+        return ($ctx['retry'] !== [] ? ['wording_retry' => $ctx['retry']] : [])
+            + ($ctx['blocked'] !== [] ? ['wording_blocked' => $ctx['blocked']] : []);
+    }
+
+    /** The products sent for republishing that this run cannot publish: listed with the reason (wordingReport()). */
+    private static function noteWordingBlock(array &$ctx, int $id, string $code, int $currentVersion, string $reason): void
+    {
+        if (($ctx['pending'][$id]['version'] ?? 0) === $currentVersion && $currentVersion > 0) {
+            $ctx['blocked'][] = ['code' => $code, 'reason' => $reason];
+        }
+    }
+
+    /**
+     * Pure: the SDS Wording part of the three plans, for the Bulk SDS Publish
+     * page and the run log: products a wording change republishes now, those
+     * held after a failed publish, and those that cannot be published.
+     *
+     * @return array{due: list<array{code:string, reason:string}>, retry: list<array{code:string, failed_at:?string, reason:string}>, blocked: list<array{code:string, reason:string}>, phone_waiting:int}
+     */
+    public static function wordingReport(array $fgPlan, array $resalePlan, array $plPlan, ?string $companyPhoneError): array
+    {
+        $out = ['due' => [], 'retry' => [], 'blocked' => [], 'phone_waiting' => 0];
+        foreach ([[$fgPlan, 'product_code', true], [$resalePlan, 'base_code', true], [$plPlan, 'code', false]] as [$plan, $codeKey, $needsPhone]) {
+            foreach ($plan['eligible'] ?? [] as $e) {
+                if (!empty($e['wording'])) {
+                    $out['due'][] = ['code' => (string) $e[$codeKey], 'reason' => (string) ($e['wording']['reason'] ?? '')];
+                    $out['phone_waiting'] += $needsPhone && $companyPhoneError !== null ? 1 : 0;
+                }
+            }
+            array_push($out['retry'], ...($plan['wording_retry'] ?? []));
+            array_push($out['blocked'], ...($plan['wording_blocked'] ?? []));
+        }
+        return $out;
+    }
+
+    /** Pure: the run log lines of a wordingReport(); [] when there is nothing to say. */
+    public static function wordingLogLines(array $report): array
+    {
+        $lines = [];
+        if ($report['due'] !== []) {
+            $lines[] = 'SDS wording changes: ' . count($report['due']) . ' products republished with the new wording'
+                . ($report['phone_waiting'] > 0 ? ' (' . $report['phone_waiting'] . ' wait for the company emergency phone)' : '') . '.';
+        }
+        foreach ([
+            'retry'   => 'SDS wording changes held ' . self::AGE_RETRY_HOURS . ' hours after a failed publish: ',
+            'blocked' => 'SDS wording changes waiting, the product cannot be published now: ',
+        ] as $list => $title) {
+            if ($report[$list] === []) {
+                continue;
+            }
+            $lines[] = $title . count($report[$list]);
+            foreach (array_slice($report[$list], 0, self::RULE_LOG_LIST) as $r) {
+                $lines[] = '  ' . $r['code'] . ': ' . $r['reason'];
+            }
+            if (count($report[$list]) > self::RULE_LOG_LIST) {
+                $lines[] = '  ... and ' . (count($report[$list]) - self::RULE_LOG_LIST) . ' more';
+            }
+        }
+        return $lines;
     }
 
     /**
@@ -1820,7 +1926,7 @@ class BulkPublishController
         // The same for a product a global hazard rule brings (migration 078).
         $plFgIds     = array_column(array_filter(
             $eligibleFgs,
-            static fn (array $fg): bool => $companyPhoneError === null || empty($fg['age_due']) && empty($fg['hazard_rules'])
+            static fn (array $fg): bool => $companyPhoneError === null || empty($fg['age_due']) && empty($fg['hazard_rules']) && empty($fg['wording'])
         ), 'id');
         if (!empty($plFgIds)) {
             $placeholders = implode(',', array_fill(0, count($plFgIds), '?'));
@@ -1850,6 +1956,8 @@ class BulkPublishController
         $hazardRules = self::hazardRuleReport($eligibility, $companyPhoneError);
         // Alias SDSs left behind by their product's current version (2026-12-22): aliasCatchUpReport().
         $aliasCatchUp = self::aliasCatchUpReport($eligibility, $resaleEligibility, $companyPhoneError);
+        // SDS Wording (080): products sent for republishing on that page.
+        $wordingChanges = self::wordingReport($eligibility, $resaleEligibility, $rmPlPlan, $companyPhoneError);
         $autoRow   = $db->fetch("SELECT `value` FROM settings WHERE `key` = 'cms_sync.auto_bulk_publish'");
         $cmsRow    = $db->fetch("SELECT `value` FROM settings WHERE `key` = 'cms_sync.enabled'");
 
@@ -1880,6 +1988,7 @@ class BulkPublishController
             'hazardRulesAvailable' => \SDS\Services\GlobalHazardRuleStore::available($db),
             'ruleCap'             => self::maxRuleRepublishPerRun($db),
             'aliasCatchUp'        => $aliasCatchUp,
+            'wordingChanges'      => $wordingChanges,
             'autoBulkPublish'     => $autoRow === null || (string) $autoRow['value'] !== '0',
             'cmsSyncEnabled'      => $cmsRow === null || (string) $cmsRow['value'] !== '0',   // as cron/cms-sync.php reads it
         ]);
@@ -2078,6 +2187,9 @@ class BulkPublishController
         // outcome, or before 078): the plan is exactly what it was before.
         $ruleCtx     = null;
         $ruleEntries = [];   // fresh products a rule change brings, in product-code order
+        // SDS Wording (080): products sent for republishing on that page; full mode only.
+        $wordingCtx     = ['pending' => $withUpstreamRms ? [] : \SDS\Services\SdsWordingRepublish::pending($db)['fg'], 'failures' => null, 'retry' => [], 'blocked' => []];
+        $wordingEntries = [];
         if (!$withUpstreamRms) {
             $curVer = [];
             foreach ($fgs as $c) {
@@ -2251,6 +2363,14 @@ class BulkPublishController
                         $held = true;
                     }
                 }
+                // SDS Wording (080): sent for republishing at this version. One
+                // new version, whatever else is due (after a rule change, which
+                // also prints the new wording; before the age check).
+                $wording = $held ? null : self::wordingDue($db, $wordingCtx, (int) $fg['id'], (string) $fg['product_code'], $byLang, $languages, $lastPub, $held);
+                if ($wording !== null) {
+                    $wordingEntries[] = $entry + $wording;
+                    continue;
+                }
                 // 2-year republish: a fresh product whose current version was
                 // first published on or before the cutoff gets a new version
                 // (not a completion: that would leave its first sheet, and so
@@ -2302,6 +2422,8 @@ class BulkPublishController
             $ruleDeferred = count($ruleLater);
         }
 
+        $eligible = array_merge($eligible, $wordingEntries);   // SDS Wording (080): after everything else, no cap
+
         // ── Rule 3: upstream FG components must be published or eligible ──
         // A downstream FG is blocked if any FG it depends on (directly or
         // transitively) is neither already published nor in the eligible set.
@@ -2343,6 +2465,11 @@ class BulkPublishController
             if (!$changed) {
                 break;
             }
+        }
+
+        foreach ($wordingCtx['pending'] === [] ? [] : $blocked as $b) {
+            self::noteWordingBlock($wordingCtx, (int) $b['id'], (string) $b['product_code'], self::currentVersion($versionsByFg[(int) $b['id']] ?? [], $languages),
+                isset($rule1[(int) $b['id']]) ? 'a raw material in its formula has not been reviewed.' : 'a finished good in its formula has no published SDS and cannot be published.');
         }
 
         // Missing languages are completed under the same Rule 3: every
@@ -2394,8 +2521,9 @@ class BulkPublishController
                     // product its upstream mode blocks. Rule 1 always; Rule 3 only
                     // a product that is out of date anyway, as the upstream mode
                     // skips a fresh one before Rule 3. A fresh product (here only
-                    // because it is due, 'age_due') still has its current SDS sent.
-                    'sends_held' => isset($rule1[$bId]) || empty($b['age_due']),
+                    // because it is due: 'age_due', a wording change or a hazard
+                    // rule change) still has its current SDS sent.
+                    'sends_held' => isset($rule1[$bId]) || (empty($b['age_due']) && empty($b['wording']) && empty($b['hazard_rules'])),
                 ];
             }
             $ageCtx['frozen'] = self::frozenPrivateLabelsOverAge($db, $ageCtx, array_column($fgs, 'product_code', 'id'));
@@ -2404,6 +2532,7 @@ class BulkPublishController
         return ['eligible' => $eligible, 'blocked' => $blocked, 'incomplete' => $incomplete]
             + ($withUpstreamRms ? ['upstream_rms' => $upstreamByFg, 'components_waiting' => $componentsWaiting] : ['alias_catch_up_held' => $catchUp['held']])
             + ($ageCtx['cutoff'] !== null ? ['age' => self::ageResult($ageCtx, $eligible)] : [])
+            + self::wordingPlan($wordingCtx)
             // Global hazard rules (hazardRuleReport()): only when there was something to check.
             + ($ruleCtx !== null ? ['hazard_rules' => [
                 'halted'     => $ruleCtx['halted'] ?? null,
@@ -2602,6 +2731,7 @@ class BulkPublishController
         // send-hold checks call this mode too: with nothing over the age it
         // reads one setting; the shipments and failures only when needed.
         $ageCtx = self::ageContext(self::ageCutoff(time(), self::maxSheetAgeMonths($db)));
+        $wordingCtx = ['pending' => \SDS\Services\SdsWordingRepublish::pending($db)['rm'], 'failures' => null, 'retry' => [], 'blocked' => []];   // SDS Wording (080)
 
         $eligible   = [];
         $blocked    = [];
@@ -2619,6 +2749,7 @@ class BulkPublishController
 
             if (isset($resaleBlocks[$rmId])) {
                 $blocked[] = $entry + ['reason' => $resaleBlocks[$rmId]];
+                self::noteWordingBlock($wordingCtx, $rmId, (string) $c['base_code'], self::currentVersion($versionsByRm[$rmId] ?? [], $languages), $resaleBlocks[$rmId]);
                 // Over the age and shipped: listed with the reason, not republished.
                 $firstAt = self::currentVersionPublishedAt($versionsByRm[$rmId] ?? [], $languages);
                 if (self::isAgeDue($firstAt, $ageCtx['cutoff'])) {
@@ -2645,6 +2776,12 @@ class BulkPublishController
                 // worker keeps the resale change summary, so a sheet published
                 // by hand still lets an item without a composition publish).
                 $held = false;   // its 2-year republish failed in the last 24 hours: no alias catch-up alone (2026-12-22)
+                // SDS Wording (080), as for finished goods.
+                $wording = self::wordingDue($db, $wordingCtx, $rmId, (string) $c['base_code'], $byLang, $languages, $lastPub, $held);
+                if ($wording !== null) {
+                    $eligible[] = $entry + $wording;
+                    continue;
+                }
                 if (self::isAgeDue($lastPub, $ageCtx['cutoff'])) {
                     $ageInfo = ['first_published_at' => $lastPub, 'current_version' => self::currentVersion($byLang, $languages)];
                     $hold    = self::ageHold($db, $ageCtx, (string) $c['base_code'], null, $byLang, $languages, $failure);
@@ -2653,7 +2790,7 @@ class BulkPublishController
                         continue;
                     }
                     self::noteAgeHold($ageCtx, $hold, $entry + $ageInfo, $failure);
-                    $held = $hold === 'retry';
+                    $held = $held || $hold === 'retry';
                 }
                 // Up to date — skip, not blocked — unless its current version
                 // is missing languages or alias sheets (completed at that version),
@@ -2681,6 +2818,7 @@ class BulkPublishController
 
         return ['eligible' => $eligible, 'blocked' => $blocked, 'incomplete' => $incomplete]
             + ['alias_catch_up_held' => $catchUp['held']]
+            + self::wordingPlan($wordingCtx)
             + ($ageCtx['cutoff'] !== null ? ['age' => self::ageResult($ageCtx, $eligible)] : []);
     }
 
@@ -2812,6 +2950,8 @@ class BulkPublishController
         $upstream  = $auto === [] ? [] : \SDS\Models\PrivateLabelItem::rawMaterialDataChangedAt(array_column($auto, 'raw_material_id'), $db);
         $mfgErrors = [];
         $failures  = null;
+        $wording   = \SDS\Services\SdsWordingRepublish::pending($db)['pl'];   // SDS Wording (080): sent for republishing
+        $wordingCtx = ['pending' => $wording, 'retry' => [], 'blocked' => []];
 
         foreach ($auto as $it) {
             $itemId = (int) $it['id'];
@@ -2835,6 +2975,7 @@ class BulkPublishController
             $block = $blocks[$itemId] ?? self::rawMaterialPrivateLabelBlock($db, $it, $base, $mfgErrors);
             if ($block !== null) {
                 $plan['blocked'][] = $entry + ['reason' => $block];
+                self::noteWordingBlock($wordingCtx, $itemId, $entry['code'], $version, $block);
                 // Over the age and shipped: listed with the reason, not republished.
                 if (self::isAgeDue($firstAt, $ageCtx['cutoff'])) {
                     if ($inScope()) {
@@ -2851,6 +2992,8 @@ class BulkPublishController
                 $why = 'never';
             } elseif ($changed !== null && $firstAt !== null && (string) $changed > $firstAt) {   // UTC strings compared as stored (as Rule 2)
                 $why = 'stale';
+            } elseif (isset($wording[$itemId]) && $wording[$itemId]['version'] === $version) {
+                $why = 'wording';
             } elseif (self::isAgeDue($firstAt, $ageCtx['cutoff']) && $inScope()) {
                 $why = 'age';
             } else {
@@ -2874,9 +3017,15 @@ class BulkPublishController
             // failure (the fix may be in it). Never every hour.
             $failures ??= self::recentPrivateLabelFailures($db);
             $failure    = $failures[strtoupper(trim($entry['code']))] ?? null;
+            if ($why === 'wording' && $failure !== null && $failure['since'] < $wording[$itemId]['queued_at']) {
+                $failure = null;   // SDS Wording (080): sent for republishing after that run started
+            }
             // failed_at is when the job ended and wrote its errors; the item may
             // have failed hours before, so a change counts from the job's start.
             if ($failure !== null && !($changed !== null && (string) $changed >= $failure['since'])) {
+                if ($why === 'wording') {
+                    $wordingCtx['retry'][] = ['code' => $entry['code'], 'failed_at' => $failure['failed_at'], 'reason' => $failure['message']];
+                }
                 if ($why === 'age') {
                     $ageCtx['retry'][] = $entry + $ageInfo + ['failed_at' => $failure['failed_at'], 'reason' => $failure['message']];
                 } else {
@@ -2885,8 +3034,10 @@ class BulkPublishController
                 }
                 continue;
             }
-            $plan['eligible'][] = $entry + ['item' => $it, 'why' => $why] + ($why === 'age' ? ['age_due' => true] + $ageInfo : []);
+            $plan['eligible'][] = $entry + ['item' => $it, 'why' => $why] + ($why === 'age' ? ['age_due' => true] + $ageInfo : [])
+                + ($why === 'wording' ? ['wording' => ['reason' => $wording[$itemId]['reason']], 'current_version' => $version] : []);
         }
+        $plan += self::wordingPlan($wordingCtx);
 
         if ($ageCtx['cutoff'] !== null) {
             // Frozen items over the age, of raw materials that can have a document (not No SDS required).
@@ -2991,6 +3142,7 @@ class BulkPublishController
         foreach ($eligible as $e) {
             $out[] = self::privateLabelWorkItem(['id' => 0, 'rm_id' => (int) $e['rm_id'], 'product_code' => (string) $e['product_code']], $e['item'], 0, null)
                 + (!empty($e['age_due']) ? ['age_due' => true] : [])
+                + (!empty($e['wording']) ? ['wording' => true, 'wording_from_version' => (int) ($e['current_version'] ?? 0)] : [])
                 + (($e['why'] ?? '') === 'missing' ? ['completion' => true] : []);
         }
         return $out;
@@ -3059,6 +3211,9 @@ class BulkPublishController
             }
             if ($companyPhoneError !== null && !empty($fg['hazard_rules'])) {
                 continue;   // so does a global hazard rule change (migration 078): same loop otherwise
+            }
+            if ($companyPhoneError !== null && !empty($fg['wording'])) {
+                continue;   // and an SDS Wording republish (080)
             }
             $firstItem = count($workItems);
             $age     = !empty($fg['age_due']) ? ['age_due' => true] : [];
@@ -3131,12 +3286,19 @@ class BulkPublishController
                     $workItems[$i]['rule_from_version'] = (int) ($fg['current_version'] ?? 0);
                 }
             }
+            // SDS Wording (080): change summary, audit data, order and the version
+            // it was found on, as for a rule change (the worker's wordingChangeGone()).
+            if (!empty($fg['wording'])) {
+                for ($i = $firstItem, $n = count($workItems); $i < $n; $i++) {
+                    $workItems[$i] += ['wording' => true, 'wording_from_version' => (int) ($fg['current_version'] ?? 0)];
+                }
+            }
         }
 
         foreach ($companyPhoneError === null ? $eligibleResaleItems : [] as $resale) {   // audit #68
             $rmId     = (int) $resale['rm_id'];
             $baseCode = (string) $resale['base_code'];
-            $age      = !empty($resale['age_due']) ? ['age_due' => true] : [];
+            $age      = (!empty($resale['age_due']) ? ['age_due' => true] : []) + (!empty($resale['wording']) ? ['wording' => true, 'wording_from_version' => (int) ($resale['current_version'] ?? 0)] : []);
 
             $lastVersion = $db->fetch(
                 "SELECT MAX(version) AS max_ver FROM sds_versions
@@ -3258,6 +3420,9 @@ class BulkPublishController
                 $age = ['age_due' => true];
             }
             $rule = (string) ($firstSheet['change_summary'] ?? '') === self::RULE_CHANGE_SUMMARY;
+            if ((string) ($firstSheet['change_summary'] ?? '') === self::WORDING_CHANGE_SUMMARY) {
+                $age = ['wording' => true];   // the same for a stopped SDS Wording republish (080)
+            }
         }
 
         $items = [];

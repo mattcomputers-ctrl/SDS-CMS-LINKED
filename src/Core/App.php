@@ -17,7 +17,7 @@ class App
      * Kept in code, not in config/config.php (update.sh never touches that
      * file), so each deploy shows the version it brought.
      */
-    public const VERSION = '1.36';
+    public const VERSION = '1.37';
 
     /** @var array Full configuration array */
     private static array $config = [];
@@ -486,6 +486,16 @@ class App
             $r->post('/product-families/{id}/delete',                 'AdminController@deleteProductFamily');
             $r->post('/product-families/{id}/rules',                  'AdminController@storeProductFamilyRule');
             $r->post('/product-families/{id}/rules/{rule_id}/delete', 'AdminController@deleteProductFamilyRule');
+
+            // SDS Wording (2026-12-28, migration 080). Text keys have dots: always ?key=, never in the path.
+            $r->get('/sds-wording',            'SdsWordingController@index');
+            $r->get('/sds-wording/edit',       'SdsWordingController@edit');
+            $r->post('/sds-wording/preview',   'SdsWordingController@preview');     // JSON
+            $r->post('/sds-wording/pdf',       'SdsWordingController@pdf');
+            $r->post('/sds-wording/save',      'SdsWordingController@save');
+            $r->post('/sds-wording/search',    'SdsWordingController@search');      // JSON, a part per request
+            $r->post('/sds-wording/republish', 'SdsWordingController@republish');   // JSON
+            $r->post('/sds-wording/cancel',    'SdsWordingController@cancel');
 
             // Federal data
             $r->get('/federal-data',          'AdminController@federalData');

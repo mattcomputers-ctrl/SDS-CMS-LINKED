@@ -24,6 +24,7 @@ $basePath = dirname(__DIR__, 2);
 require_once $basePath . '/vendor/autoload.php';
 
 new \SDS\Core\App();
+\SDS\Services\SdsWordingStore::suspendForTests();   // the built-in texts, whatever the admin changed (080)
 
 use SDS\Services\GHSHazardClass;
 use SDS\Services\HazardClassAliases;

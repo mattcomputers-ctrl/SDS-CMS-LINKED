@@ -40,15 +40,15 @@ final class SDSDocumentStrings
         return self::DEFAULTS[$key] ?? $key;
     }
 
-    /** @var array<string,TranslationService> one translator per sheet language (translate()) */
-    private static array $translators = [];
-
     /**
      * Renderer fallback for a string the snapshot does not carry (audit #37):
      * looks the dot-notation key up in the sheet language's translation file
      * (TranslationService falls back to EN for a key missing there), so a
      * snapshot generated before a label was added to meta.labels still prints
-     * in its own language instead of an English PHP literal.
+     * in its own language instead of an English PHP literal. Always the
+     * built-in text, never the admin's (SDS Wording, migration 080): a new
+     * sheet carries every string it prints, so only an old stored one comes
+     * here, and a published SDS must not change when a wording is edited.
      *
      * @param  string $language  meta.language of the sheet ('en', 'es', ...)
      * @param  string $key       e.g. 'labels.uv_acrylate_note', 'section2.not_classified'
@@ -56,10 +56,12 @@ final class SDSDocumentStrings
      */
     public static function translate(string $language, string $key, array $replacements = []): ?string
     {
-        $language = $language !== '' ? $language : 'en';
-        $t = self::$translators[$language] ??= new TranslationService($language);
-        $text = $t->get($key, $replacements);
-        return $text === $key ? null : $text;
+        $text = SdsWordingStore::textAt(TranslationService::builtIn($language !== '' ? $language : 'en'), $key)
+            ?? SdsWordingStore::textAt(TranslationService::builtIn('en'), $key);
+        foreach ($text === null ? [] : $replacements as $placeholder => $value) {
+            $text = str_replace(':' . $placeholder, (string) $value, $text);
+        }
+        return $text;
     }
 
     /**

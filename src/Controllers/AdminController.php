@@ -4745,6 +4745,10 @@ class AdminController
                 'backups',
             ];
 
+            if (\SDS\Services\SdsWordingStore::available($db)) {
+                $tables[] = 'sds_wording_republish';   // products waiting for new wording (migration 080); the wording stays
+            }
+
             foreach ($tables as $table) {
                 $db->query("TRUNCATE TABLE `{$table}`");
             }

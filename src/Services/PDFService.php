@@ -43,7 +43,7 @@ class PDFService
      * Map data-array field keys to label keys for the generic section renderer.
      * Keys not listed here fall back to ucwords(str_replace('_', ' ', $key)).
      */
-    private const FIELD_LABEL_MAP = [
+    public const FIELD_LABEL_MAP = [
         // Section 4
         'inhalation'           => 'inhalation',
         'skin'                 => 'skin_contact',

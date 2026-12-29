@@ -285,8 +285,8 @@ foreach (['finished goods' => $fgP, 'resale' => $rsP] as $what => $body) {
         "{$what}: the age check sits in Rule 2's fresh branch, before the missing-language check (a due source gets a new version, not a completion)");
     check(str_contains($body, "\$eligible[] = \$entry + ['age_due' => true] + \$ageInfo;"), "{$what}: a due source goes to eligible with age_due");
 }
-check(str_contains($fgP, "'sends_held' => isset(\$rule1[\$bId]) || empty(\$b['age_due']),") && str_contains($rsP, "'sends_held' => true];"),
-    'sends_held: Rule 1 and resale blocks always; Rule 3 only on a product not due by age alone (the upstream mode skips a fresh one before Rule 3)');
+check(str_contains($fgP, "'sends_held' => isset(\$rule1[\$bId]) || (empty(\$b['age_due']) && empty(\$b['wording']) && empty(\$b['hazard_rules'])),") && str_contains($rsP, "'sends_held' => true];"),
+    'sends_held: Rule 1 and resale blocks always; Rule 3 only on a product not due by age, wording or hazard rule alone (the upstream mode skips a fresh one before Rule 3)');
 $sendSrc = $src('src/Services/SDSAutoSendService.php');
 check(str_contains($sendSrc, "computeEligibleFinishedGoods(\$db, true)['blocked']") && str_contains($sendSrc, "computeEligibleResaleItems(\$db)['blocked']"),
     'the send hold reads the upstream-mode finished-good blocks and the resale blocks (what sends_held mirrors)');

@@ -38,6 +38,7 @@ if (!is_file($basePath . '/config/config.php')) {
 }
 new \SDS\Core\App();
 \SDS\Services\GlobalHazardRuleStore::suspendForTests(); // global hazard rules (078): rules active in production never change these fixtures
+\SDS\Services\SdsWordingStore::suspendForTests();   // the built-in texts, whatever the admin changed (080)
 $db  = \SDS\Core\Database::getInstance();
 $pdo = $db->getPdo();
 if (!T::hasRawMaterialOverrideColumns()) {

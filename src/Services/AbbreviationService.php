@@ -222,6 +222,55 @@ final class AbbreviationService
     }
 
     /**
+     * Whether a sheet prints a label (SdsWordingRepublish: which published SDSs
+     * show a heading that was changed). labelGates(), and the other labels that
+     * do not print on every sheet. Labels in neither list count as printed.
+     */
+    public static function labelPrints(string $label, array $sections): bool
+    {
+        $s    = static fn (int $n): array => is_array($sections[$n] ?? null) ? $sections[$n] : [];
+        $s2   = $s(2);
+        $s3   = $s(3);
+        $s8   = $s(8);
+        $has  = static fn (array $node, string $key): bool => trim((string) (is_scalar($node[$key] ?? null) ? $node[$key] : '')) !== '';
+        $ppe  = is_array($s2['ppe_recommendations'] ?? null) ? $s2['ppe_recommendations'] : [];
+        $eco  = !empty($s(12)['component_aquatic']);
+        $sara = array_filter((array) ($s(15)['sara_313']['reportable'] ?? []), 'is_array');
+        $table = !empty($s3['components']) || !empty($s(11)['carcinogen_rows']) || !empty($s(11)['component_toxicology']) || $eco || $sara !== [];
+        $only = [
+            'cas_number'          => $table,
+            'chemical_name'       => $table,
+            'concentration'       => !empty($s3['components']) || $sara !== [],
+            'substance'           => ($s3['substance_mixture'] ?? 'mixture') === 'substance',
+            'mixture'             => ($s3['substance_mixture'] ?? 'mixture') !== 'substance',
+            'email'               => $has($s(1), 'manufacturer_email'),
+            'website'             => $has($s(1), 'manufacturer_website'),
+            'pictograms'          => !empty($s2['pictograms']),
+            'respiratory'         => !empty($ppe['respiratory']),
+            'skin_body'           => !empty($ppe['skin_protection']),
+            'ppe_wear_respiratory' => !empty($ppe['respiratory']),
+            'ppe_wear_gloves'     => !empty($ppe['hand_protection']),
+            'ppe_wear_eye'        => !empty($ppe['eye_protection']),
+            'ppe_wear_skin'       => !empty($ppe['skin_protection']),
+            'environmental_hazards' => !empty($s2['hazard_classes']) || $has($s(14), 'environmental_hazards'),
+            'hazardous_only_note' => !empty($s3['components']) && ($s3['mixture_notes'] ?? true),
+            'no_hazardous_note'   => empty($s3['components']) && ($s3['mixture_notes'] ?? true)
+                && (!$has($s3, 'empty_note') || !SDSGenerator::section2IsClassified($s2)),   // classified products print another note
+            'h_codes'             => !empty($s3['components']),
+            'color'               => $has($s(9), 'color'),
+            'component_ecotox_data' => $eco,
+            'aquatic_acute'       => $eco,
+            'aquatic_chronic'     => $eco,
+            'el_conc_pct'         => $eco || !empty($s8['exposure_limits']) || !empty($s(11)['carcinogen_rows']) || !empty($s(11)['component_toxicology']),
+            'sara_313_pbt_no_deminimis' => array_filter($sara, static fn (array $c): bool => !empty($c['is_pbt'])) !== [],
+            'sara_313_special_concern_no_deminimis' => array_filter($sara, static fn (array $c): bool => empty($c['is_pbt']) && !empty($c['is_special_concern'])) !== [],
+            'none'                => !empty($s2['hazard_classes']) && in_array([], HazardEngine::groupByHazardType($s2['hazard_classes']), true),   // under a group without a hazard
+            'hazard_statements'   => GHSStatements::uncoveredHStatements($s2['hazard_classes'] ?? [], $s2['h_statements'] ?? []) !== [],
+        ];
+        return $only[$label] ?? self::labelGates($sections)[$label] ?? true;
+    }
+
+    /**
      * Conditions under which abbreviation-bearing labels print
      * (PDFService::renderSection2/8/11/15 and the matching preview
      * branches). Labels not listed print unconditionally.

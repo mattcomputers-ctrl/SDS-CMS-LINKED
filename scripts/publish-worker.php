@@ -117,6 +117,9 @@ foreach ($workItems as $i => $item) {
         exit(0);
     }
 
+    // SDS Wording (080): a text saved while the run is on its way counts from the next sheet on.
+    \SDS\Services\SdsWordingStore::refresh();
+
     $isResale = (($item['type'] ?? null) === 'resale');
     $isPrivateLabel = (($item['type'] ?? null) === 'private_label');
     $fgId     = $isResale ? null : (int) $item['id'];
@@ -131,6 +134,8 @@ foreach ($workItems as $i => $item) {
     // rule changed the product's hazards. Own change summary on base and alias
     // sheets, 'hazard_rules' in the audit data; private labels keep theirs.
     $ruleDriven = !empty($item['hazard_rules']);
+    // SDS Wording (2026-12-28, migration 080): the same for a wording change ('wording').
+    $wordingDriven = !empty($item['wording']);
 
     // Alias support: items with alias_id get a modified section 1
     // alias_code is already the code the alias sheet prints (BulkPublishController::
@@ -199,6 +204,11 @@ foreach ($workItems as $i => $item) {
             }
             // Its product's rule change was taken back during the run: skipped with the base (ruleChangeGone()).
             if ($plRmId === 0 && ruleChangeGone($item, (int) $fgId, $baseDataCache, $gateCache, $generator, $db)) {
+                writeWorkerProgress($progressFile, $total, $i + 1, $published, $failed, $errors, false);
+                continue;
+            }
+            // The same for an SDS Wording change (080).
+            if (wordingChangeGone($item, $plRmId > 0 ? 'pl' : 'fg', $plRmId > 0 ? (int) $item['pl_item_id'] : (int) $fgId, $gateCache, $db)) {
                 writeWorkerProgress($progressFile, $total, $i + 1, $published, $failed, $errors, false);
                 continue;
             }
@@ -292,6 +302,11 @@ foreach ($workItems as $i => $item) {
         // per finished good, ruleChangeGone()). The next run plans it again if it
         // still differs.
         if (!$isResale && ruleChangeGone($item, (int) $fgId, $baseDataCache, $gateCache, $generator, $db)) {
+            writeWorkerProgress($progressFile, $total, $i + 1, $published, $failed, $errors, false);
+            continue;
+        }
+        // The same for an SDS Wording change (080).
+        if (wordingChangeGone($item, $isResale ? 'rm' : 'fg', (int) ($isResale ? $rmId : $fgId), $gateCache, $db)) {
             writeWorkerProgress($progressFile, $total, $i + 1, $published, $failed, $errors, false);
             continue;
         }
@@ -414,6 +429,9 @@ foreach ($workItems as $i => $item) {
         if ($ruleDriven && !$isResale) {
             $versionData['change_summary'] = \SDS\Controllers\BulkPublishController::RULE_CHANGE_SUMMARY;
         }
+        if ($wordingDriven && !$isResale) {
+            $versionData['change_summary'] = \SDS\Controllers\BulkPublishController::WORDING_CHANGE_SUMMARY;
+        }
 
         if ($aliasId !== null) {
             $versionData['alias_id'] = $aliasId;
@@ -462,6 +480,9 @@ foreach ($workItems as $i => $item) {
         }
         if ($ruleDriven) {
             $auditData['hazard_rules'] = true;
+        }
+        if ($wordingDriven) {
+            $auditData['wording'] = true;
         }
 
         $auditKey = $isResale ? (string) $rmId : (string) $fgId;
@@ -572,6 +593,30 @@ function ruleChangeGone(array $item, int $fgId, array &$baseDataCache, array &$g
             $state,
             (string) ($baseDataCache[$fgId]['globalHazardRules']['signature'] ?? '')
         );
+    }
+    return $gateCache[$key];
+}
+
+/**
+ * SDS Wording (080): whether a product planned only for a wording change
+ * ('wording' with 'wording_from_version') needs no new version any more: taken
+ * off the list, or the old text was put back during the run
+ * (SdsWordingRepublish::gone()). Decided once per product, at its first item,
+ * so its base, alias and private-label items all follow that one decision.
+ */
+function wordingChangeGone(array $item, string $type, int $id, array &$gateCache, Database $db): bool
+{
+    if (empty($item['wording']) || !empty($item['completion']) || (int) ($item['wording_from_version'] ?? 0) <= 0) {
+        return false;
+    }
+    $key = 'wording' . $type . $id;
+    if (!array_key_exists($key, $gateCache)) {
+        try {
+            $gateCache[$key] = \SDS\Services\SdsWordingRepublish::gone($db, $type, $id, (int) $item['wording_from_version']);
+        } catch (\Throwable $e) {
+            error_log("publish-worker: wording of {$type} #{$id} not checked: " . $e->getMessage());
+            $gateCache[$key] = false;   // unknown: publish as planned
+        }
     }
     return $gateCache[$key];
 }

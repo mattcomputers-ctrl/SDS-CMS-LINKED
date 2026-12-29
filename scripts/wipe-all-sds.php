@@ -16,6 +16,8 @@
  *   - global_hazard_rule_state (emptied when it exists, migration 078: what
  *     each product's published sheet was generated with; re-recorded at the
  *     next publish)
+ *   - sds_wording_republish (emptied when it exists, migration 080: products
+ *     waiting for a republish after a wording change; the wording stays)
  *   - public/generated-pdfs/ (files removed)
  *
  * What this script DOES NOT TOUCH:
@@ -172,6 +174,15 @@ try {
     }
 } catch (\Throwable $e) {
     fwrite(STDERR, "  [warn] global_hazard_rule_state not cleared: " . $e->getMessage() . "\n");
+}
+
+// ── 3c. SDS Wording (migration 080): nothing is left to republish ──
+try {
+    if ($db->fetch("SELECT 1 AS x FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'sds_wording_republish'") !== null) {
+        $db->query('DELETE FROM sds_wording_republish');
+    }
+} catch (\Throwable $e) {
+    fwrite(STDERR, "  [warn] sds_wording_republish not cleared: " . $e->getMessage() . "\n");
 }
 
 // ── 4. Sanity check — confirm raw data survived untouched ──

@@ -478,7 +478,7 @@ class PrivateLabelController
         }
 
         $languages = self::languages();
-        $products  = $this->eligibleProducts();
+        $products  = self::eligibleProducts();
         // A finished good's "Publish SDS now" state is known as soon as it is
         // picked (its latest base SDS version, on its option), as before
         // migration 077; only a raw material's waits for productInfo().
@@ -1383,7 +1383,7 @@ class PrivateLabelController
      *
      * @return list<array{key:string,kind:string,id:int,code:string,printed_code:string,description:string,text:string}>
      */
-    private function eligibleProducts(): array
+    public static function eligibleProducts(): array
     {
         $db  = Database::getInstance();
         $fgs = $db->fetchAll(

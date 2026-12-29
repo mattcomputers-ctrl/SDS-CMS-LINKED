@@ -878,6 +878,15 @@ Owner, 2026-12-28: ink always gets on gloves, so "replace them at the first sign
 3. - [ ] A product with its own typed Section 8 text for gloves, eyes or skin keeps that text: SDS editor, Section 8.
 4. - [ ] `php /var/www/sds-system/tests/Services/SDSGeneratorSection8UvPpeNotationTest.php` ends "0 failures" (no database).
 
+### 3.8ai SDS Wording page (2026-12-28, v1.37, migration 080)
+
+Owner, 2026-12-28: a page to change the fixed SDS sentences without a new release. The update itself changes no SDS.
+
+1. - [ ] `update.sh` applies migration 080 ("Applying 080_sds_wording").
+2. - [ ] Admin → **SDS Wording**: search "glove failure" and open a text. The four languages and a preview on a product show. Type something: the preview follows. **Undo changes** puts it back.
+3. - [ ] Optional: the glove, eyewear and clothing wording of v1.35 / v1.36 (3.8ah) on published SDSs. Open the UV glove text and press **Find published SDSs with the old wording**, then **Republish these products**. Do the same for the other texts that changed. This republishes only the products that print them, instead of every SDS (3.8ah item 2).
+4. - [ ] `php /var/www/sds-system/tests/Services/SdsWordingTest.php` and `SdsWordingUiTest.php` end "0 failures" (no database); `sudo -u www-data php /var/www/sds-system/tests/Services/SdsWordingLiveTest.php` ends "0 failures" (its changes are rolled back).
+
 ### 3.9 Finish
 
 - [ ] Settings → CMS Sync Schedule: "Auto bulk publish" ticked again.

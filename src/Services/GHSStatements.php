@@ -651,4 +651,26 @@ class GHSStatements
     {
         return self::P_STATEMENTS;
     }
+
+    /**
+     * The other official GHS words of Section 2 in every language given, for
+     * the search on Admin > SDS Wording (locked there).
+     *
+     * @param list<string> $languages
+     * @return array<string, list<array<string,string>>> what they are => [language => text]
+     */
+    public static function allNames(array $languages): array
+    {
+        $names = self::loadTranslation('es');   // the English names are the keys of every translation file
+        $in    = static fn (array $list, callable $text): array => array_map(
+            static fn (int|string $n): array => array_combine($languages, array_map(static fn (string $l): string => (string) $text((string) $n, $l), $languages)),
+            $list
+        );
+        return [
+            'Signal word'     => $in(['Danger', 'Warning'], self::signalWord(...)),
+            'Hazard class'    => $in(array_keys($names['hazard_class_names'] ?? []), self::hazardClassName(...)),
+            'Hazard category' => $in(array_keys($names['category_names'] ?? []), self::categoryName(...)),
+            'Pictogram name'  => $in(array_keys(self::PICTOGRAM_NAMES), self::pictogramName(...)),
+        ];
+    }
 }

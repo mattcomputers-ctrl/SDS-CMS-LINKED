@@ -97,6 +97,7 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
     // drains every pending job, and alias groups and printed codes follow
     // the list (\SDS\Services\PackExtensions).
     \SDS\Services\PackExtensions::resetCache();
+    \SDS\Services\SdsWordingStore::refresh();   // the SDS wording as saved now (080)
 
     echo "\n[" . date('Y-m-d H:i:s') . "] Bulk SDS Publish starting (job #{$jobId})...\n";
 
@@ -156,6 +157,12 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
     ) as $ruleLine) {
         echo "  {$ruleLine}\n";
     }
+    // SDS Wording (2026-12-28, migration 080): products sent for republishing on that page (in the counts above).
+    foreach (BulkPublishController::wordingLogLines(
+        BulkPublishController::wordingReport($eligibility, $resaleEligibility, $rmPlPlan, $phoneError)
+    ) as $wordingLine) {
+        echo "  {$wordingLine}\n";
+    }
     // Alias SDSs their product's current version left behind (owner, 2026-12-22):
     // published again at their next number (in the completions above), and those
     // held after a failed publish. Log only, like the lines above.
@@ -209,6 +216,7 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
     $completion  = 0;
     $ageItems    = 0;
     $ruleItems   = 0;
+    $wordingItems = 0;
     foreach ($workItems as $item) {
         $lang = (string) ($item['language'] ?? '');
         $perLanguage[$lang] = ($perLanguage[$lang] ?? 0) + 1;
@@ -221,6 +229,9 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
         if (!empty($item['hazard_rules']) && empty($item['completion'])) {
             $ruleItems++;   // the same for a global hazard rule change (run after the other items)
         }
+        if (!empty($item['wording']) && empty($item['completion'])) {
+            $wordingItems++;   // and for a wording change (080; run last)
+        }
     }
     $langSummary = [];
     foreach (array_merge($publishOrder, array_diff(array_keys($perLanguage), $publishOrder)) as $lang) {
@@ -232,7 +243,8 @@ function bp_runOne(Database $db, string $basePath, int $jobId): array
     echo "  Work items:       {$totalItems} (" . implode(', ', $langSummary) . ")"
         . ($completion > 0 ? ", {$completion} completing missing languages" : '')
         . ($ageItems > 0 ? ", {$ageItems} for the 2-year republish" : '')
-        . ($ruleItems > 0 ? ", {$ruleItems} for global hazard rules (after the others)" : '') . "\n";
+        . ($ruleItems > 0 ? ", {$ruleItems} for global hazard rules (after the others)" : '')
+        . ($wordingItems > 0 ? ", {$wordingItems} for SDS wording changes (last)" : '') . "\n";
     echo "  Publish order:    " . strtoupper(implode(', ', $publishOrder)) . " (private label documents with English)\n";
     echo "  Worker processes: " . count($batches) . "\n";
 

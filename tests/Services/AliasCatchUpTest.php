@@ -236,8 +236,8 @@ foreach (['finished goods' => $fgP, 'resale' => $rsP] as $what => $body) {
         && str_contains($body, "\$incomplete[] = \$entry + \$gap + ['since' => \$lastPub];") && str_contains($body, "'alias_catch_up_held' => \$catchUp['held']"),
         "{$what}: in the fresh branch after the age check, the left-behind groups make it incomplete (catch_up_only when nothing else does); held groups listed");
 }
-check(str_contains($fgP, "\$held = true;\n") && str_contains($fgP, "\$held = \$held || \$hold === 'retry';") && str_contains($rsP, "\$held = \$hold === 'retry';"),
-    'a product held after a failed new version (rule retry, 2-year retry) is not brought by its aliases alone');
+check(str_contains($fgP, "\$held = true;\n") && str_contains($fgP, "\$held = \$held || \$hold === 'retry';") && str_contains($rsP, "\$held = \$held || \$hold === 'retry';"),
+    'a product held after a failed new version (rule retry, SDS Wording retry, 2-year retry) is not brought by its aliases alone');
 check(str_contains($rsP, "\$behind = \$entry['alias_representative'] ? self::aliasCatchUp(") && str_contains($fgP, "continue;   // TSCA hold mode: 'incomplete' is not used")
     && before($fgP, "continue;   // TSCA hold mode: 'incomplete' is not used", 'self::aliasCatchUp('),
     'resale: only the alias representative carries the alias sheets; finished goods: never in the upstream mode (send holds, TSCA)');

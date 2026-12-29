@@ -36,6 +36,7 @@ if (!is_file($basePath . '/config/config.php')) {
     exit(0);
 }
 new \SDS\Core\App();
+\SDS\Services\SdsWordingStore::suspendForTests();   // the built-in texts, whatever the admin changed (080)
 $db  = \SDS\Core\Database::getInstance();
 $pdo = $db->getPdo();
 if ((int) ($db->fetch("SELECT COUNT(*) AS n FROM cas_master WHERE cas_number IN ('7777760-77-1', '7777761-77-2', '7777762-77-3', '7777763-77-4', '7777764-77-5', '7777765-77-6')")['n'] ?? 0) > 0) {

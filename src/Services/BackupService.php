@@ -41,7 +41,7 @@ class BackupService
         ],
         'settings' => [
             'label'  => 'Settings',
-            'desc'   => 'System settings (not network), users, permission groups, label templates, pictograms.',
+            'desc'   => 'System settings (not network), users, permission groups, label templates, SDS wording changes, pictograms.',
             'tables' => [
                 'settings',
                 'users',
@@ -49,6 +49,8 @@ class BackupService
                 'group_permissions',
                 'user_group_members',
                 'label_templates',
+                'sds_wording',
+                'sds_wording_history',
             ],
             'files' => ['uploads/pictograms', 'uploads/logos'],
         ],
@@ -284,7 +286,9 @@ class BackupService
             $backupType = $manifest['type'] ?? $record['backup_type'];
 
             // ── 2. For section-based restores, drop existing data first ──
-            $tables = $manifest['tables'] ?? [];
+            $tables  = $manifest['tables'] ?? [];
+            $wording = array_intersect(['*', 'sds_wording', 'sds_wording_history'], $tables) !== [] || empty($tables)
+                ? SdsWordingStore::beforeRestore($db) : null;
             if (!in_array('*', $tables) && !empty($tables)) {
                 $db->query("SET FOREIGN_KEY_CHECKS = 0");
                 foreach ($tables as $table) {
@@ -309,6 +313,17 @@ class BackupService
                 throw new \RuntimeException(
                     'mysql restore failed (code ' . $sqlRc . '): ' . implode("\n", $sqlOut)
                 );
+            }
+
+            // The history of the SDS wording keeps what happened after the backup
+            // was made, and says what the restore changed (published SDSs with an
+            // older wording are found by it).
+            if ($wording !== null) {
+                try {
+                    SdsWordingStore::afterRestore($db, $wording, current_user_id());
+                } catch (\Throwable $e) {
+                    error_log('Backup restore: SDS wording history not completed: ' . $e->getMessage());
+                }
             }
 
             // ── 4. Restore files ─────────────────────────────────

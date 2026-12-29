@@ -149,6 +149,7 @@
                     <li><a href="/admin/groups" class="<?= $navOn('/admin/groups') ? 'active' : '' ?>"><span class="menu-icon">&#128274;</span> Permission Groups</a></li>
                     <li><a href="/admin/settings" class="<?= $navOn('/admin/settings') ? 'active' : '' ?>"><span class="menu-icon">&#9881;</span> Settings</a></li>
                     <li><a href="/admin/product-families" class="<?= $navOn('/admin/product-families') ? 'active' : '' ?>"><span class="menu-icon">&#127991;</span> Product Families</a></li>
+                    <li><a href="/admin/sds-wording" class="<?= $navOn('/admin/sds-wording') ? 'active' : '' ?>"><span class="menu-icon">&#9998;</span> SDS Wording</a></li>
                     <li><a href="/admin/network-settings" class="<?= $navOn('/admin/network-settings') ? 'active' : '' ?>"><span class="menu-icon">&#127760;</span> Network Settings</a></li>
                     <li><a href="/admin/audit-log" class="<?= $navOn('/admin/audit-log') ? 'active' : '' ?>"><span class="menu-icon">&#128203;</span> Audit Log</a></li>
                     <li><a href="/admin/sds-versions" class="<?= $navOn('/admin/sds-versions') ? 'active' : '' ?>"><span class="menu-icon">&#128195;</span> SDS Versions</a></li>

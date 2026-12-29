@@ -105,6 +105,19 @@
         <?php if ((int) ($hazardRules['unreadable'] ?? 0) > 0): ?>
         <tr class="kv-warn"><td>Published products that could not be checked against the global hazard rules (their current SDS has no stored Section 2; a republish records them):</td><td><?= (int) $hazardRules['unreadable'] ?></td></tr>
         <?php endif; ?>
+        <?php // SDS Wording (migration 080): BulkPublishController::wordingReport(). ?>
+        <?php if (!empty($wordingChanges['due'])): ?>
+        <tr><td>New SDS wording (sent for republishing on the SDS Wording page; included above, published last):</td><td><?= count($wordingChanges['due']) ?></td></tr>
+        <?php endif; ?>
+        <?php if (!empty($wordingChanges['retry'])): ?>
+        <tr class="kv-warn"><td>New SDS wording, held after a failed publish (tried again after <?= (int) \SDS\Controllers\BulkPublishController::AGE_RETRY_HOURS ?> hours):</td><td><?= count($wordingChanges['retry']) ?></td></tr>
+        <?php endif; ?>
+        <?php if (!empty($wordingChanges['blocked'])): ?>
+        <tr class="kv-warn"><td>New SDS wording waiting, because the product cannot be published now (reasons below):</td><td><?= count($wordingChanges['blocked']) ?></td></tr>
+        <?php endif; ?>
+        <?php if ((int) ($wordingChanges['phone_waiting'] ?? 0) > 0): ?>
+        <tr class="kv-warn"><td>New SDS wording waiting for the company emergency phone:</td><td><?= (int) $wordingChanges['phone_waiting'] ?></td></tr>
+        <?php endif; ?>
         <?php // A blank company phone: only the private label documents are generated (buildWorkItems). ?>
         <tr class="kv-total"><td>Total PDFs to Generate:</td><td class="nowrap"><?= (!empty($companyPhoneError) ? $totalPlItems : $totalEligible + $totalAliases + $totalPlItems) * (int) $langCount ?><?= ($incompleteCount ?? 0) > 0 ? ' + missing languages' : '' ?></td></tr>
     </table>
@@ -133,6 +146,25 @@
         <?php if ((int) ($hazardRuleCount ?? 0) > count($hazardRuleList ?? []) || count($hazardRules['retry'] ?? []) > 200): ?>
         <p class="text-muted">First 200 shown.</p>
         <?php endif; ?>
+    </details>
+    <?php endif; ?>
+
+    <?php if (!empty($wordingChanges['due']) || !empty($wordingChanges['retry']) || !empty($wordingChanges['blocked'])): ?>
+    <details style="margin-top: 0.5rem;">
+        <summary>New SDS wording (<?= count($wordingChanges['due']) + count($wordingChanges['retry']) + count($wordingChanges['blocked']) ?>)</summary>
+        <table class="table table-sm" style="margin-top: 0.5rem;">
+            <tr><th>Product</th><th>Why</th></tr>
+            <?php foreach (array_slice($wordingChanges['due'], 0, 200) as $r): ?>
+            <tr><td><?= e($r['code']) ?></td><td class="text-muted"><?= e($r['reason']) ?></td></tr>
+            <?php endforeach; ?>
+            <?php foreach (array_slice($wordingChanges['retry'], 0, 200) as $r): ?>
+            <tr><td><?= e($r['code']) ?></td><td class="text-muted">Held: its publish failed<?= !empty($r['failed_at']) ? ' ' . e(\SDS\Services\PublishClock::display((string) $r['failed_at'], 'm/d/Y H:i')) : '' ?> (<?= e($r['reason']) ?>).</td></tr>
+            <?php endforeach; ?>
+            <?php foreach (array_slice($wordingChanges['blocked'], 0, 200) as $r): ?>
+            <tr><td><?= e($r['code']) ?></td><td class="text-muted">Waiting: <?= e($r['reason']) ?></td></tr>
+            <?php endforeach; ?>
+        </table>
+        <?php if (max(count($wordingChanges['due']), count($wordingChanges['retry']), count($wordingChanges['blocked'])) > 200): ?><p class="text-muted">First 200 shown.</p><?php endif; ?>
     </details>
     <?php endif; ?>
 

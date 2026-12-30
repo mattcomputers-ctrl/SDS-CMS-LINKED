@@ -16,7 +16,7 @@
     </div>
 </div>
 
-<p class="text-muted"><?= count($summaries) ?> manufacturer(s). Open a manufacturer to manage its private label items and download the latest SDS per language, or all of them in one .zip.</p>
+<p class="text-muted"><?= count($summaries) ?> manufacturer(s). Open a manufacturer to manage its private label items and download the latest SDS per language, or all of them in one .zip (every language, or just one).</p>
 
 <?php if (empty($summaries)): ?>
     <div class="card" style="text-align: center; padding: 2rem;">

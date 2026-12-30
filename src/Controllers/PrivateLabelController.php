@@ -27,7 +27,7 @@ use SDS\Services\SDSGenerator;
  * Pages:
  *   /private-label                         manufacturers overview
  *   /private-label/manufacturer/{id}       items of one manufacturer -> latest PDF per language
- *   /private-label/manufacturer/{id}/download-all  those PDFs in one ZIP (active items, every language)
+ *   /private-label/manufacturer/{id}/download-all  those PDFs in one ZIP (active items; every language, or ?lang=es for one)
  *   /private-label/manufacturer/{id}/summary-spreadsheet  Excel list of the active items: code, description,
  *                                          H/P codes and statements, Prop 65 (latest English documents)
  *   /private-label/items/{id}/history      every version of one item
@@ -430,7 +430,8 @@ class PrivateLabelController
             ? $rows
             : $this->buildRows(PrivateLabelItem::forManufacturer($mid, false, ''), $languages);
         $staleCount = 0;
-        $zipCount   = 0;   // PDFs in "Download all (.zip)": every active item, every language (PrivateLabelZip)
+        // PDFs in "Download all (.zip)", per language: every active item (PrivateLabelZip)
+        $zipCounts  = array_fill_keys($languages, 0);
         foreach ($countRows as $r) {
             if ((int) $r['item']['is_active'] !== 1) {
                 continue;
@@ -441,7 +442,7 @@ class PrivateLabelController
             foreach ($languages as $lang) {
                 $pl = $r['langs'][$lang] ?? null;
                 if ($pl !== null && (string) ($pl['status'] ?? '') === 'published' && (string) ($pl['pdf_path'] ?? '') !== '') {
-                    $zipCount++;
+                    $zipCounts[$lang]++;
                 }
             }
         }
@@ -455,7 +456,7 @@ class PrivateLabelController
             'search'       => $search,
             'showRetired'  => $showRetired,
             'staleCount'   => $staleCount,
-            'zipCount'     => $zipCount,
+            'zipCounts'    => $zipCounts,
         ]);
     }
 
@@ -1079,7 +1080,8 @@ class PrivateLabelController
     /**
      * GET /private-label/manufacturer/{id}/download-all — one ZIP with the
      * latest PDF of every active item in every language, named as each
-     * single download is (PrivateLabelZip).
+     * single download is (PrivateLabelZip). ?lang=es (the dropdown next to the
+     * button; owner, 2026-12-30): that language only.
      */
     public function downloadAll(string $id): void
     {
@@ -1094,11 +1096,20 @@ class PrivateLabelController
         $backUrl = '/private-label/manufacturer/' . $mid;
         $name    = (string) $manufacturer['name'];
 
+        $languages = self::languages();
+        $lang      = $_GET['lang'] ?? '';
+        $lang      = is_string($lang) ? trim($lang) : '';   // '' = every language
+        if ($lang !== '' && !in_array($lang, $languages, true)) {
+            $_SESSION['_flash']['error'] = 'That is not one of the SDS languages. Pick a language from the list.';
+            redirect($backUrl);
+        }
+        $langName = $lang === '' ? '' : self::languageNames([$lang])[$lang] . ' ';
+
         set_time_limit(0);
 
-        $entries = \SDS\Services\PrivateLabelZip::entries(Database::getInstance(), $mid, $name, self::languages());
+        $entries = \SDS\Services\PrivateLabelZip::entries(Database::getInstance(), $mid, $name, $lang === '' ? $languages : [$lang]);
         if ($entries === []) {
-            $_SESSION['_flash']['info'] = 'No published private label SDSs for ' . $name . ' yet.';
+            $_SESSION['_flash']['info'] = 'No published ' . $langName . 'private label SDSs for ' . $name . ' yet.';
             redirect($backUrl);
         }
 
@@ -1118,6 +1129,7 @@ class PrivateLabelController
 
         AuditService::log('manufacturer', (string) $mid, 'private_label_zip_download', [
             'manufacturer' => $name,
+            'language'     => $lang === '' ? 'all' : $lang,
             'files'        => $count,
         ]);
 
@@ -1126,7 +1138,7 @@ class PrivateLabelController
             session_write_close();
         }
 
-        $zipName = \SDS\Services\PrivateLabelZip::zipName($name, $mid, date('Y-m-d'));
+        $zipName = \SDS\Services\PrivateLabelZip::zipName($name, $mid, date('Y-m-d'), $lang);
         header('Content-Type: application/zip');
         header('Content-Disposition: attachment; filename="' . $zipName . '"');
         header('Content-Length: ' . filesize($tmp));

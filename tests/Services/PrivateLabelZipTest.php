@@ -8,15 +8,18 @@
  * .zip file." The manufacturer page gets a button; the ZIP holds the latest
  * published PDF of every active item in every language (the PDFs the
  * page's language columns link to), each named as its single download.
+ * Owner, 2026-12-30: "give me a dropdown to select downloading just one
+ * language if I just want one language."
  *
  * Checks:
  *   a. PrivateLabelZip::entries() with a fake database: active items only,
  *      latest version per language, drafts and missing files left out,
- *      the printed manufacturer, the frozen code, _2 for a clash, order
- *   b. PrivateLabelZip::zipName()
+ *      the printed manufacturer, the frozen code, _2 for a clash, order;
+ *      one language only: the same PDFs under the same names
+ *   b. PrivateLabelZip::zipName(), with and without a language
  *   c. PrivateLabelZip::write(): the ZIP holds the PDFs under those names
  *      (needs the PHP zip extension; skipped without it)
- *   d. wiring: route, read permission, button, audit, session lock
+ *   d. wiring: route, read permission, button, language dropdown, audit, session lock
  *
  * Run: php tests/Services/PrivateLabelZipTest.php
  * Exit code: 0 = passed, 1 = failed.
@@ -170,6 +173,18 @@ check($ids === [102, 103, 112, 111, 131], 'latest published PDF per item and lan
 check($names === ['Acme_Inks_Inc_ACME-100_SDS.pdf', 'Acme_Inks_Inc_ACME-100_ESP_SDS.pdf', 'Acme_Inks_E6391_SDS.pdf', 'Acme_Inks_E6391_DEU_SDS.pdf', 'Acme_Inks_Inc_acme-100_2_SDS.pdf'],
     'names as the single downloads: printed manufacturer (live name without a snapshot), frozen code (else FG code), language tag, no version; a clash gets _2', $names);
 check($entries[0]['path'] === $tmpBase . '/public/generated-pdfs/a_en_v2.pdf', 'path: base path + stored pdf_path (as download())', $entries[0]['path']);
+$perLang = [];
+foreach (['en' => [102, 112, 131], 'es' => [103], 'fr' => [], 'de' => [111]] as $one => $wantIds) {
+    $only    = PrivateLabelZip::entries($db, 7, 'Acme Inks', [$one]);
+    $gotIds  = array_map(static fn(array $e): int => $e['id'], $only);
+    $perLang = array_merge($perLang, $only);
+    check($gotIds === $wantIds, "one language ({$one}): only its PDFs", $gotIds);
+}
+$byId = static function (array $list): array {
+    usort($list, static fn(array $a, array $b): int => $a['id'] <=> $b['id']);
+    return $list;
+};
+check($byId($perLang) === $byId($entries), 'the one-language ZIPs together hold the same PDFs, under the same names, as the ZIP with every language');
 check(PrivateLabelZip::entries($db, 99, 'Nobody', ['en']) === [], 'a manufacturer with no items: no entries');
 $db->pl = array_values(array_filter($db->pl, static fn(array $r): bool => (int) $r['item_id'] !== 21));
 check(PrivateLabelZip::entries($db, 8, 'Other Co', ['en', 'es']) === [], 'items but nothing published: no entries');
@@ -178,6 +193,10 @@ echo "\nb. zipName()\n";
 check(PrivateLabelZip::zipName('Acme Inks, Inc.', 7, '2026-12-21') === 'Acme_Inks_Inc_SDS_2026-12-21.zip', 'Acme_Inks_Inc_SDS_2026-12-21.zip');
 check(PrivateLabelZip::zipName('Société Générale', 3, '2026-12-21') === 'Societe_Generale_SDS_2026-12-21.zip', 'accents simplified');
 check(PrivateLabelZip::zipName('***', 3, '2026-12-21') === 'Manufacturer_3_SDS_2026-12-21.zip', 'no letters left: Manufacturer_{id}');
+foreach (['en' => 'EN', 'es' => 'ESP', 'fr' => 'FRA', 'de' => 'DEU'] as $one => $tag) {
+    $got = PrivateLabelZip::zipName('Acme Inks, Inc.', 7, '2026-12-21', $one);
+    check($got === "Acme_Inks_Inc_{$tag}_SDS_2026-12-21.zip", "one language ({$one}): Acme_Inks_Inc_{$tag}_SDS_2026-12-21.zip", $got);
+}
 
 echo "\nc. write()\n";
 if (!class_exists(\ZipArchive::class)) {
@@ -216,8 +235,13 @@ $body  = $start === false ? '' : substr($ctl, $start, (int) strpos($ctl, "\n    
 check(str_contains($body, '$this->requireRead();'), 'private label read permission (as the single downloads)');
 check(str_contains($body, "AuditService::log('manufacturer', (string) \$mid, 'private_label_zip_download'"), 'audited per download');
 check(str_contains($body, 'session_write_close()') && strpos($body, 'session_write_close()') < strpos($body, 'readfile($tmp)'), 'the session lock is released before the ZIP is sent');
-check(str_contains($body, '@unlink($tmp);') && str_contains($body, "'No published private label SDSs for '"), 'temp file removed; nothing published: a message, no empty ZIP');
-check(str_contains($view, 'href="/private-label/manufacturer/<?= $mid ?>/download-all"') && str_contains($view, 'Download all SDSs (.zip'), 'button on the manufacturer page');
+check(str_contains($body, '@unlink($tmp);') && str_contains($body, "'No published ' . \$langName . 'private label SDSs for '"), 'temp file removed; nothing published: a message (naming the language picked), no empty ZIP');
+check(str_contains($view, 'action="/private-label/manufacturer/<?= $mid ?>/download-all"') && str_contains($view, 'Download all SDSs (.zip'), 'button on the manufacturer page');
+check(str_contains($view, '<select name="lang"') && str_contains($view, '<option value="">All languages ('), 'language dropdown next to it; every language unless another is picked');
+$guard = strpos($body, '!in_array($lang, $languages, true)');
+check($guard !== false && $guard < (int) strpos($body, 'PrivateLabelZip::entries('), 'a language that is not configured: a message, no ZIP');
+check(str_contains($body, "\$lang === '' ? \$languages : [\$lang]"), 'the picked language only, else every configured one');
+check(str_contains($body, "date('Y-m-d'), \$lang)") && str_contains($body, "'language'     => \$lang === '' ? 'all' : \$lang,"), 'the language is in the ZIP name and in the audit entry');
 
 // clean up
 foreach (glob($tmpBase . '/public/generated-pdfs/*') ?: [] as $f) {

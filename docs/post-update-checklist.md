@@ -785,7 +785,7 @@ Owner, 2026-12-17: "There should be a check box for Mexico/South America." GHS L
 
 ### 3.8aa Private label: download all SDSs as a .zip (2026-12-21, no migration)
 
-1. - [ ] Private Label SDS → open a manufacturer with published items → **Download all SDSs (.zip, n)**. The file is `{Manufacturer}_SDS_{date}.zip`; it holds n PDFs: the latest SDS of every active item in every language, named as the single downloads (`Acme_R1234_SDS.pdf`, `Acme_R1234_ESP_SDS.pdf`). Retired items are not in it. A manufacturer with nothing published shows the button greyed out.
+1. - [ ] Private Label SDS → open a manufacturer with published items → **Download all SDSs (.zip)** (with **All languages (n)** picked). The file is `{Manufacturer}_SDS_{date}.zip`; it holds n PDFs: the latest SDS of every active item in every language, named as the single downloads (`Acme_R1234_SDS.pdf`, `Acme_R1234_ESP_SDS.pdf`). Retired items are not in it. A manufacturer with nothing published shows the button greyed out.
 
 ### 3.8ab Private label items made from a raw material (2026-12-21, migration 077)
 
@@ -886,6 +886,11 @@ Owner, 2026-12-28: a page to change the fixed SDS sentences without a new releas
 2. - [ ] Admin → **SDS Wording**: search "glove failure" and open a text. The four languages and a preview on a product show. Type something: the preview follows. **Undo changes** puts it back.
 3. - [ ] Optional: the glove, eyewear and clothing wording of v1.35 / v1.36 (3.8ah) on published SDSs. Open the UV glove text and press **Find published SDSs with the old wording**, then **Republish these products**. Do the same for the other texts that changed. This republishes only the products that print them, instead of every SDS (3.8ah item 2).
 4. - [ ] `php /var/www/sds-system/tests/Services/SdsWordingTest.php` and `SdsWordingUiTest.php` end "0 failures" (no database); `sudo -u www-data php /var/www/sds-system/tests/Services/SdsWordingLiveTest.php` ends "0 failures" (its changes are rolled back).
+
+### 3.8aj Private label .zip: one language (2026-12-30, v1.38, no migration)
+
+1. - [ ] Private Label SDS → open a manufacturer with published items. Next to **Download all SDSs (.zip)** is a dropdown: All languages, English, Spanish, French, German, each with its number of PDFs. A language with nothing published is greyed out.
+2. - [ ] Pick **Spanish** and press the button. The file is `{Manufacturer}_ESP_SDS_{date}.zip` and holds only the Spanish PDFs (`Acme_R1234_ESP_SDS.pdf`). English is `{Manufacturer}_EN_SDS_{date}.zip`. **All languages** gives the same file as before.
 
 ### 3.9 Finish
 

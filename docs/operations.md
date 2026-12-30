@@ -2388,7 +2388,9 @@ Make sure that the pack extensions are not showing up on the SDSs." And:
   waiting there, which a logo change does not cause.)
 - Manufacturer page downloads (active items only; retired ones left out):
   **Download all SDSs (.zip)** (`PrivateLabelZip`: the latest PDF of every
-  item in every language) and **Summary Spreadsheet** (2026-12-21,
+  item in every language; the dropdown next to the button, with the number of
+  PDFs in each language, picks just one (owner, 2026-12-30): `?lang=es`,
+  `{Manufacturer}_ESP_SDS_{date}.zip`, `_EN` for English) and **Summary Spreadsheet** (2026-12-21,
   `PrivateLabelSummary` + `XlsxWriter`, `{Manufacturer}_Summary_{date}.xlsx`):
   one row per item with its code, description, H codes and statements (the
   lines Section 2 prints, OSHA combustible dust included), P codes and

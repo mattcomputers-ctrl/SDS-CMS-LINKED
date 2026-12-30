@@ -13,13 +13,15 @@ use SDS\Models\PrivateLabelItem;
  * "Download all (.zip)" on a private-label manufacturer page (owner,
  * 2026-12-21): one ZIP with the latest published PDF of every active item
  * of the manufacturer in every language, i.e. the PDFs the language columns
- * of that page link to. Retired items are left out.
+ * of that page link to. Retired items are left out. The dropdown next to the
+ * button picks one language instead of all of them (owner, 2026-12-30).
  *
  * Each PDF is named as its own download is (SdsFileName::forPrivateLabel():
  * the manufacturer printed on the document, the code frozen on the row, the
  * language tag): Acme_R1234_SDS.pdf, Acme_R1234_ESP_SDS.pdf. Two different
  * sheets with one name get _2 (sds_unique_file_name()). The ZIP itself is
- * {Manufacturer}_SDS_{date}.zip.
+ * {Manufacturer}_SDS_{date}.zip, or {Manufacturer}_ESP_SDS_{date}.zip for one
+ * language.
  */
 final class PrivateLabelZip
 {
@@ -27,7 +29,7 @@ final class PrivateLabelZip
      * The PDFs of the ZIP, item by item (the page's order), then language by
      * language ($languages order). A PDF missing on disk is left out.
      *
-     * @param  list<string> $languages configured SDS languages
+     * @param  list<string> $languages the languages wanted: every configured one, or just one
      * @return list<array{id:int, path:string, name:string}>  id = private_label_sds.id
      */
     public static function entries(Database $db, int $manufacturerId, string $liveName, array $languages): array
@@ -93,14 +95,21 @@ final class PrivateLabelZip
     /**
      * The ZIP's name: {Manufacturer}_SDS_{date}.zip (the live name,
      * sds_manufacturer_file_part()), e.g. Acme_Inks_Inc_SDS_2026-12-21.zip.
+     * With one language, its tag comes before "_SDS" as in the PDFs' names:
+     * Acme_Inks_Inc_ESP_SDS_2026-12-21.zip. English is tagged EN here (the PDFs
+     * carry no English tag), so that it is told apart from the ZIP with every
+     * language, as the other ZIP downloads do.
+     *
+     * @param string $language '' = every language
      */
-    public static function zipName(string $manufacturerName, int $manufacturerId, string $date): string
+    public static function zipName(string $manufacturerName, int $manufacturerId, string $date, string $language = ''): string
     {
         $part = sds_manufacturer_file_part($manufacturerName);
         if ($part === '') {
             $part = 'Manufacturer_' . $manufacturerId;
         }
-        return $part . '_SDS_' . $date . '.zip';
+        $tag = $language === '' ? '' : '_' . (sds_language_tag($language) ?: 'EN');
+        return $part . $tag . '_SDS_' . $date . '.zip';
     }
 
     /**

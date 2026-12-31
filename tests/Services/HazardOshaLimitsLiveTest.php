@@ -35,7 +35,9 @@ new \SDS\Core\App();
 $db  = \SDS\Core\Database::getInstance();
 $pdo = $db->getPdo();
 $testCas = ['7777770-77-1', '7777771-77-2', '7777772-77-3', '7777773-77-4', '7777774-77-5', '7777775-77-6', '7777776-77-7',
-            '7777777-77-8', '7777778-77-9', '7777779-77-0', '7777781-77-2', '7777782-77-3', '7777783-77-4', '7777784-77-5'];
+            '7777777-77-8', '7777778-77-9', '7777779-77-0', '7777781-77-2', '7777782-77-3', '7777783-77-4', '7777784-77-5',
+            '7777785-77-6', '7777786-77-7', '7777787-77-8', '7777788-77-9', '7777789-77-0', '7777790-77-1',
+            '7777791-77-2'];
 $in = implode(',', array_fill(0, count($testCas), '?'));
 if ((int) ($db->fetch("SELECT COUNT(*) AS n FROM hazard_source_records WHERE cas_number IN ({$in})", $testCas)['n'] ?? 0) > 0
     || (int) ($db->fetch("SELECT COUNT(*) AS n FROM competent_person_determinations WHERE cas_number IN ({$in})", $testCas)['n'] ?? 0) > 0) {
@@ -286,7 +288,77 @@ try {
     check(in_array($testCas[13], $cpdOnly['hazardous_cas'], true),
         'but the ingredient is still listed for Section 3', $cpdOnly['hazardous_cas']);
 
-    echo "\np. Nothing was written\n";
+    echo "\np. An ingredient's hazards typed as free text (owner, 2026-12-30)\n";
+    // The four gaps the OSHA review found. Each is typed the way a competent
+    // person types it into a determination: a class name, not a ticked box.
+    $freeText = static function (string $cas, string $classText, string $hCodes) use ($db): void {
+        $db->insert('competent_person_determinations', [
+            'cas_number' => $cas, 'jurisdiction' => 'US', 'is_active' => 1,
+            'rationale_text' => 'ZZ live test',
+            'determination_json' => (string) json_encode([
+                'hazard_classes' => $classText, 'selected_hazards' => '[]',
+                'h_statements' => $hCodes, 'p_statements' => '', 'pictograms' => '', 'signal_word' => 'Danger',
+            ]),
+        ]);
+    };
+    $codesOf = static fn (array $result): array => array_values(array_map(static fn (array $s): string => $s['code'], $result['h_statements']));
+
+    $freeText($testCas[14], 'Acute Tox. 3 (Inhalation)', 'H331');
+    // 80 %: the whole-formula calculation gives ATEmix 3.75 mg/l, Category 3.
+    // (At 8 % it comes to 37.5 and nothing is classified — which is the right
+    // answer, and the reason the route it lands in has to be the right one.)
+    $breathed = (new HazardEngine($osha))->classify([
+        ['cas_number' => $testCas[14], 'chemical_name' => 'ZZ breathed in', 'concentration_pct' => 80.0],
+        ['cas_number' => '7732-18-5',  'chemical_name' => 'Water',          'concentration_pct' => 20.0],
+    ]);
+    $routes = array_column($breathed['ate_results'] ?? [], 'route');
+    check(in_array('inhalation_vapor', $routes, true) && !in_array('oral', $routes, true),
+        'poisoning by breathing goes to the breathing calculation, not the swallowing one (it used to go to swallowing)', $routes);
+    check(in_array('H331', $codesOf($breathed), true), 'and the product says it is toxic if inhaled', $codesOf($breathed));
+
+    echo "\nq. A skin-burning ingredient typed as free text still counts for the eyes\n";
+    $freeText($testCas[15], 'Skin Corrosion/Irritation Category 1', 'H314');
+    $burns = (new HazardEngine($osha))->classify([
+        ['cas_number' => $testCas[15], 'chemical_name' => 'ZZ corrosive', 'concentration_pct' => 6.0],
+    ]);
+    check(in_array('H314', $codesOf($burns), true) && in_array('H318', $codesOf($burns), true),
+        'Table A.3.3: 6 % of a skin corrosive damages the eyes too (the eye line used to be lost)', $codesOf($burns));
+
+    echo "\nr. Irritated airways and drowsiness are added up separately (A.8.3.4.5)\n";
+    $ingredient($testCas[16], [
+        ['STOT SE', 'Category 3 (Respiratory Irritation)', 'H335', 'GHS07', 'Warning'],
+        ['STOT SE', 'Category 3 (Narcotic Effects)', 'H336', 'GHS07', 'Warning'],
+    ]);
+    $ingredient($testCas[17], [['STOT SE', 'Category 3 (Narcotic Effects)', 'H336', 'GHS07', 'Warning']]);
+    $ingredient($testCas[18], [['STOT SE', 'Category 3 (Respiratory Irritation)', 'H335', 'GHS07', 'Warning']]);
+    $bothEffects = (new HazardEngine($osha))->classify([
+        ['cas_number' => $testCas[16], 'chemical_name' => 'ZZ both effects', 'concentration_pct' => 12.0],
+        ['cas_number' => $testCas[17], 'chemical_name' => 'ZZ drowsiness',   'concentration_pct' => 10.0],
+        ['cas_number' => $testCas[18], 'chemical_name' => 'ZZ airways',      'concentration_pct' => 9.0],
+    ]);
+    // Airways 12 + 9 = 21 %, drowsiness 12 + 10 = 22 %: both pass the 20 %.
+    check(in_array('H335', $codesOf($bothEffects), true) && in_array('H336', $codesOf($bothEffects), true),
+        'an ingredient that does both counts toward both totals, so both statements print (only one used to)', $codesOf($bothEffects));
+
+    echo "\ns. Ingredients with no data at all (A.1.3.6.2.4)\n";
+    $ingredient($testCas[19], [['Acute Toxicity (Oral)', 'Category 4', 'H302', 'GHS07', 'Warning']]);
+    $withUnknown = (new HazardEngine($osha))->classify([
+        ['cas_number' => $testCas[19], 'chemical_name' => 'ZZ harmful',        'concentration_pct' => 15.0],
+        ['cas_number' => $testCas[20], 'chemical_name' => 'ZZ nothing on file', 'concentration_pct' => 50.0],
+        ['cas_number' => '7732-18-5',  'chemical_name' => 'Water',             'concentration_pct' => 35.0],
+    ]);
+    check(abs((float) ($withUnknown['acute_unknown_pct'] ?? 0) - 50.0) < 0.001,
+        'the half of the formula nothing is known about is counted, and water is not (A.1.3.6.1(b))', $withUnknown['acute_unknown_pct'] ?? null);
+    $oral = null;
+    foreach ($withUnknown['ate_results'] ?? [] as $r) {
+        if ($r['route'] === 'oral') { $oral = $r; }
+    }
+    check($oral !== null && abs((float) $oral['ate_mix'] - (100.0 - 50.0) / (15.0 / 500.0)) < 1.0,
+        'the calculation is corrected for them: (100 - 50) / 0.03 = 1667, not 100 / 0.03 = 3333', $oral['ate_mix'] ?? null);
+    check(in_array('H302', $codesOf($withUnknown), true),
+        'so the product is harmful if swallowed, which the uncorrected sum missed', $codesOf($withUnknown));
+
+    echo "\nt. Nothing was written\n";
     check((int) ($db->fetch('SELECT COUNT(*) AS n FROM sds_versions WHERE change_summary = ?', ['ZZ live test'])['n'] ?? 0) === 0,
         'no SDS was published by this test');
 } finally {

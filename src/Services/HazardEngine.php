@@ -570,6 +570,16 @@ class HazardEngine
         $this->limits = $limits ?? HazardLimits::current();
     }
 
+    /**
+     * The share of the formula made of ingredients of 1 % or more with no
+     * hazard data on file at all (A.1.3.6.2.4). 0 while the old limits are in
+     * use, which never collected them.
+     */
+    private function unknownAcutePct(): float
+    {
+        return array_sum($this->acuteUnknown);
+    }
+
     /** Which limits this engine classifies with (the "what would change" report). */
     public function limits(): HazardLimits
     {
@@ -668,6 +678,32 @@ class HazardEngine
      * @var array<string,true>
      */
     private array $acuteDisclosure = [];
+
+    /**
+     * Owner, 2026-12-30: the share of each ingredient of 1 % or more that has
+     * no hazard data on file at all, so nothing is known about how poisonous it
+     * is (A.1.3.3(a) calls those the relevant ingredients; A.1.3.6.2.4 corrects
+     * the whole-formula calculation for them once they pass 10 %). An
+     * ingredient that IS classified but carries no acute toxicity is not
+     * unknown: it was looked at and found not to poison (A.1.3.6.1(b)).
+     *
+     * @var array<string,float> CAS => percent
+     */
+    private array $acuteUnknown = [];
+
+    /**
+     * Ingredients taken as not poisonous although nothing is on file for them,
+     * so they are not counted as unknown above: A.1.3.6.1(b) says to "ignore
+     * ingredients that are presumed not acutely toxic (e.g., water, sugar)",
+     * and these are that paragraph's own examples. Nothing else is assumed
+     * safe — an ingredient with no data counts as unknown.
+     */
+    private const PRESUMED_NOT_ACUTELY_TOXIC = [
+        '7732-18-5' => 'water',
+        '57-50-1'   => 'sucrose',
+        '50-99-7'   => 'glucose',
+        '57-48-7'   => 'fructose',
+    ];
 
     /**
      * Per-classify() acute-toxicity mixture RESULTS (audit #20), one entry
@@ -816,6 +852,7 @@ class HazardEngine
         $this->summationBuffer = [];
         $this->ateBuffer = [];
         $this->acuteDisclosure = [];
+        $this->acuteUnknown = [];
         $this->ateResults = [];
         $this->aquaticBuffer = [];
         $this->aquaticBasis = ['summation_codes' => [], 'override_mode' => null, 'override_codes' => []];
@@ -1047,6 +1084,14 @@ class HazardEngine
                     continue;
                 }
 
+                // Nothing on file at all: how poisonous it is is unknown, and
+                // A.1.3.6.2.4 corrects the whole-formula calculation for these
+                // once they come to more than 10 %. Only ingredients of 1 % or
+                // more count (A.1.3.3(a)).
+                if (!$this->limits->isBefore() && $conc >= 1.0
+                    && !isset(self::PRESUMED_NOT_ACUTELY_TOXIC[trim($cas)])) {
+                    $this->acuteUnknown[$cas] = max($this->acuteUnknown[$cas] ?? 0.0, $conc);
+                }
                 $this->traceStep('no_data', "No hazard data for CAS {$cas} ({$name})", [
                     'cas' => $cas, 'concentration_pct' => $conc,
                 ]);
@@ -1398,6 +1443,11 @@ class HazardEngine
             // Which percentage limits classified this product (HazardLimits).
             // Never printed; the trace and the "what would change" report read it.
             'limits'              => $this->limitsName(),
+            // The share of the formula with no toxicity data on file at all
+            // (A.1.3.6.2.4; 0 under the old limits). Appendix C 3.3 asks for
+            // this on the label and the sheet once it passes 1 %, which is not
+            // written anywhere yet — see docs/operations.md.
+            'acute_unknown_pct'   => $this->unknownAcutePct(),
             // Q3: disclosed CAS (>= 1 %) whose own data carries a Flammable
             // Liquids class (CAS => conc); read by the generator's
             // missing-raw-material-flash-point warning. Never classifies.
@@ -2194,9 +2244,17 @@ class HazardEngine
             foreach ($byCategory as $category => $rows) {
                 foreach ($rows as $row) {
                     $key = (string) ($row['key'] ?? $row['cas'] ?? '');
-                    if (!isset($perCategory[(string) $category][$key])
-                        || (float) $row['conc'] > (float) $perCategory[(string) $category][$key]['conc']) {
-                        $perCategory[(string) $category][$key] = $row;
+                    // A category that covers more than one effect (organ damage
+                    // Category 3 is irritated airways AND drowsiness, worked out
+                    // separately under A.8.3.4.5) counts the ingredient once per
+                    // effect. Keying on the ingredient alone let an ingredient
+                    // that names both count toward one of them only, so the
+                    // other effect's total came out short (owner, 2026-12-30).
+                    $effect = $this->rowEffect((string) $canonical, (string) $category, $row);
+                    $slot   = $effect === '' ? $key : $key . '|' . $effect;
+                    if (!isset($perCategory[(string) $category][$slot])
+                        || (float) $row['conc'] > (float) $perCategory[(string) $category][$slot]['conc']) {
+                        $perCategory[(string) $category][$slot] = $row;
                     }
                 }
             }
@@ -2208,7 +2266,8 @@ class HazardEngine
             if (isset(self::SKIN_EYE[$canonical])) {
                 $severest = [];
                 foreach ($perCategory as $category => $rows) {
-                    foreach ($rows as $key => $row) {
+                    foreach ($rows as $slot => $row) {
+                        $key      = (string) ($row['key'] ?? $row['cas'] ?? '');
                         $severity = self::categoryToSeverity((string) $category);
                         if (!isset($severest[$key]) || $severity < $severest[$key]) {
                             $severest[$key] = $severity;
@@ -2216,9 +2275,10 @@ class HazardEngine
                     }
                 }
                 foreach ($perCategory as $category => $rows) {
-                    foreach ($rows as $key => $row) {
+                    foreach ($rows as $slot => $row) {
+                        $key = (string) ($row['key'] ?? $row['cas'] ?? '');
                         if (self::categoryToSeverity((string) $category) > ($severest[$key] ?? PHP_INT_MAX)) {
-                            unset($perCategory[$category][$key]);
+                            unset($perCategory[$category][$slot]);
                         }
                     }
                 }
@@ -2374,14 +2434,45 @@ class HazardEngine
         }
         $groups = [];
         foreach ($contributors as $contributor) {
-            // The ingredient's own statement says which effect it is (H335
-            // irritated airways, H336 drowsiness); its category wording is only
-            // a fallback, since a source may write it any way it likes.
-            $display = (string) ($contributor['category_display'] ?? '');
-            $entry   = HazardRowNormalizer::entryFor($canonical, $category, $display, (array) ($contributor['own_codes'] ?? []));
-            $groups[(string) ($entry['category'] ?? $display)][] = $contributor;
+            $groups[$this->rowEffect($canonical, $category, $contributor)][] = $contributor;
         }
         return $groups;
+    }
+
+    /**
+     * Which effect of its category one buffer row names, '' where the category
+     * has only one. The ingredient's own statement decides (H335 irritated
+     * airways, H336 drowsiness); its category wording is only a fallback, since
+     * a source may write it any way it likes.
+     */
+    private function rowEffect(string $canonical, string $category, array $row): string
+    {
+        if ($canonical === '' || $category === ''
+            || count(HazardRowNormalizer::entriesFor($canonical, $category)) < 2) {
+            return '';
+        }
+        $display = (string) ($row['category_display'] ?? '');
+        $entry   = HazardRowNormalizer::entryFor($canonical, $category, $display, (array) ($row['own_codes'] ?? []));
+        return (string) ($entry['category'] ?? $display);
+    }
+
+    /**
+     * Whether one effect of a (class, category) is already on a hazard line.
+     * alreadyClassified() answers for the category as a whole, which skipped
+     * the whole Category 3 summation as soon as either effect was classified,
+     * so the other effect's ingredients were never added up (owner, 2026-12-30).
+     */
+    private function effectAlreadyClassified(array $hazardClasses, string $canonical, string $category, string $effect): bool
+    {
+        foreach ($hazardClasses as $hc) {
+            if (($hc['canonical'] ?? null) !== $canonical || ($hc['category_canonical'] ?? null) !== $category) {
+                continue;
+            }
+            if ($effect === '' || (string) ($hc['category'] ?? '') === $effect) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -2408,15 +2499,17 @@ class HazardEngine
                 if ($contributors === [] || $limit === null) {
                     continue;
                 }
-                if ($this->alreadyClassified($allHClasses, $canonical, $category)
-                    || (empty(self::ENDPOINT_CATEGORIES[$canonical][$category])
-                        && $this->moreSevereAlreadyClassified($allHClasses, $canonical, $category))) {
-                    continue;
-                }
                 // A.8.3.4.5: irritated airways and drowsiness are worked out
                 // separately, although both are Category 3. Each effect's
-                // ingredients are added up against the 20 % on their own.
+                // ingredients are added up against the 20 % on their own, and
+                // each is skipped on its own: one of them being classified
+                // already must not take the other's sum with it.
                 foreach ($this->byEffect($canonical, $category, $contributors) as $display => $group) {
+                    if ($this->effectAlreadyClassified($allHClasses, $canonical, $category, (string) $display)
+                        || (empty(self::ENDPOINT_CATEGORIES[$canonical][$category])
+                            && $this->moreSevereAlreadyClassified($allHClasses, $canonical, $category))) {
+                        continue;
+                    }
                     $sum = 0.0;
                     foreach ($group as $contributor) {
                         $sum += (float) $contributor['conc'];
@@ -3138,7 +3231,21 @@ class HazardEngine
                 continue;
             }
 
-            $ateMix = 100.0 / $reciprocalSum;
+            // A.1.3.6.2.4: "If the total concentration of the relevant
+            // ingredient(s) with unknown acute toxicity is <= 10% then the
+            // formula presented in A.1.3.6.1 must be used. If [it] is > 10%,
+            // the formula ... is corrected to adjust for the percentage of the
+            // unknown ingredient(s)". Without this the unknown share was
+            // treated as harmless filler and the mixture came out less
+            // poisonous than it is (owner, 2026-12-30).
+            $unknownPct = $this->unknownAcutePct();
+            $ateMix     = ($unknownPct > 10.0 ? max(100.0 - $unknownPct, 0.0) : 100.0) / $reciprocalSum;
+            if ($unknownPct > 10.0) {
+                $this->traceStep('ate_unknown_correction', sprintf('%s: %s %% of the formula has no toxicity data, so the calculation is corrected (A.1.3.6.2.4)', $route, HazardLimits::number($unknownPct)), [
+                    'route' => $route, 'unknown_pct' => $unknownPct, 'ate_mix' => $ateMix,
+                    'uncorrected_ate_mix' => 100.0 / $reciprocalSum,
+                ]);
+            }
 
             // Find the category whose upper bound ATE_mix falls into.
             $mixCategory = null;
@@ -3161,6 +3268,8 @@ class HazardEngine
                 'unit'              => self::ATE_ROUTE_UNIT[$route] ?? '',
                 'outcome'           => $mixCategory === null ? 'not_classified' : 'classified',
                 'contributor_count' => count($usedContributors),
+                // What share of the formula nothing is known about (A.1.3.6.2.4).
+                'unknown_pct'       => $unknownPct,
             ];
 
             if ($mixCategory === null) {
@@ -4233,20 +4342,40 @@ class HazardEngine
                 // cut-off, as a ticked one does (one that triggers is
                 // classified already: its entry has no category to dedupe on).
                 if ($read !== null) {
-                    if ($conc < $cutoff) {
+                    // Under the OSHA limits the buffer decides the whole class
+                    // (applyOshaSummation and applySkinEyeLimits read nothing
+                    // else), so an ingredient AT or above its own cut-off has to
+                    // be in it as well. Feeding only the ones below it lost, for
+                    // example, the serious eye damage that Table A.3.3 gets from
+                    // a skin corrosive the sheet had already classified
+                    // (owner, 2026-12-30). The old limits read the buffer only
+                    // for ingredients below their cut-off: unchanged for them.
+                    if ($conc < $cutoff || !$this->limits->isBefore()) {
                         $this->addToSummationBuffer(
                             $read['canonical'],
                             $this->limits->isBefore()
                                 ? self::freeTextSummationCategory($read['canonical'], $read['category'])
                                 : $read['category'],   // limitCategory() counts it with its category
-                            $cas, $name, $sumConc, $source, false, $contributorKey
+                            $cas, $name, $sumConc, $source, $conc >= $cutoff, $contributorKey,
+                            // Which effect it names, for A.8.3.4.5 (byEffect()):
+                            // the typed class and the codes the determination declares.
+                            $classStr, array_keys($hStmts)
                         );
                     }
                     // Poisoning written as free text ("Acute Tox. 4") is worked
                     // out from the whole formula like any other, or it would be
                     // dropped by the limits above and never counted at all.
-                    $ftRoute = $this->limits->isBefore() ? null : $this->canonicalToAteRoute($read['canonical'], $det);
-                    if ($ftRoute !== null && $read['category'] !== '') {
+                    // The ROUTES come from the name itself ("Acute Tox. 3
+                    // (Dermal)"), never from $read['canonical']: the alias table
+                    // maps every acute name to the oral class, so reading the
+                    // route from it put skin and breathing poisoning into the
+                    // swallowing sum (owner, 2026-12-30). A name without a
+                    // route counts for every route, as its codes already do.
+                    foreach ($this->limits->isBefore() ? [] : (self::freeTextAcuteRoutes($classStr) ?? [$read['canonical']]) as $ftCanonical) {
+                        $ftRoute = $this->canonicalToAteRoute($ftCanonical, $det);
+                        if ($ftRoute === null || $read['category'] === '') {
+                            continue;
+                        }
                         $explicitAte = $this->resolveExplicitAte($det, $ftRoute, 'cpd');
                         $this->addToAteBuffer(
                             $ftRoute, $cas, $name, $bufferConc, $read['category'],

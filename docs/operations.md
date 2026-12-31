@@ -2021,6 +2021,31 @@ amount of an ingredient that burns the skin: "build the fixes and the report",
     formula with the ATE formula (A.1.3.6), not from one ingredient's
     percentage. This makes some products **milder**: 15 % of a Category 4
     ingredient is too dilute to make the product harmful.
+  - **Ingredients with nothing on file** (A.1.3.6.2.4): every ingredient of
+    1 % or more with no hazard data at all is counted as being of unknown
+    poisoning, and once they come to more than 10 % of the formula the
+    calculation is corrected for them, which makes the product **more**
+    poisonous, not less: 15 % of a Category 4 ingredient beside 50 % of an
+    ingredient with nothing on file gives ATEmix 1,667 (harmful if swallowed),
+    where the uncorrected sum said 3,333 (nothing at all). Water and sugar are
+    taken as not poisonous and not counted, which is A.1.3.6.1(b)'s own
+    example; `HazardEngine::PRESUMED_NOT_ACUTELY_TOXIC` holds that list. The
+    classification result carries the percentage as `acute_unknown_pct`.
+    **Still missing:** Appendix C 3.3 wants that percentage written on the
+    label and the sheet ("X % of the mixture consists of ingredients of
+    unknown acute toxicity"). Nothing prints it yet.
+  - Hazards **typed as free text** on a determination (a class name, not a
+    ticked box) are read for the route and the class they name: "Acute Tox. 3
+    (Inhalation)" goes into the breathing calculation (it used to go into the
+    swallowing one, because the alias table maps every acute name to the oral
+    class), and a skin corrosive typed that way is counted toward the eyes as
+    Table A.3.3 requires, whatever its own percentage (it used to be counted
+    only when it was below its own limit, so an ingredient that classified the
+    product on its own disappeared from the eye total).
+  - **Irritated airways and drowsiness** (organ damage Category 3) are added
+    up separately against the 20 %, as A.8.3.4.5 requires. An ingredient whose
+    data names both counts toward both totals, and one effect being classified
+    already does not stop the other being worked out.
   - One skin statement and one eye statement: H315 is not printed next to
     H314, nor H319 next to H318 — unless the product's own class line is the
     milder one (an H314 that came from an operator's override does not silence
@@ -2042,6 +2067,13 @@ amount of an ingredient that burns the skin: "build the fixes and the report",
   Category 2 row for organ damage), both statements print although Section 2
   shows one class line, at the most severe category. That is how the engine has
   always behaved and this release does not change it.
+- **Known, left as it is (2):** a stored row whose class name the alias table
+  does not recognise is read from its H-codes instead, and only the first row
+  of a class survives that reading (`HazardRowNormalizer::expandRows()`), so an
+  ingredient written as "Specific Target Organ Toxicity - Single Exposure" with
+  both a respiratory-irritation and a narcotic row keeps one of them. Rows
+  whose class name is recognised ("STOT SE") keep both. Changing this would
+  change what today's sheets say, so it is left for the owner to decide.
 - **Before switching** (`IN_USE = 'osha'`), run the report and republish what
   it lists. Nothing else notices a limits change: published sheets keep the
   classification they were made with.

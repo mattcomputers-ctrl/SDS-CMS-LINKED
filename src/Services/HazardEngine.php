@@ -670,8 +670,6 @@ class HazardEngine
     private array $acuteDisclosure = [];
 
     /**
-     * Owner, 2026-12-30: the share of each ingredient of 1 % or more that has
-    /**
      * Per-classify() acute-toxicity mixture RESULTS (audit #20), one entry
      * per ATE route applyATECalculation() evaluated:
      *
@@ -1049,19 +1047,28 @@ class HazardEngine
                     continue;
                 }
 
-                // Owner, 2026-12-30: an ingredient with nothing on file is NOT
-                // an ingredient of unknown acute toxicity in this system, and
-                // A.1.3.6.2.4's correction must not be applied to it. Two gates
-                // see to that before a sheet is ever published: every upstream
-                // raw material must have been reviewed by a person
-                // (SDSReadinessService::loadReviewedRmIds(), BulkPublishController
-                // rule 1, and the same check on the manual and private-label
-                // paths), and SDSReadinessService::missingHazardDataError()
-                // blocks publishing outright when a CAS at or above 1 % has no
-                // data and no determination. So an ingredient that reaches a
-                // published sheet with nothing on file has been looked at and
-                // had nothing to declare — A.1.3.6.1(b)'s "presumed not acutely
-                // toxic", to be ignored, which is what happens here.
+                // Owner, 2026-12-30: an ingredient with nothing on file is not
+                // treated as one of unknown acute toxicity here, so
+                // A.1.3.6.2.4's correction is not applied to it. "There are
+                // items that contain no hazards ... it's not that the hazards
+                // are unknown. There are raw materials that still need their
+                // data entered ... but any items made with those materials
+                // should not clear the requirements to be eligible for bulk
+                // publish." So the engine ignores it, which is what
+                // A.1.3.6.1(b) says to do with an ingredient presumed not
+                // acutely toxic.
+                //
+                // That rests on the data being complete by the time anything is
+                // published, which is a job for the gates OUTSIDE this engine,
+                // not for the classification: the raw-material review
+                // (SDSReadinessService::loadReviewedRmIds()) and the
+                // missing-data block (SDSReadinessService::missingHazardDataError()).
+                // Those gates have known holes, and the block can be switched
+                // off in Admin Settings — docs/operations.md, "Ingredients with
+                // no hazard data", lists them. An ingredient whose toxicity is
+                // genuinely unknown is a data problem to be fixed there; it is
+                // not something this calculation can infer, which is why the
+                // attempt to infer it from "no rows on file" was taken out.
                 $this->traceStep('no_data', "No hazard data for CAS {$cas} ({$name})", [
                     'cas' => $cas, 'concentration_pct' => $conc,
                 ]);
@@ -1220,7 +1227,6 @@ class HazardEngine
                     ]);
                 }
             }
-
         }
 
         // Ingredients the acute-toxicity calculation was fed: still named in
@@ -3287,19 +3293,15 @@ class HazardEngine
                 continue;
             }
 
-            // A.1.3.6.2.4 corrects this sum for the share of the formula whose
-            // acute toxicity is UNKNOWN. In this system that share is always
-            // nil on a sheet that can be published, so the plain formula of
-            // A.1.3.6.1 is the one that applies (owner, 2026-12-30): an
-            // ingredient only reaches a published sheet once its raw material
-            // has been reviewed, and SDSReadinessService::missingHazardDataError()
-            // blocks publishing while any CAS at or above 1 % has no data and no
-            // determination. An ingredient with no acute toxicity on file has
-            // therefore been looked at and found not to poison, which
-            // A.1.3.6.1(b) says to ignore. (Admin Settings can turn that block
-            // off, or raise its threshold; doing so is a deliberate choice to
-            // publish a sheet with data missing, and it is the only way an
-            // ingredient of genuinely unknown toxicity can reach one.)
+            // The plain formula of A.1.3.6.1. A.1.3.6.2.4 would correct this
+            // sum for the share of the formula whose acute toxicity is UNKNOWN,
+            // but nothing here knows which ingredients those are: an ingredient
+            // with no acute toxicity on file is one that was reviewed and had
+            // nothing to declare (ignored, A.1.3.6.1(b)), and one whose data is
+            // genuinely missing is meant to be stopped before publishing, not
+            // classified around (owner, 2026-12-30). Keeping the data complete
+            // is the gates' job — see the no_data step above and
+            // docs/operations.md, "Ingredients with no hazard data".
             $ateMix = 100.0 / $reciprocalSum;
 
             // Find the category whose upper bound ATE_mix falls into.

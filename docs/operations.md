@@ -2021,27 +2021,18 @@ amount of an ingredient that burns the skin: "build the fixes and the report",
     formula with the ATE formula (A.1.3.6), not from one ingredient's
     percentage. This makes some products **milder**: 15 % of a Category 4
     ingredient is too dilute to make the product harmful.
-  - **Ingredients with nothing on file are NOT of "unknown toxicity"** here, so
-    A.1.3.6.2.4's correction is not applied and the plain formula of A.1.3.6.1
-    is used. Owner, 2026-12-30: "There are items that contain no hazards. If
-    the items have cleared the requirements to be eligible for bulk publish,
-    yet they have no hazards, then there are no hazards to speak of. It's not
-    that the hazards are unknown." Two gates make that so before anything is
-    published: every upstream raw material must have been reviewed by a person
-    (`SDSReadinessService::loadReviewedRmIds()`, rule 1 of bulk publish and the
-    same check on the manual, alias and private-label paths), and
-    `SDSReadinessService::missingHazardDataError()` refuses to publish while a
-    CAS at or above 1 % has no data and no determination. An ingredient that
-    reaches a published sheet with nothing on file has therefore been looked at
-    and had nothing to declare, which A.1.3.6.1(b) tells us to ignore.
-    Raw materials still waiting for their data are caught by those gates, so
-    their products cannot be published at all — which is a stronger answer than
-    classifying around the gap. The one way an ingredient of genuinely unknown
-    toxicity could reach a sheet is turning that block off (or raising its
-    threshold) in Admin Settings, which is a deliberate choice to publish with
-    data missing. **Not implemented, and not needed while those gates stand:**
-    Appendix C 3.3's sentence "X % of the mixture consists of ingredients of
-    unknown acute toxicity".
+  - **Ingredients with nothing on file are ignored**, not counted as being of
+    unknown toxicity, so A.1.3.6.2.4's correction is not applied and the plain
+    formula of A.1.3.6.1 is used. Owner, 2026-12-30: "There are items that
+    contain no hazards. If the items have cleared the requirements to be
+    eligible for bulk publish, yet they have no hazards, then there are no
+    hazards to speak of. It's not that the hazards are unknown." An ingredient
+    that was reviewed and had nothing to declare is A.1.3.6.1(b)'s "presumed
+    not acutely toxic", which the regulation says to ignore — and the engine
+    cannot tell that apart from a genuine gap by looking at the rows, which is
+    why the attempt to infer it was taken out again. Keeping the data complete
+    is the job of the gates outside the engine: see "Ingredients with no hazard
+    data" below, **including what those gates do not cover**.
   - Hazards **typed as free text** on a determination (a class name, not a
     ticked box) are read for the route and the class they name: "Acute Tox. 3
     (Inhalation)" goes into the breathing calculation (it used to go into the
@@ -2153,6 +2144,69 @@ one of their M-factors out of use. **It changes what new SDSs say** for the
 products using those ingredients: a hazard that only the double counting
 reached goes away. The hazard limits report marks every product that uses such
 an ingredient, so run it first and republish those products afterwards.
+
+## Ingredients with no hazard data
+
+What the hazard engine does with an ingredient that has no hazard data: it
+ignores it. That is right for an ingredient a person reviewed and found nothing
+to declare on (A.1.3.6.1(b)). It is wrong for one whose data has simply not been
+entered yet — and the engine cannot tell those apart, so the difference has to
+be kept outside it, by refusing to publish while data is missing.
+
+Two gates are meant to do that:
+
+- **Raw-material review** (`SDSReadinessService::loadReviewedRmIds()`): a raw
+  material counts as reviewed once a person has saved it (an `audit_log` row
+  that is not the "No SDS required" flag) or a competent person determination
+  exists for one of its CAS numbers. Rule 1 of bulk publish
+  (`BulkPublishController::computeEligibleFinishedGoods()`) refuses a finished
+  good while any upstream raw material is unreviewed.
+- **Missing hazard data** (`SDSReadinessService::missingHazardDataError()`):
+  refuses to publish while a CAS at or above `sds.missing_threshold_pct`
+  (default 1 %) produced a `no_data` step and has no active determination.
+
+### What the gates do not cover (checked 2026-12-30)
+
+Found while reviewing the hazard limits work. All of it predates that work and
+none of it is caused by it, but it decides how much the engine's "ignore it"
+can be relied on.
+
+1. **The missing-data block can be off.** `missingHazardDataError()` reads the
+   `sds.block_publish_missing` setting before the config default, and a stored
+   `'0'` wins over the default of `true`. In the test database it is `'0'`.
+   Check the live one:
+   `SELECT * FROM settings WHERE `key` LIKE 'sds.%missing%';`
+2. **The block has no "presumed safe" list, so water trips it.** Water is 1 %
+   or more of most of these products and has no hazard data, so with the block
+   on it blocks the publish — which is the likely reason it is off. Giving the
+   block the exemption the regulation names (A.1.3.6.1(b): "water, sugar")
+   would let it be switched back on, and is the single change that would make
+   the engine's "ignore it" safe to rely on.
+3. **Rule 1 skips re-routed lines.** Where a formula line's raw material code
+   matches a finished good's `product_code`, the walker re-routes it into that
+   finished good and Rule 1 never checks it — the code says so:
+   `$rerouted = [];   // RM lines sent into an FG (not checked by Rule 1)`
+   (`BulkPublishController` ~line 2239). The SDS itself is still built from the
+   raw material's own constituents, so an unreviewed raw material can pass.
+   The SDS Review page counts the same line, so the two disagree.
+4. **A constituent with a blank CAS never reaches the engine.**
+   `Formula::getExpandedComposition()` drops it (`if ($cas === '') { continue; }`,
+   ~line 345), as does `FormulaCalcService::buildResaleComposition()`. No
+   `no_data` step is written, so the block cannot fire for it at any
+   percentage. The same is true of a constituent with no percentage entered
+   (it resolves to 0 % and falls under the engine's 0.01 % floor). TSCAService
+   flags both on the readiness page, but neither blocks publishing.
+5. **The review check is not on every publish path.** Nine places write a
+   published row (`SDSController` x4, `SDSUpdateController` x2,
+   `AliasPublisher`, `PrivateLabelPublisher`, `scripts/publish-worker.php`);
+   `loadReviewedRmIds()` guards the resale publish and the private-label
+   raw-material path. The others rely on the eligibility computed earlier, or
+   on the missing-data block.
+
+Consequence while 1-5 stand: a sheet can be published with part of its formula
+contributing nothing to the classification and nothing saying so. That is a
+data-completeness problem, not a classification one, and the fix belongs in the
+gates. Items 2 and 4 are the ones worth doing first.
 
 ## SDS wording (Admin page)
 

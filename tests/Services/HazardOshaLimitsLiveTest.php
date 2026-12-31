@@ -394,47 +394,62 @@ try {
     check(in_array('H335', $codesOf($oneRow), true) && in_array('H336', $codesOf($oneRow), true),
         'and the same when both effects sit on one row, not two', $codesOf($oneRow));
 
-    echo "\ns. Ingredients with no data at all (A.1.3.6.2.4)\n";
+    echo "\ns. An ingredient with nothing on file is not an ingredient of unknown toxicity\n";
+    // Owner, 2026-12-30: "There are items that contain no hazards. If the items
+    // have cleared the requirements to be eligible for bulk publish, yet they
+    // have no hazards, then there are no hazards to speak of. It\'s not that the
+    // hazards are unknown." Two gates make that true before anything is
+    // published: every upstream raw material must have been reviewed by a
+    // person, and SDSReadinessService::missingHazardDataError() refuses to
+    // publish while a CAS at or above 1 % has no data and no determination. So
+    // such an ingredient has been looked at and had nothing to declare, which
+    // A.1.3.6.1(b) tells us to ignore — the correction of A.1.3.6.2.4 is for
+    // ingredients whose toxicity is genuinely unknown, and must NOT fire here.
     $ingredient($testCas[19], [['Acute Toxicity (Oral)', 'Category 4', 'H302', 'GHS07', 'Warning']]);
-    $withUnknown = (new HazardEngine($osha))->classify([
-        ['cas_number' => $testCas[19], 'chemical_name' => 'ZZ harmful',        'concentration_pct' => 15.0],
+    $withNothing = (new HazardEngine($osha))->classify([
+        ['cas_number' => $testCas[19], 'chemical_name' => 'ZZ harmful',         'concentration_pct' => 15.0],
         ['cas_number' => $testCas[20], 'chemical_name' => 'ZZ nothing on file', 'concentration_pct' => 50.0],
         ['cas_number' => '7732-18-5',  'chemical_name' => 'Water',             'concentration_pct' => 35.0],
     ]);
-    check(abs((float) ($withUnknown['acute_unknown_pct'] ?? 0) - 50.0) < 0.001,
-        'the half of the formula nothing is known about is counted, and water is not (A.1.3.6.1(b))', $withUnknown['acute_unknown_pct'] ?? null);
-    $oral = null;
-    foreach ($withUnknown['ate_results'] ?? [] as $r) {
-        if ($r['route'] === 'oral') { $oral = $r; }
-    }
-    check($oral !== null && abs((float) $oral['ate_mix'] - (100.0 - 50.0) / (15.0 / 500.0)) < 1.0,
-        'the calculation is corrected for them: (100 - 50) / 0.03 = 1667, not 100 / 0.03 = 3333', $oral['ate_mix'] ?? null);
-    check(in_array('H302', $codesOf($withUnknown), true),
-        'so the product is harmful if swallowed, which the uncorrected sum missed', $codesOf($withUnknown));
+    $oralMix = static function (array $result): ?float {
+        foreach ($result['ate_results'] ?? [] as $r) {
+            if ($r['route'] === 'oral') {
+                return (float) $r['ate_mix'];
+            }
+        }
+        return null;
+    };
+    check($oralMix($withNothing) !== null && abs($oralMix($withNothing) - 100.0 / (15.0 / 500.0)) < 1.0,
+        'the plain formula of A.1.3.6.1 is used: 100 / 0.03 = 3333, not corrected down to 1667', $oralMix($withNothing));
+    check($codesOf($withNothing) === [],
+        '15 % of a Category 4 ingredient is too dilute to make the product harmful, whatever else is in it', $codesOf($withNothing));
+    check(!array_key_exists('acute_unknown_pct', $withNothing),
+        'and the engine keeps no "unknown toxicity" share: nothing on file is not the same as unknown');
 
-    // Rows on file that name no hazard say nothing about poisoning either, so
-    // they count as unknown too — but an ingredient that IS classified and
-    // simply has no acute toxicity was looked at, and does not (A.1.3.6.1(b)).
+    // The same for an ingredient whose rows name no hazard the engine can read.
     $ingredient($testCas[25], [['Unclassified', '', 'EUH066', '', null]]);
     $db->query('UPDATE hazard_classifications SET class_name_canonical = NULL, category_canonical = ? WHERE cas_number = ?', ['', $testCas[25]]);
     $unreadable = (new HazardEngine($osha))->classify([
-        ['cas_number' => $testCas[19], 'chemical_name' => 'ZZ harmful',    'concentration_pct' => 15.0],
+        ['cas_number' => $testCas[19], 'chemical_name' => 'ZZ harmful',      'concentration_pct' => 15.0],
         ['cas_number' => $testCas[25], 'chemical_name' => 'ZZ says nothing', 'concentration_pct' => 50.0],
-        ['cas_number' => '7732-18-5',  'chemical_name' => 'Water',         'concentration_pct' => 35.0],
+        ['cas_number' => '7732-18-5',  'chemical_name' => 'Water',           'concentration_pct' => 35.0],
     ]);
-    check(abs((float) ($unreadable['acute_unknown_pct'] ?? 0) - 50.0) < 0.001
-        && in_array('H302', $codesOf($unreadable), true),
-        'an ingredient whose data names no hazard at all counts as unknown as well', $unreadable['acute_unknown_pct'] ?? null);
+    // Its own sentence still prints (EUH066 is what the row carries); what it
+    // must not do is make the product poisonous.
+    check(array_values(array_filter($codesOf($unreadable), static fn (string $c): bool => preg_match('/^H3[0-3]\d$/', $c) === 1)) === [],
+        'a row that names no hazard does not make the product poisonous either', $codesOf($unreadable));
 
+    // And the answer does not move when the other half IS classified, just not
+    // for poisoning: it was assessed, so it is ignored either way.
     $ingredient($testCas[26], [['Skin Corrosion/Irritation', 'Category 2', 'H315', 'GHS07', 'Warning']]);
     $assessed = (new HazardEngine($osha))->classify([
         ['cas_number' => $testCas[19], 'chemical_name' => 'ZZ harmful',  'concentration_pct' => 15.0],
         ['cas_number' => $testCas[26], 'chemical_name' => 'ZZ irritant', 'concentration_pct' => 50.0],
         ['cas_number' => '7732-18-5',  'chemical_name' => 'Water',       'concentration_pct' => 35.0],
     ]);
-    check((float) ($assessed['acute_unknown_pct'] ?? -1) === 0.0 && !in_array('H302', $codesOf($assessed), true),
-        'but one that is classified and simply not poisonous is not unknown, so nothing is corrected',
-        [$assessed['acute_unknown_pct'] ?? null, $codesOf($assessed)]);
+    check($oralMix($assessed) !== null && abs((float) $oralMix($assessed) - (float) $oralMix($withNothing)) < 0.001,
+        'the poisoning calculation gives the same answer either way', [$oralMix($assessed), $oralMix($withNothing)]);
+    check(!in_array('H302', $codesOf($assessed), true), 'and the product is still not harmful if swallowed', $codesOf($assessed));
 
     echo "\nt. Nothing was written\n";
     check((int) ($db->fetch('SELECT COUNT(*) AS n FROM sds_versions WHERE change_summary = ?', ['ZZ live test'])['n'] ?? 0) === 0,

@@ -570,16 +570,6 @@ class HazardEngine
         $this->limits = $limits ?? HazardLimits::current();
     }
 
-    /**
-     * The share of the formula made of ingredients of 1 % or more with no
-     * hazard data on file at all (A.1.3.6.2.4). 0 while the old limits are in
-     * use, which never collected them.
-     */
-    private function unknownAcutePct(): float
-    {
-        return array_sum($this->acuteUnknown);
-    }
-
     /** Which limits this engine classifies with (the "what would change" report). */
     public function limits(): HazardLimits
     {
@@ -681,30 +671,6 @@ class HazardEngine
 
     /**
      * Owner, 2026-12-30: the share of each ingredient of 1 % or more that has
-     * no hazard data on file at all, so nothing is known about how poisonous it
-     * is (A.1.3.3(a) calls those the relevant ingredients; A.1.3.6.2.4 corrects
-     * the whole-formula calculation for them once they pass 10 %). An
-     * ingredient that IS classified but carries no acute toxicity is not
-     * unknown: it was looked at and found not to poison (A.1.3.6.1(b)).
-     *
-     * @var array<string,float> CAS => percent
-     */
-    private array $acuteUnknown = [];
-
-    /**
-     * Ingredients taken as not poisonous although nothing is on file for them,
-     * so they are not counted as unknown above: A.1.3.6.1(b) says to "ignore
-     * ingredients that are presumed not acutely toxic (e.g., water, sugar)",
-     * and these are that paragraph's own examples. Nothing else is assumed
-     * safe — an ingredient with no data counts as unknown.
-     */
-    private const PRESUMED_NOT_ACUTELY_TOXIC = [
-        '7732-18-5' => 'water',
-        '57-50-1'   => 'sucrose',
-        '50-99-7'   => 'glucose',
-        '57-48-7'   => 'fructose',
-    ];
-
     /**
      * Per-classify() acute-toxicity mixture RESULTS (audit #20), one entry
      * per ATE route applyATECalculation() evaluated:
@@ -852,7 +818,6 @@ class HazardEngine
         $this->summationBuffer = [];
         $this->ateBuffer = [];
         $this->acuteDisclosure = [];
-        $this->acuteUnknown = [];
         $this->ateResults = [];
         $this->aquaticBuffer = [];
         $this->aquaticBasis = ['summation_codes' => [], 'override_mode' => null, 'override_codes' => []];
@@ -1084,14 +1049,19 @@ class HazardEngine
                     continue;
                 }
 
-                // Nothing on file at all: how poisonous it is is unknown, and
-                // A.1.3.6.2.4 corrects the whole-formula calculation for these
-                // once they come to more than 10 %. Only ingredients of 1 % or
-                // more count (A.1.3.3(a)).
-                if (!$this->limits->isBefore() && $conc >= 1.0
-                    && !isset(self::PRESUMED_NOT_ACUTELY_TOXIC[trim($cas)])) {
-                    $this->acuteUnknown[$cas] = max($this->acuteUnknown[$cas] ?? 0.0, $conc);
-                }
+                // Owner, 2026-12-30: an ingredient with nothing on file is NOT
+                // an ingredient of unknown acute toxicity in this system, and
+                // A.1.3.6.2.4's correction must not be applied to it. Two gates
+                // see to that before a sheet is ever published: every upstream
+                // raw material must have been reviewed by a person
+                // (SDSReadinessService::loadReviewedRmIds(), BulkPublishController
+                // rule 1, and the same check on the manual and private-label
+                // paths), and SDSReadinessService::missingHazardDataError()
+                // blocks publishing outright when a CAS at or above 1 % has no
+                // data and no determination. So an ingredient that reaches a
+                // published sheet with nothing on file has been looked at and
+                // had nothing to declare — A.1.3.6.1(b)'s "presumed not acutely
+                // toxic", to be ignored, which is what happens here.
                 $this->traceStep('no_data', "No hazard data for CAS {$cas} ({$name})", [
                     'cas' => $cas, 'concentration_pct' => $conc,
                 ]);
@@ -1104,14 +1074,6 @@ class HazardEngine
             // category takes the category its H-codes imply. Rows stored before
             // batch E are corrected here at run time.
             $hazardData = HazardRowNormalizer::expandRows($hazardData);
-
-            // Whether anything on file reads as a hazard class. A row the
-            // alias table cannot name and whose statements name no class
-            // ('Unclassified' carrying one EUH sentence) says nothing about
-            // how poisonous the ingredient is, so such an ingredient counts as
-            // unknown below, exactly as one with no row at all does
-            // (A.1.3.6.2.4; owner, 2026-12-30).
-            $anyReadableClass = false;
 
             // Process each hazard classification
             foreach ($hazardData as $hc) {
@@ -1129,8 +1091,6 @@ class HazardEngine
                 if ($categoryCanon === null || $categoryCanon === '') {
                     $categoryCanon = HazardClassAliases::normalizeCategory($category);
                 }
-                $anyReadableClass = $anyReadableClass || $canonical !== null;
-
                 if ($canonical === null) {
                     $this->traceStep('class_name_unmapped', "CAS {$cas} class_name '{$className}' not in alias table; using default cutoff", [
                         'cas' => $cas, 'class_name' => $className, 'category' => $category,
@@ -1261,13 +1221,6 @@ class HazardEngine
                 }
             }
 
-            // Rows on file, but not one of them names a hazard: nothing is
-            // known about this ingredient's poisoning either (A.1.3.3(a):
-            // 1 % and over; water and sugar are presumed not poisonous).
-            if (!$anyReadableClass && !$this->limits->isBefore() && $conc >= 1.0
-                && !isset(self::PRESUMED_NOT_ACUTELY_TOXIC[trim($cas)])) {
-                $this->acuteUnknown[$cas] = max($this->acuteUnknown[$cas] ?? 0.0, $conc);
-            }
         }
 
         // Ingredients the acute-toxicity calculation was fed: still named in
@@ -1460,11 +1413,6 @@ class HazardEngine
             // Which percentage limits classified this product (HazardLimits).
             // Never printed; the trace and the "what would change" report read it.
             'limits'              => $this->limitsName(),
-            // The share of the formula with no toxicity data on file at all
-            // (A.1.3.6.2.4; 0 under the old limits). Appendix C 3.3 asks for
-            // this on the label and the sheet once it passes 1 %, which is not
-            // written anywhere yet — see docs/operations.md.
-            'acute_unknown_pct'   => $this->unknownAcutePct(),
             // Q3: disclosed CAS (>= 1 %) whose own data carries a Flammable
             // Liquids class (CAS => conc); read by the generator's
             // missing-raw-material-flash-point warning. Never classifies.
@@ -3339,21 +3287,20 @@ class HazardEngine
                 continue;
             }
 
-            // A.1.3.6.2.4: "If the total concentration of the relevant
-            // ingredient(s) with unknown acute toxicity is <= 10% then the
-            // formula presented in A.1.3.6.1 must be used. If [it] is > 10%,
-            // the formula ... is corrected to adjust for the percentage of the
-            // unknown ingredient(s)". Without this the unknown share was
-            // treated as harmless filler and the mixture came out less
-            // poisonous than it is (owner, 2026-12-30).
-            $unknownPct = $this->unknownAcutePct();
-            $ateMix     = ($unknownPct > 10.0 ? max(100.0 - $unknownPct, 0.0) : 100.0) / $reciprocalSum;
-            if ($unknownPct > 10.0) {
-                $this->traceStep('ate_unknown_correction', sprintf('%s: %s %% of the formula has no toxicity data, so the calculation is corrected (A.1.3.6.2.4)', $route, HazardLimits::number($unknownPct)), [
-                    'route' => $route, 'unknown_pct' => $unknownPct, 'ate_mix' => $ateMix,
-                    'uncorrected_ate_mix' => 100.0 / $reciprocalSum,
-                ]);
-            }
+            // A.1.3.6.2.4 corrects this sum for the share of the formula whose
+            // acute toxicity is UNKNOWN. In this system that share is always
+            // nil on a sheet that can be published, so the plain formula of
+            // A.1.3.6.1 is the one that applies (owner, 2026-12-30): an
+            // ingredient only reaches a published sheet once its raw material
+            // has been reviewed, and SDSReadinessService::missingHazardDataError()
+            // blocks publishing while any CAS at or above 1 % has no data and no
+            // determination. An ingredient with no acute toxicity on file has
+            // therefore been looked at and found not to poison, which
+            // A.1.3.6.1(b) says to ignore. (Admin Settings can turn that block
+            // off, or raise its threshold; doing so is a deliberate choice to
+            // publish a sheet with data missing, and it is the only way an
+            // ingredient of genuinely unknown toxicity can reach one.)
+            $ateMix = 100.0 / $reciprocalSum;
 
             // Find the category whose upper bound ATE_mix falls into.
             $mixCategory = null;
@@ -3376,8 +3323,6 @@ class HazardEngine
                 'unit'              => self::ATE_ROUTE_UNIT[$route] ?? '',
                 'outcome'           => $mixCategory === null ? 'not_classified' : 'classified',
                 'contributor_count' => count($usedContributors),
-                // What share of the formula nothing is known about (A.1.3.6.2.4).
-                'unknown_pct'       => $unknownPct,
             ];
 
             if ($mixCategory === null) {

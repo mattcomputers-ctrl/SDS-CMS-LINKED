@@ -2021,22 +2021,27 @@ amount of an ingredient that burns the skin: "build the fixes and the report",
     formula with the ATE formula (A.1.3.6), not from one ingredient's
     percentage. This makes some products **milder**: 15 % of a Category 4
     ingredient is too dilute to make the product harmful.
-  - **Ingredients with nothing on file** (A.1.3.6.2.4): every ingredient of
-    1 % or more with no hazard data at all is counted as being of unknown
-    poisoning, and once they come to more than 10 % of the formula the
-    calculation is corrected for them, which makes the product **more**
-    poisonous, not less: 15 % of a Category 4 ingredient beside 50 % of an
-    ingredient with nothing on file gives ATEmix 1,667 (harmful if swallowed),
-    where the uncorrected sum said 3,333 (nothing at all). An ingredient whose
-    rows name no hazard at all counts as unknown too; one that IS classified
-    and simply carries no acute toxicity does not, because it was looked at and
-    found not to poison. Water and sugar are
-    taken as not poisonous and not counted, which is A.1.3.6.1(b)'s own
-    example; `HazardEngine::PRESUMED_NOT_ACUTELY_TOXIC` holds that list. The
-    classification result carries the percentage as `acute_unknown_pct`.
-    **Still missing:** Appendix C 3.3 wants that percentage written on the
-    label and the sheet ("X % of the mixture consists of ingredients of
-    unknown acute toxicity"). Nothing prints it yet.
+  - **Ingredients with nothing on file are NOT of "unknown toxicity"** here, so
+    A.1.3.6.2.4's correction is not applied and the plain formula of A.1.3.6.1
+    is used. Owner, 2026-12-30: "There are items that contain no hazards. If
+    the items have cleared the requirements to be eligible for bulk publish,
+    yet they have no hazards, then there are no hazards to speak of. It's not
+    that the hazards are unknown." Two gates make that so before anything is
+    published: every upstream raw material must have been reviewed by a person
+    (`SDSReadinessService::loadReviewedRmIds()`, rule 1 of bulk publish and the
+    same check on the manual, alias and private-label paths), and
+    `SDSReadinessService::missingHazardDataError()` refuses to publish while a
+    CAS at or above 1 % has no data and no determination. An ingredient that
+    reaches a published sheet with nothing on file has therefore been looked at
+    and had nothing to declare, which A.1.3.6.1(b) tells us to ignore.
+    Raw materials still waiting for their data are caught by those gates, so
+    their products cannot be published at all — which is a stronger answer than
+    classifying around the gap. The one way an ingredient of genuinely unknown
+    toxicity could reach a sheet is turning that block off (or raising its
+    threshold) in Admin Settings, which is a deliberate choice to publish with
+    data missing. **Not implemented, and not needed while those gates stand:**
+    Appendix C 3.3's sentence "X % of the mixture consists of ingredients of
+    unknown acute toxicity".
   - Hazards **typed as free text** on a determination (a class name, not a
     ticked box) are read for the route and the class they name: "Acute Tox. 3
     (Inhalation)" goes into the breathing calculation (it used to go into the

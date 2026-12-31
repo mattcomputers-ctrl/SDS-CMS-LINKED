@@ -1,0 +1,297 @@
+#!/usr/bin/env php
+<?php
+/**
+ * From which percentage an ingredient counts — live-DB test (needs config/config.php).
+ *
+ * Runs inside ONE transaction that is always rolled back, so it is safe on the
+ * production database: its ingredients (CAS 7777770..7777775) disappear at the
+ * end, also on failure. Nothing is published and no SDS is written.
+ *
+ * Checks the whole classification, as a sheet gets it, for both sets of limits
+ * (HazardLimits): the set in use must still answer exactly as it always has,
+ * and the OSHA set must follow 29 CFR 1910.1200 Appendix A — in particular the
+ * question this work started from: a small amount of an ingredient that burns
+ * the skin no longer makes the whole product burn the skin.
+ *
+ * Run:
+ *   sudo -u www-data php tests/Services/HazardOshaLimitsLiveTest.php
+ *
+ * Exit code: 0 = passed (or skipped), 1 = failed.
+ */
+
+declare(strict_types=1);
+
+$basePath = dirname(__DIR__, 2);
+require_once $basePath . '/vendor/autoload.php';
+
+use SDS\Services\HazardEngine;
+use SDS\Services\HazardLimits;
+
+if (!is_file($basePath . '/config/config.php')) {
+    echo "SKIP: no config/config.php (live-DB test)\n";
+    exit(0);
+}
+new \SDS\Core\App();
+$db  = \SDS\Core\Database::getInstance();
+$pdo = $db->getPdo();
+$testCas = ['7777770-77-1', '7777771-77-2', '7777772-77-3', '7777773-77-4', '7777774-77-5', '7777775-77-6', '7777776-77-7',
+            '7777777-77-8', '7777778-77-9', '7777779-77-0', '7777781-77-2', '7777782-77-3', '7777783-77-4', '7777784-77-5'];
+$in = implode(',', array_fill(0, count($testCas), '?'));
+if ((int) ($db->fetch("SELECT COUNT(*) AS n FROM hazard_source_records WHERE cas_number IN ({$in})", $testCas)['n'] ?? 0) > 0
+    || (int) ($db->fetch("SELECT COUNT(*) AS n FROM competent_person_determinations WHERE cas_number IN ({$in})", $testCas)['n'] ?? 0) > 0) {
+    echo "SKIP: the test CAS numbers already exist\n";
+    exit(0);
+}
+
+$failures = 0;
+$checks   = 0;
+function check(bool $ok, string $label, $actual = null): void
+{
+    global $failures, $checks;
+    $checks++;
+    if ($ok) {
+        echo "  ok   {$label}\n";
+        return;
+    }
+    $failures++;
+    echo "  FAIL {$label}\n";
+    if ($actual !== null) {
+        echo '       actual: ' . json_encode($actual) . "\n";
+    }
+}
+
+$pdo->beginTransaction();
+try {
+    /** One ingredient with one hazard class, stored the way PubChem stores it. */
+    $ingredient = static function (string $cas, array $classes, int $copies = 1) use ($db): void {
+        for ($copy = 0; $copy < $copies; $copy++) {
+            $recordId = $db->insert('hazard_source_records', [
+                'cas_number'   => $cas,
+                'source_name'  => 'PubChem',
+                'retrieved_at' => gmdate('Y-m-d H:i:s', time() - 86400 * (10 - $copy)),
+                'payload_hash' => hash('sha256', $cas . $copy),
+                'payload_json' => '{"zz":"live test"}',
+                'is_current'   => 1,
+            ]);
+            foreach ($classes as [$class, $category, $hCode, $pictogram, $signal]) {
+                $db->insert('hazard_classifications', [
+                    'hazard_source_record_id' => $recordId,
+                    'cas_number'              => $cas,
+                    'jurisdiction'            => 'US',
+                    'class_name'              => $class,
+                    'category'                => $category,
+                    'h_statements_json'       => json_encode([$hCode]),
+                    'p_statements_json'       => '[]',
+                    'pictograms_json'         => json_encode([$pictogram]),
+                    'signal_word'             => $signal,
+                ]);
+            }
+        }
+    };
+
+    $corrosive  = ['Skin Corrosion/Irritation', 'Category 1', 'H314', 'GHS05', 'Danger'];
+    $sensitizer = ['Skin Sensitization', 'Category 1', 'H317', 'GHS07', 'Warning'];
+    $harmful    = ['Acute Toxicity (Oral)', 'Category 4', 'H302', 'GHS07', 'Warning'];
+    $organs     = ['STOT Repeated Exposure', 'Category 2', 'H373', 'GHS08', 'Warning'];
+
+    $ingredient($testCas[0], [$corrosive]);
+    $ingredient($testCas[1], [$corrosive]);
+    $ingredient($testCas[2], [$sensitizer]);
+    $ingredient($testCas[3], [$harmful]);
+    $ingredient($testCas[4], [$organs]);
+    // The same ingredient with three copies of its data on file, as a repeated
+    // refresh used to leave behind (fixed in PubChemConnector, 2026-12-29).
+    $ingredient($testCas[5], [$corrosive], 3);
+
+    /** @param list<array{0:string,1:float}> $parts CAS and percent; water makes up the rest */
+    $codes = static function (array $parts, HazardLimits $limits): array {
+        $composition = [];
+        $total       = 0.0;
+        foreach ($parts as [$cas, $pct]) {
+            $composition[] = ['cas_number' => $cas, 'chemical_name' => 'ZZ ' . $cas, 'concentration_pct' => $pct];
+            $total        += $pct;
+        }
+        $composition[] = ['cas_number' => '7732-18-5', 'chemical_name' => 'Water', 'concentration_pct' => max(0.0, 100.0 - $total)];
+        $result = (new HazardEngine($limits))->classify($composition);
+        $out    = [];
+        foreach ($result['h_statements'] as $statement) {
+            $out[] = (string) $statement['code'];
+        }
+        sort($out);
+        return $out;
+    };
+    $before = HazardLimits::before();
+    $osha   = HazardLimits::osha();
+
+    echo "a. Today's answers do not move\n";
+    check($codes([[$testCas[0], 1.0]], $before) === ['H314'], 'today: 1 % of a corrosive ingredient makes the product corrosive');
+    check($codes([[$testCas[0], 0.9]], $before) === [], 'today: under 1 % classifies nothing');
+    check($codes([[$testCas[2], 0.5]], $before) === [], 'today: 0.5 % of a skin sensitizer classifies nothing');
+    check($codes([[$testCas[3], 15.0]], $before) === ['H302'], 'today: 15 % of a harmful ingredient makes the product harmful');
+    check($codes([[$testCas[4], 5.0]], $before) === [], 'today: 5 % of an organ-damage Category 2 ingredient classifies nothing');
+
+    echo "\nb. The OSHA limits: a small amount of a corrosive ingredient (Tables A.2.3 and A.3.3)\n";
+    check($codes([[$testCas[0], 0.9]], $osha) === [], 'under 1 %: still nothing');
+    check($codes([[$testCas[0], 1.0]], $osha) === ['H315', 'H319'], '1 %: the product irritates skin and eyes, it does not burn');
+    check($codes([[$testCas[0], 3.0]], $osha) === ['H315', 'H318'], '3 %: skin irritation, and now serious eye damage');
+    check($codes([[$testCas[0], 5.0]], $osha) === ['H314', 'H318'], '5 %: the product burns the skin');
+    check($codes([[$testCas[0], 2.0], [$testCas[1], 3.5]], $osha) === ['H314', 'H318'],
+        'two corrosive ingredients of 2 % and 3.5 % add up to over 5 %');
+    check(!in_array('H315', $codes([[$testCas[0], 5.0]], $osha), true), 'a corrosive product never also says "irritating"');
+
+    echo "\nc. The OSHA limits: hazards that start counting earlier\n";
+    check($codes([[$testCas[2], 0.5]], $osha) === ['H317'], '0.5 % of a skin sensitizer now makes the product a sensitizer');
+    check($codes([[$testCas[2], 0.05]], $osha) === [], 'under 0.1 % it still does not');
+    check($codes([[$testCas[4], 5.0]], $osha) === ['H373'], '5 % of an organ-damage Category 2 ingredient now counts (was 10 %)');
+
+    echo "\nd. The OSHA limits: poisoning is calculated from the whole formula (A.1.3.6)\n";
+    check($codes([[$testCas[3], 15.0]], $osha) === [], '15 % of a harmful ingredient is too dilute to make the product harmful');
+    check($codes([[$testCas[3], 30.0]], $osha) === ['H302'], '30 % of it does');
+
+    echo "\ne. The same ingredient is not counted twice\n";
+    check($codes([[$testCas[5], 2.0]], $before) === ['H314'],
+        'today: three copies of one ingredient at 2 % add up to 6 % and make the product corrosive');
+    check($codes([[$testCas[5], 2.0]], $osha) === ['H315', 'H319'],
+        'with the OSHA limits it counts once: 2 %, so the product only irritates');
+    check($codes([[$testCas[5], 2.0]], $osha) === $codes([[$testCas[0], 2.0]], $osha),
+        'and it answers the same as the ingredient with one copy on file');
+
+    echo "\ng. A poisoning ingredient is still named in Section 3\n";
+    // Appendix A works poisoning out from the whole formula, so a harmful
+    // ingredient no longer classifies the product by itself. App. D 3(b) still
+    // has it named among the ingredients: hazardous_cas is what Section 3 reads.
+    $listed = static function (array $parts, HazardLimits $limits) use ($testCas): array {
+        $composition = [];
+        $total = 0.0;
+        foreach ($parts as [$cas, $pct]) {
+            $composition[] = ['cas_number' => $cas, 'chemical_name' => 'ZZ ' . $cas, 'concentration_pct' => $pct];
+            $total += $pct;
+        }
+        $composition[] = ['cas_number' => '7732-18-5', 'chemical_name' => 'Water', 'concentration_pct' => max(0.0, 100.0 - $total)];
+        return (new HazardEngine($limits))->classify($composition);
+    };
+    $harmfulOnly = $listed([[$testCas[3], 15.0]], $osha);
+    check($harmfulOnly['h_statements'] === [], 'the product is not classified as harmful');
+    check(in_array($testCas[3], $harmfulOnly['hazardous_cas'], true),
+        'but the ingredient is still listed, so Section 3 does not lose it', $harmfulOnly['hazardous_cas']);
+
+    echo "\nh. The decision trail can still be stored\n";
+    // A class that is only ever worked out from the whole formula has no limit
+    // for one ingredient. That used to be recorded as INF, which json_encode()
+    // refuses, so the whole trail failed to save.
+    $json = json_encode($harmfulOnly['trace']);
+    check($json !== false, 'the trail turns into JSON (it is saved with every published SDS)', json_last_error_msg());
+    check(is_string($json) && !str_contains($json, 'INF') && !str_contains($json, 'Infinity'), 'and holds no INF');
+
+    echo "\ni. A trade-secret ingredient counts at its real share\n";
+    $tradeSecret = static function (float $share, HazardLimits $limits): array {
+        $json = [
+            'selected_hazards' => json_encode(['Skin Corrosion - Category 1']),
+            'h_statements'     => 'H314',
+            'p_statements'     => '',
+            'pictograms'       => 'GHS05',
+            'signal_word'      => 'Danger',
+            '_contribution_pct' => $share,
+        ];
+        return (new HazardEngine($limits))->classify([
+            ['cas_number' => 'TRADE_SECRET', 'chemical_name' => 'Trade Secret', 'concentration_pct' => $share,
+             'is_trade_secret' => true, 'trade_secret_description' => 'Trade Secret', 'manual_hazard_json' => [$json]],
+            ['cas_number' => '7732-18-5', 'chemical_name' => 'Water', 'concentration_pct' => 100.0 - $share],
+        ]);
+    };
+    $codesOfResult = static function (array $result): array {
+        $out = array_map(static fn (array $s): string => (string) $s['code'], $result['h_statements']);
+        sort($out);
+        return $out;
+    };
+    $tsSmall = $codesOfResult($tradeSecret(0.5, $osha));
+    check(in_array('H314', $tsSmall, true),
+        'a vendor declaration still applies whatever the dilution: the product burns the skin', $tsSmall);
+    check(!in_array('H318', $tsSmall, true),
+        'but 0.5 % of it does not reach the 3 % the eyes need (it used to count as 100 %)', $tsSmall);
+
+    echo "\nj. An eye irritant that is only ever Category 2B\n";
+    $ingredient($testCas[6], [['Serious Eye Damage/Eye Irritation', 'Category 2B', 'H320', '', 'Warning']]);
+    $mild2b = $codes([[$testCas[6], 12.0]], $osha);
+    check($mild2b === ['H320'], '12 % of a 2B irritant gives "causes eye irritation", not the more severe wording', $mild2b);
+
+    echo "\nk. A hazard a more severe line does not cover is not lost\n";
+    // Organ damage Category 3 is irritated airways or drowsiness, not a milder
+    // Category 1 (A.8.3.4.5), and "effects on or via lactation" is its own line
+    // of Table A.7.1: a Category 1 line of the same class must not swallow them.
+    $ingredient($testCas[7], [['STOT Single Exposure', 'Category 1', 'H370', 'GHS08', 'Danger']]);
+    $ingredient($testCas[8], [['STOT Single Exposure', 'Category 3 (RI)', 'H335', 'GHS07', 'Warning']]);
+    $ingredient($testCas[9], [['STOT Single Exposure', 'Category 3 (Narcotic)', 'H336', 'GHS07', 'Warning']]);
+    $ingredient($testCas[10], [['Reproductive Toxicity', 'Category 1', 'H360', 'GHS08', 'Danger'],
+                               ['Reproductive Toxicity', 'Lactation', 'H362', '', null]]);
+    $organs = $codes([[$testCas[7], 1.5], [$testCas[8], 21.0]], $osha);
+    check(in_array('H370', $organs, true) && in_array('H335', $organs, true),
+        'organ damage Category 1 and irritated airways both print', $organs);
+    $lact = $codes([[$testCas[10], 0.5]], $osha);
+    check(in_array('H360', $lact, true) && in_array('H362', $lact, true),
+        'harm to the unborn child and to breast-fed children both print', $lact);
+
+    echo "\nl. The two Category 3 effects are added up separately (A.8.3.4.5)\n";
+    $mixed = $codes([[$testCas[8], 12.0], [$testCas[9], 12.0]], $osha);
+    check($mixed === [], '12 % of an airway irritant and 12 % of a narcotic reach neither 20 %', $mixed);
+    $sameEffect = $codes([[$testCas[9], 21.0]], $osha);
+    check($sameEffect === ['H336'], '21 % of narcotics gives the drowsiness statement, not the airway one', $sameEffect);
+
+    echo "\nm. One ingredient cannot count at two weights at once\n";
+    // Its data puts it in Category 1 AND Category 2. Counted once at its most
+    // severe category that is 0.95 x 10 = 9.5, under the 10 of the Category 2
+    // rule; counted at both it would be 10.45 and would wrongly classify.
+    $ingredient($testCas[11], [['STOT Repeated Exposure', 'Category 1', 'H372', 'GHS08', 'Danger'],
+                               ['STOT Repeated Exposure', 'Category 2', 'H373', 'GHS08', 'Warning']]);
+    $both = $codes([[$testCas[11], 0.95]], $osha);
+    check($both === [], '0.95 % of it classifies nothing', $both);
+    check(in_array('H372', $codes([[$testCas[11], 1.0]], $osha), true), 'at 1 % it is organ damage Category 1');
+
+    echo "\nn. A category the GHS tables do not list still prints its statement\n";
+    // "Carcinogenicity Category 1" without a letter: the tables list 1A and 1B
+    // only, so the statement is taken from the class's most severe line.
+    $ingredient($testCas[12], [['Carcinogenicity', 'Category 1A', 'H350', 'GHS08', 'Danger']]);
+    $db->query("UPDATE hazard_classifications SET category = 'Category 1', category_canonical = 'Cat 1' WHERE cas_number = ?", [$testCas[12]]);
+    $carc = $codes([[$testCas[12], 0.06], [$testCas[12], 0.0]], $osha);
+    $carcTwo = (new HazardEngine($osha))->classify([
+        ['cas_number' => $testCas[12], 'chemical_name' => 'ZZ a', 'concentration_pct' => 0.12],
+        ['cas_number' => '7732-18-5', 'chemical_name' => 'Water', 'concentration_pct' => 99.88],
+    ]);
+    $carcCodes = array_map(static fn (array $s): string => (string) $s['code'], $carcTwo['h_statements']);
+    check(in_array('H350', $carcCodes, true), 'the cancer statement prints', $carcCodes);
+    $line = null;
+    foreach ($carcTwo['hazard_classes'] as $class) {
+        if ((string) ($class['canonical'] ?? '') === 'carcinogenicity') {
+            $line = $class;
+        }
+    }
+    check($line !== null && ($line['h_codes'] ?? []) !== [], 'and the class line carries it', $line);
+    check($line !== null && str_starts_with((string) ($line['category'] ?? ''), 'Category '),
+        'and the category printed is one the GHS tables know, never a bare code', $line['category'] ?? null);
+
+    echo "\no. A determination with nothing but poisoning keeps its ingredient listed\n";
+    $db->insert('competent_person_determinations', [
+        'cas_number' => $testCas[13], 'jurisdiction' => 'US', 'is_active' => 1,
+        'rationale_text' => 'ZZ live test',
+        'determination_json' => (string) json_encode([
+            'selected_hazards' => json_encode(['Acute Toxicity Oral - Category 4']),
+            'h_statements' => 'H302', 'p_statements' => '', 'pictograms' => 'GHS07', 'signal_word' => 'Warning',
+        ]),
+    ]);
+    $cpdOnly = (new HazardEngine($osha))->classify([
+        ['cas_number' => $testCas[13], 'chemical_name' => 'ZZ cpd', 'concentration_pct' => 5.0],
+        ['cas_number' => '7732-18-5', 'chemical_name' => 'Water', 'concentration_pct' => 95.0],
+    ]);
+    check($cpdOnly['h_statements'] === [], '5 % is too dilute to make the product harmful');
+    check(in_array($testCas[13], $cpdOnly['hazardous_cas'], true),
+        'but the ingredient is still listed for Section 3', $cpdOnly['hazardous_cas']);
+
+    echo "\np. Nothing was written\n";
+    check((int) ($db->fetch('SELECT COUNT(*) AS n FROM sds_versions WHERE change_summary = ?', ['ZZ live test'])['n'] ?? 0) === 0,
+        'no SDS was published by this test');
+} finally {
+    $pdo->rollBack();
+}
+
+echo "\n{$checks} checks, {$failures} failed\n";
+exit($failures > 0 ? 1 : 0);

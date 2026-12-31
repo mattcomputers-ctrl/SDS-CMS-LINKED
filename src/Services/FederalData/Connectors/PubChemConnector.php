@@ -51,6 +51,9 @@ class PubChemConnector implements FederalDataInterface
     /** In-memory log of errors during the current process. */
     private array $errors = [];
 
+    /** Whether hazard_classifications has the M-factor columns (migration 040); null = not looked yet. */
+    private ?bool $mFactorColumns = null;
+
     /* ------------------------------------------------------------------ */
     /*  Constructor                                                        */
     /* ------------------------------------------------------------------ */
@@ -658,28 +661,84 @@ class PubChemConnector implements FederalDataInterface
     private function storeResult(string $cas, array $result): void
     {
         $payloadJson = json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        $payloadHash = hash('sha256', $payloadJson);
+        // The time of the lookup is not part of the comparison: with it in,
+        // every refresh looked like a change, so every refresh added another
+        // record and left the one before it marked current. The engine reads
+        // every current record, so each copy counted again toward the
+        // percentage limits (owner, 2026-12-29).
+        $compare     = $result;
+        unset($compare['retrieved_at']);
+        $payloadHash = hash('sha256', (string) json_encode($compare, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
 
-        /* Check for existing record with same hash (no change) */
-        $existing = $this->db->fetch(
-            'SELECT id FROM hazard_source_records
-              WHERE cas_number = ? AND source_name = ? AND payload_hash = ?',
-            [$cas, self::SOURCE_NAME, $payloadHash]
+        // Every copy still marked current. Before the fix below, each refresh
+        // left another one behind, so there can be several; the one that
+        // matters is the newest that actually carries hazard rows. Taking the
+        // newest of all would throw away real data whenever the last refresh
+        // happened to come back empty.
+        $currentRows = $this->db->fetchAll(
+            'SELECT r.id, r.payload_hash,
+                    (SELECT COUNT(*) FROM hazard_classifications c WHERE c.hazard_source_record_id = r.id) AS classes
+               FROM hazard_source_records r
+              WHERE r.cas_number = ? AND r.source_name = ? AND r.is_current = 1
+              ORDER BY r.retrieved_at DESC, r.id DESC',
+            [$cas, self::SOURCE_NAME]
         );
+        $current = null;
+        foreach ($currentRows as $row) {
+            if ((int) $row['classes'] > 0) {
+                $current = $row;
+                break;
+            }
+        }
+        $current ??= $currentRows[0] ?? null;
 
-        if ($existing !== null) {
-            /* Data unchanged — just touch retrieved_at */
-            $this->db->update(
-                'hazard_source_records',
-                ['retrieved_at' => gmdate('Y-m-d H:i:s')],
-                'id = ?',
-                [$existing['id']]
-            );
+        $rows = \SDS\Services\HazardRowNormalizer::rowsForStorage($result['ghs'] ?? []);
+
+        // PubChem answers "no GHS section" and a failed request the same way
+        // (both arrive here as an empty classification), so an empty answer
+        // must never take away what is on file.
+        $keepOld = $rows === [] && $current !== null && (int) $current['classes'] > 0;
+
+        if ($keepOld || ($current !== null && (string) ($current['payload_hash'] ?? '') === $payloadHash)) {
+            // Nothing new to store. Keep that one copy in use, tidy up the
+            // others (the old fault left them behind) and carry their
+            // M-factors over first, or the ECHA import's work goes out of use
+            // with them.
+            if ($keepOld) {
+                $this->logError($cas, 'PubChem returned no GHS classification; the hazard data on file is kept');
+            }
+            $this->inTransaction(function () use ($cas, $current, $currentRows): void {
+                $this->db->update('hazard_source_records', ['retrieved_at' => gmdate('Y-m-d H:i:s')], 'id = ?', [(int) $current['id']]);
+                $others = [];
+                foreach ($currentRows as $row) {
+                    if ((int) $row['id'] !== (int) $current['id']) {
+                        $others[] = (int) $row['id'];
+                    }
+                }
+                if ($others !== []) {
+                    $this->carryMFactors($others, (int) $current['id']);
+                    $this->db->query(
+                        'UPDATE hazard_source_records SET is_current = 0 WHERE id IN (' . implode(',', array_fill(0, count($others), '?')) . ')',
+                        $others
+                    );
+                    $this->logError($cas, count($others) . ' older copies of this ingredient taken out of use');
+                }
+            });
             return;
         }
 
-        $this->db->beginTransaction();
-        try {
+        $this->inTransaction(function () use ($cas, $currentRows, $rows, $payloadHash, $payloadJson): void {
+            // The M-factors of the ECHA import sit on the rows of the records
+            // being replaced (scripts/import-echa-m-factors.php writes them in
+            // place, on any copy that is in use), so they are carried over;
+            // otherwise they were lost until that import was run again.
+            $mFactors = $this->mFactorsOf(array_map(static fn (array $r): int => (int) $r['id'], $currentRows));
+
+            $this->db->query(
+                'UPDATE hazard_source_records SET is_current = 0 WHERE cas_number = ? AND source_name = ? AND is_current = 1',
+                [$cas, self::SOURCE_NAME]
+            );
+
             /* ---- source record ---- */
             $sourceUrl = self::PUG_REST_BASE . '/compound/name/' . urlencode($cas) . '/cids/JSON';
 
@@ -690,6 +749,7 @@ class PubChemConnector implements FederalDataInterface
                 'retrieved_at' => gmdate('Y-m-d H:i:s'),
                 'payload_hash' => $payloadHash,
                 'payload_json' => $payloadJson,
+                'is_current'   => 1,
             ]);
 
             /* ---- hazard classifications (#19/#20) ----
@@ -698,8 +758,8 @@ class PubChemConnector implements FederalDataInterface
                name are derived from its H-codes (no more 'Unclassified' row
                carrying the whole substance label). The full substance-level
                label stays in hazard_source_records.payload_json. */
-            $ghs = $result['ghs'] ?? [];
-            foreach (\SDS\Services\HazardRowNormalizer::rowsForStorage($ghs) as $row) {
+            foreach ($rows as $row) {
+                $key = (string) $row['class_name_canonical'] . '|' . (string) $row['category_canonical'];
                 $this->db->insert('hazard_classifications', [
                     'hazard_source_record_id' => $recordId,
                     'cas_number'              => $cas,
@@ -711,15 +771,121 @@ class PubChemConnector implements FederalDataInterface
                     'h_statements_json'       => json_encode($row['h_statements'], JSON_UNESCAPED_UNICODE),
                     'p_statements_json'       => json_encode($row['p_statements'], JSON_UNESCAPED_UNICODE),
                     'pictograms_json'         => json_encode($row['pictograms'], JSON_UNESCAPED_UNICODE),
-                ]);
+                ] + ($mFactors[$key] ?? []));
+                unset($mFactors[$key]);
             }
+            foreach ($mFactors as $lost => $values) {
+                // The new data has no row of that class any more, so there is
+                // nothing to put the ECHA import's work on.
+                $this->logError($cas, 'M-factor of ' . $lost . ' (' . implode(', ', array_keys($values))
+                    . ') could not be carried over; re-run scripts/import-echa-m-factors.php');
+            }
+        });
+    }
 
+    /**
+     * In the caller's transaction (live tests) or in its own. Same shape as
+     * SdsWordingStore::inTransaction(): the database refuses a transaction
+     * inside a transaction.
+     */
+    private function inTransaction(callable $work): void
+    {
+        if ($this->db->getPdo()->inTransaction()) {
+            $work();
+            return;
+        }
+        $this->db->beginTransaction();
+        try {
+            $work();
             $this->db->commit();
         } catch (\Throwable $e) {
             $this->db->rollback();
-            $this->logError($cas, 'DB persist failed: ' . $e->getMessage());
+            $this->logError('DB', 'persist failed: ' . $e->getMessage());
             throw $e;
         }
+    }
+
+
+    /**
+     * Move the M-factors of records going out of use onto a record staying in
+     * use, where it has a row of the same class and category and no value of
+     * its own.
+     *
+     * @param list<int> $fromIds
+     */
+    private function carryMFactors(array $fromIds, int $toId): void
+    {
+        foreach ($this->mFactorsOf($fromIds) as $key => $values) {
+            [$canonical, $category] = array_pad(explode('|', (string) $key, 2), 2, '');
+            foreach ($values as $column => $value) {
+                $target = $this->db->fetch(
+                    "SELECT id FROM hazard_classifications
+                      WHERE hazard_source_record_id = ? AND class_name_canonical = ? AND category_canonical = ?
+                        AND {$column} IS NULL LIMIT 1",
+                    [$toId, $canonical, $category]
+                );
+                if ($target !== null) {
+                    $this->db->query("UPDATE hazard_classifications SET {$column} = ? WHERE id = ?", [$value, (int) $target['id']]);
+                } else {
+                    $this->logError($canonical, "{$column} {$value} could not be carried over (no such row on the copy being kept); re-run scripts/import-echa-m-factors.php");
+                }
+            }
+        }
+    }
+
+    /**
+     * The M-factors on these records' rows, to carry over to the record
+     * replacing them. [] when the columns are not in the database yet
+     * (migration 040). A value on a newer record wins.
+     *
+     * @param  list<int> $recordIds
+     * @return array<string, array<string, float>> class|category => column => value
+     */
+    private function mFactorsOf(array $recordIds): array
+    {
+        if ($recordIds === [] || !$this->hasMFactorColumns()) {
+            return [];
+        }
+        $out = [];
+        $in  = implode(',', array_fill(0, count($recordIds), '?'));
+        $sql = "SELECT class_name_canonical, category_canonical, m_factor_acute, m_factor_chronic
+                  FROM hazard_classifications
+                 WHERE hazard_source_record_id IN ({$in}) AND (m_factor_acute IS NOT NULL OR m_factor_chronic IS NOT NULL)
+                 ORDER BY hazard_source_record_id DESC";
+        foreach ($this->db->fetchAll($sql, $recordIds) as $row) {
+            $key    = (string) ($row['class_name_canonical'] ?? '') . '|' . (string) ($row['category_canonical'] ?? '');
+            $values = [];
+            foreach (['m_factor_acute', 'm_factor_chronic'] as $column) {
+                if (($row[$column] ?? null) !== null && $row[$column] !== '') {
+                    $values[$column] = (float) $row[$column];
+                }
+            }
+            if ($values !== []) {
+                // Newest record first, and array + keeps the LEFT side's keys,
+                // so what is already there (from a newer record) stays.
+                $out[$key] = ($out[$key] ?? []) + $values;
+            }
+        }
+        return $out;
+    }
+
+    /** Whether migration 040 is in. Only a clear "yes" is remembered: a database error is asked again. */
+    private function hasMFactorColumns(): bool
+    {
+        if ($this->mFactorColumns === true) {
+            return true;
+        }
+        try {
+            $row = $this->db->fetch(
+                "SELECT COUNT(*) AS n FROM INFORMATION_SCHEMA.COLUMNS
+                  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'hazard_classifications'
+                    AND COLUMN_NAME IN ('m_factor_acute', 'm_factor_chronic')"
+            );
+        } catch (\Throwable $e) {
+            $this->logError('DB', 'could not check for the M-factor columns: ' . $e->getMessage());
+            return false;
+        }
+        return $this->mFactorColumns = (int) ($row['n'] ?? 0) === 2;
     }
 
     /* ------------------------------------------------------------------ */

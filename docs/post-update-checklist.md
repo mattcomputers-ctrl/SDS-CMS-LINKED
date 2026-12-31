@@ -887,6 +887,16 @@ Owner, 2026-12-28: a page to change the fixed SDS sentences without a new releas
 3. - [ ] Optional: the glove, eyewear and clothing wording of v1.35 / v1.36 (3.8ah) on published SDSs. Open the UV glove text and press **Find published SDSs with the old wording**, then **Republish these products**. Do the same for the other texts that changed. This republishes only the products that print them, instead of every SDS (3.8ah item 2).
 4. - [ ] `php /var/www/sds-system/tests/Services/SdsWordingTest.php` and `SdsWordingUiTest.php` end "0 failures" (no database); `sudo -u www-data php /var/www/sds-system/tests/Services/SdsWordingLiveTest.php` ends "0 failures" (its changes are rolled back).
 
+### 3.8aj Hazard limits and duplicate ingredient data (2026-12-29, v1.38, no migration)
+
+Owner, 2026-12-29: the OSHA percentage limits, the PubChem refresh fix and the "what would change" report. **This update changes no SDS and no label by itself**: the website keeps today's limits until `HazardLimits::IN_USE` is switched in a later release.
+
+1. - [ ] Admin → footer or Settings shows **v1.38**.
+2. - [ ] `php /var/www/sds-system/scripts/hazard-limits-report.php` ends with "Nothing was changed" and names a file in `storage/exports`. Open it: the rows that get **stricter** are first. Keep it — it is the list to republish when the limits are switched on.
+3. - [ ] `php /var/www/sds-system/scripts/prune-duplicate-hazard-records.php` (without `--apply`) says either "No ingredient has its hazard data on file more than once" or lists the ingredients. If it lists any, those products are currently **over**-classified; read "Ingredient hazard data on file more than once" in `docs/operations.md` before applying it.
+4. - [ ] `php /var/www/sds-system/tests/Services/HazardLimitsTest.php` ends "0 failed" (no database). `sudo -u www-data php /var/www/sds-system/tests/Services/HazardOshaLimitsLiveTest.php` and `PubChemRefreshLiveTest.php` end "0 failed" (their rows are rolled back).
+5. - [ ] One SDS regenerated from an unchanged product is identical to the published one (Preview, or Bulk SDS Publish on a single product): the limits in use did not move.
+
 ### 3.9 Finish
 
 - [ ] Settings → CMS Sync Schedule: "Auto bulk publish" ticked again.

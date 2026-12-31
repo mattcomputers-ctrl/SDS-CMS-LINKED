@@ -105,6 +105,27 @@ Section 2 is built from the formula's hazard classification. The inputs are: ing
 | STOT target organs warning (preview Warnings box only; not printed) | Generated from real data | hazard_engine_or_cpd | Shown for each of H370-H373 when some CAS behind the code have target organs but another CAS, a hazard override or a trade-secret entry carries the same code without them. A CAS marked Not specified is listed too, as 'organs not specified on the vendor SDS', but only alongside a source still unreviewed. The sheet then prints the standard phrase in Sections 2, 4 and 11. | Target organs for every listed CAS, or the Not specified mark (CAS determinations > STOT Target Organs). | No organs entered for any source, organs for all of them, or every source without organs marked Not specified: no message. Never printed and never blocks publishing. | StotTargetOrgans::warnings :401 (stot_incomplete from resolve :304); SDSGenerator.php:357-359, :779-781; preview.php:670 |
 | Combustible dust warning (preview Warnings box and readiness page only; not printed) | Generated from real data | formula_or_rm_data | Shown when the product is Powder or Solid, no raw material is marked Combustible Dust = Yes, and at least one raw whose own state is Powder or Solid is still 'Not assessed'. It lists those raw material codes. | Combustible Dust on each listed raw material (Raw materials > Edit). | Nothing unassessed, or a raw already marked Yes: no message. Never printed and never blocks publishing. | SDSReadinessService::combustibleDustNotAssessedWarning :684, ...ForFinishedGood / ...ForRawMaterial; SDSGenerator.php:363-366, :785-788; sds-review/index.php:98-101 |
 
+**How much of an ingredient counts (2026-12-29).** The percentages that decide
+whether an ingredient's hazard reaches the product live in
+`src/Services/HazardLimits.php`, in two complete sets. The set in use is
+`before`: every rule and number the engine had up to v1.13, so this release
+changes no sheet. The other set is 29 CFR 1910.1200 Appendix A, which differs
+most for the skin and eye classes (ingredients added up across both classes,
+each counted once; corrosive from 5 % together, irritant from 1 %; serious eye
+damage from 3 %, with skin corrosives counted toward it) and for poisoning
+(worked out from the whole formula with the ATE formula, not from a single
+ingredient's percentage). `scripts/hazard-limits-report.php` lists every
+product whose sheet would change, without changing anything; see
+`docs/operations.md`, "Hazard limits". A sheet records which set classified it
+in `$hazardResult['limits']` and in its trace.
+
+**Ingredient data on file more than once (2026-12-29).** The engine reads every
+hazard source record marked current. A fault in the PubChem refresh left a new
+copy beside the old one on every run, so one ingredient could count several
+times toward a limit and the product came out more hazardous than it is. The
+refresh no longer does that and tidies up older copies when it runs;
+`scripts/prune-duplicate-hazard-records.php` clears the ones already on file.
+
 ## Section 3: Composition / Information on Ingredients
 
 Section 3 is built from the formula. Each raw material's ingredients (CAS number, name and percentage) are combined across the formula and any nested finished goods. The hazard engine, the hazard-data records and the competent-person determinations then decide which ingredients are listed and which H-codes they carry, and the rows print in a fixed table whose headings and notes come from the translation files. Every concentration prints as a prescribed band. A trade-secret identity is replaced by its description. A Substance sheet always names its main constituent. Batch F did not change any Section 3 wording; it changed two inputs: the product family's default physical state now decides whether a product without its own Physical State is a liquid (and so whether flammable solvents are listed), and a Powder/Solid product classified only as OSHA Combustible Dust counts as classified, so when no ingredient is listed it prints the classified-but-no-ingredients note instead of the no-hazardous-ingredients note. Operator-only warnings appear in the preview Warnings box and are never printed. A published sheet keeps a frozen copy of this section until a new version is published.

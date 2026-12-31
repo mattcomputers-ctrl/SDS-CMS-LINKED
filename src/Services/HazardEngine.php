@@ -56,9 +56,11 @@ class HazardEngine
      *   GHS Annex I 3.2.3 (Skin Corr/Irrit), 3.3.3 (Eye Dam/Irrit),
      *   3.8.3 (STOT-SE), 3.9.3 (STOT-RE). Sub-threshold Cat 1
      *   contributors count 10× toward Cat 2 (or Cat 2A) classification.
-     *   Closes the gap where products with 1-5 % of Cat 1 skin
-     *   corrosives previously escaped both Cat 1 and Cat 2 classification
-     *   despite being legitimately hazardous per GHS rules.
+     *   (The comment here used to say this caught products with 1-5 % of a
+     *   Cat 1 skin corrosive. It never did: up to v1.13 such an ingredient
+     *   was over its own 1 % cut-off and classified the product Category 1
+     *   outright. Appendix A puts it at Category 2 — see HazardLimits and
+     *   applySkinEyeLimits(), owner 2026-12-29.)
      *
      * v1.3c-ate (Phase 3c): acute-toxicity mixture classification via
      *   the GHS Annex I 3.1.3.6 ATE harmonic-mean formula. For each
@@ -444,9 +446,10 @@ class HazardEngine
      * GHS cross-category summation rules (Phase 3b).
      *
      * A handful of hazard classes let sub-threshold Cat 1 contributors
-     * contribute to Cat 2 classification at a 10× weight. This is the
-     * rule that catches "a product with 1-5 % of Cat 1 skin corrosive"
-     * scenarios that would otherwise slip through both Cat 1 and Cat 2.
+     * contribute to Cat 2 classification at a 10× weight. Up to v1.13 a skin
+     * or eye Cat 1 ingredient cleared its own cut-off at 1 %, so for those two
+     * classes this only ever fired below 1 %; with an OSHA set in use they are
+     * handled by applySkinEyeLimits() instead (owner, 2026-12-29).
      *
      *   target_category triggers when
      *     sum over contributors of (weight × concentration) ≥ threshold
@@ -554,6 +557,71 @@ class HazardEngine
         'GHS09' => 1, // Environment
     ];
 
+    /**
+     * From which percentage an ingredient counts (owner, 2026-12-29). Set once
+     * per engine; HazardLimits::before() is every rule and number this class
+     * had up to v1.13, so nothing below changes while that set is in use.
+     */
+    private HazardLimits $limits;
+
+    /** @param ?HazardLimits $limits null = the set in use (HazardLimits::current()). */
+    public function __construct(?HazardLimits $limits = null)
+    {
+        $this->limits = $limits ?? HazardLimits::current();
+    }
+
+    /** Which limits this engine classifies with (the "what would change" report). */
+    public function limits(): HazardLimits
+    {
+        return $this->limits;
+    }
+
+    /**
+     * The limits in one word, for the trace and the result. ENGINE_VERSION
+     * covers the rules in this file; this covers the numbers they use, so a
+     * stored trace says which were in force. Raise ENGINE_VERSION as well when
+     * switching HazardLimits::IN_USE, so published sheets can be told apart.
+     */
+    private function limitsName(): string
+    {
+        return $this->limits->isBefore() ? 'engine-v1.13' : 'osha-appendix-a';
+    }
+
+    /**
+     * The limit of a (class, category) when the ingredients are added together
+     * (HazardLimits), and how a category of a stored row is counted toward it.
+     * Skin and eye are not here: they are added together by
+     * applySkinEyeLimits(). Only used while an OSHA set is in use.
+     */
+    private const LIMIT_KEYS = [
+        GHSHazardClass::SKIN_SENSITIZATION        => ['Cat 1' => 'skin_sens_1', 'Cat 1A' => 'skin_sens_1a', 'Cat 1B' => 'skin_sens_1b'],
+        GHSHazardClass::RESPIRATORY_SENSITIZATION => ['Cat 1' => 'resp_sens_1', 'Cat 1A' => 'resp_sens_1a', 'Cat 1B' => 'resp_sens_1b'],
+        GHSHazardClass::CARCINOGENICITY           => ['Cat 1' => 'carc_1', 'Cat 1A' => 'carc_1', 'Cat 1B' => 'carc_1', 'Cat 2' => 'carc_2'],
+        GHSHazardClass::GERM_CELL_MUTAGENICITY    => ['Cat 1' => 'muta_1', 'Cat 2' => 'muta_2'],
+        GHSHazardClass::REPRODUCTIVE_TOXICITY     => ['Cat 1' => 'repr_1', 'Cat 2' => 'repr_2', 'Lactation' => 'lact'],
+        GHSHazardClass::STOT_SINGLE               => ['Cat 1' => 'stot_se_1', 'Cat 2' => 'stot_se_2', 'Cat 3' => 'stot_se_3'],
+        GHSHazardClass::STOT_REPEATED             => ['Cat 1' => 'stot_re_1', 'Cat 2' => 'stot_re_2'],
+        GHSHazardClass::ASPIRATION_HAZARD         => ['Cat 1' => 'asp_1'],
+    ];
+
+    /**
+     * Categories that are a separate effect, not a milder band of the same one:
+     * a more severe line of the class does not cover them, so they are never
+     * suppressed. Organ damage Category 3 is irritated airways or drowsiness
+     * (A.8.3.4.5, evaluated separately), and "effects on or via lactation" is
+     * its own line of Table A.7.1.
+     */
+    private const ENDPOINT_CATEGORIES = [
+        GHSHazardClass::STOT_SINGLE           => ['Cat 3' => true],
+        GHSHazardClass::REPRODUCTIVE_TOXICITY => ['Lactation' => true],
+    ];
+
+    /** Skin and eye, added together (applySkinEyeLimits()): class => prefix of its limit keys. */
+    private const SKIN_EYE = [
+        GHSHazardClass::SKIN_CORROSION_IRRITATION => 'skin',
+        GHSHazardClass::EYE_DAMAGE_IRRITATION     => 'eye',
+    ];
+
     private array $trace = [];
 
     /**
@@ -591,6 +659,15 @@ class HazardEngine
      * classifies the mixture per-route.
      */
     private array $ateBuffer = [];
+
+    /**
+     * Owner, 2026-12-29: CAS fed to the acute-toxicity calculation while an
+     * OSHA set is in use. They no longer classify the product by themselves,
+     * so nothing else would mark them, and Section 3 would lose the ingredient.
+     *
+     * @var array<string,true>
+     */
+    private array $acuteDisclosure = [];
 
     /**
      * Per-classify() acute-toxicity mixture RESULTS (audit #20), one entry
@@ -738,6 +815,7 @@ class HazardEngine
         $this->trace = [];
         $this->summationBuffer = [];
         $this->ateBuffer = [];
+        $this->acuteDisclosure = [];
         $this->ateResults = [];
         $this->aquaticBuffer = [];
         $this->aquaticBasis = ['summation_codes' => [], 'override_mode' => null, 'override_codes' => []];
@@ -831,7 +909,7 @@ class HazardEngine
             // (#15; Formula stamps it on each JSON as _contribution_pct).
             if (!empty($component['manual_hazard_json']) && is_array($component['manual_hazard_json'])) {
                 $hasHazards = false;
-                foreach ($component['manual_hazard_json'] as $detJson) {
+                foreach ($component['manual_hazard_json'] as $detIndex => $detJson) {
                     if (!is_array($detJson) || empty($detJson)) {
                         continue;
                     }
@@ -841,7 +919,10 @@ class HazardEngine
                         $name,
                         100.0,
                         'manual (trade secret)',
-                        self::tradeSecretContributionPct($detJson, $component)
+                        self::tradeSecretContributionPct($detJson, $component),
+                        // Each trade-secret raw material is its own ingredient,
+                        // although they all share the CAS 'TRADE_SECRET'.
+                        'TRADE_SECRET#' . $detIndex
                     );
 
                     if (empty($parsed['h_statements']) && empty($parsed['hazard_classes'])) {
@@ -1012,14 +1093,14 @@ class HazardEngine
                 }
 
                 // Check against GHS concentration cutoffs
-                $cutoff = $this->getCutoff($canonical ?? '', $categoryCanon);
+                $cutoff = $this->getCutoff($canonical ?? '', $categoryCanon, (string) $cas, (string) $name);
 
                 // Feed the summation buffer regardless of whether this
                 // component individually triggers — a sub-threshold entry
                 // still counts toward the mixture-level summation check.
                 $this->addToSummationBuffer(
                     $canonical, $categoryCanon ?? '', $cas, $name, $conc,
-                    'hazard_classification', $conc >= $cutoff
+                    'hazard_classification', $conc >= $cutoff, null, $category, self::rowHCodes($hc)
                 );
 
                 // Phase 3c: feed the ATE buffer for acute-toxicity routes.
@@ -1034,6 +1115,11 @@ class HazardEngine
                         $explicitAte['value'], $explicitAte['source'],
                         'hazard_classification'
                     );
+                    // Appendix A works poisoning out from the whole formula, so
+                    // this ingredient no longer classifies the product on its
+                    // own. It is still a hazardous chemical in the product, and
+                    // App. D 3(b) has it named in Section 3, which reads this
+                    // list (Section 3 applies its own 0.1 % rule).
                 }
 
                 // Phase 4: feed the aquatic buffer with M-factor context.
@@ -1116,10 +1202,16 @@ class HazardEngine
                     $this->traceStep('below_cutoff', "CAS {$cas} below cutoff for {$className} {$category}", [
                         'cas' => $cas, 'class' => $className, 'category' => $category,
                         'canonical' => $canonical, 'category_canonical' => $categoryCanon,
-                        'concentration' => $conc, 'cutoff' => $cutoff,
+                        'concentration' => $conc, 'cutoff' => self::traceCutoff($cutoff),
                     ]);
                 }
             }
+        }
+
+        // Ingredients the acute-toxicity calculation was fed: still named in
+        // Section 3 even when the calculation classifies nothing (see $acuteDisclosure).
+        foreach ($this->acuteDisclosure as $acuteCas => $_) {
+            $hazardousCas[(string) $acuteCas] = true;
         }
 
         // Phase 3: apply GHS summation rules before precedence / consolidation.
@@ -1219,12 +1311,22 @@ class HazardEngine
                 // #40: pick the entry by its display category too, so STOT SE
                 // 'Category 3 (Narcotic Effects)' shows H336, not RI's H335.
                 $entry = HazardRowNormalizer::entryFor($hcCanonical, $hcCategory, (string) ($hcRef['category'] ?? ''));
-                $hcRef['h_codes'] = $entry['h_codes'] ?? [];
+                // A category the tables do not list keeps the codes it was
+                // stamped with (fireMixtureClass borrows them from the class's
+                // most severe line), instead of losing them here.
+                $hcRef['h_codes'] = $entry['h_codes'] ?? ($hcRef['h_codes'] ?? []);
             } else {
                 $hcRef['h_codes'] = [];
             }
         }
         unset($hcRef);
+
+        // Owner, 2026-12-29: one skin code and one eye code. After the class
+        // lines are settled above, so a line is never left with a statement the
+        // sheet no longer prints.
+        if (!$this->limits->isBefore()) {
+            $this->dropLessSevereSkinEyeCodes($allHStmts, $allHClasses);
+        }
 
         // #39: P281 was withdrawn in GHS Rev. 6 (merged into P280). PubChem
         // lists, CPDs, trade-secret JSON and the FG override can still carry
@@ -1245,6 +1347,7 @@ class HazardEngine
         $ppeRecommendations = self::derivePPE($hStatements, $pStatements);
 
         $this->traceStep('complete', 'Hazard classification complete', [
+            'limits'             => $this->limitsName(),
             'hazard_class_count' => count($allHClasses),
             'h_statement_count'  => count($hStatements),
             'pictogram_count'    => count($finalPictograms),
@@ -1292,6 +1395,9 @@ class HazardEngine
             // Per-route ATE summation results (audit #20) — see $ateResults.
             'ate_results'         => $this->ateResults,
             'flammability'        => $this->flammability, // Q3: read by SDS Sections 13 / 14
+            // Which percentage limits classified this product (HazardLimits).
+            // Never printed; the trace and the "what would change" report read it.
+            'limits'              => $this->limitsName(),
             // Q3: disclosed CAS (>= 1 %) whose own data carries a Flammable
             // Liquids class (CAS => conc); read by the generator's
             // missing-raw-material-flash-point warning. Never classifies.
@@ -1454,8 +1560,14 @@ class HazardEngine
      * @param string      $canonical  GHSHazardClass::* code (or '' / unknown)
      * @param string|null $category   Canonicalised category ('Cat 1', 'Cat 2A', …)
      */
-    private function getCutoff(string $canonical, ?string $category): float
+    private function getCutoff(string $canonical, ?string $category, string $cas = '', string $name = ''): float
     {
+        if (!$this->limits->isBefore()) {
+            // Appendix A: an ingredient of a class that is only ever calculated
+            // from the whole formula (acute toxicity) gives INF, so nothing
+            // triggers on it alone.
+            return $this->limits->cutoff($canonical, $category, $this->limits->rule($cas, $name));
+        }
         if ($canonical === '' || !isset(self::HEALTH_CUTOFFS[$canonical])) {
             // Physical / environmental / unknown canonical codes → 1% default.
             // Preserves the pre-Phase-1 "Flammable and anything else lands at 1%"
@@ -1480,8 +1592,11 @@ class HazardEngine
      * else the class's highest cut-off applies ("Acute Tox. 5": 1 %), not
      * getCutoff()'s lowest. No category: getCutoff() as for the class.
      */
-    private function freeTextCutoff(string $canonical, string $category): float
+    private function freeTextCutoff(string $canonical, string $category, string $cas = '', string $name = ''): float
     {
+        if (!$this->limits->isBefore()) {
+            return $this->limits->cutoff($canonical, $category !== '' ? $category : null, $this->limits->rule($cas, $name));
+        }
         $table = self::HEALTH_CUTOFFS[$canonical] ?? null;
         if ($category === '' || $table === null || isset($table[$category])) {
             return $this->getCutoff($canonical, $category !== '' ? $category : null);
@@ -1536,13 +1651,15 @@ class HazardEngine
         string $category,
         float $mFactor,
         string $mFactorSource,
-        string $source
+        string $source,
+        ?string $contributorKey = null
     ): void {
         if (!isset(self::AQUATIC_SUMMATION_RULES[$route])) {
             return;
         }
         $this->aquaticBuffer[$route][] = [
             'cas'             => $cas,
+            'key'             => $contributorKey ?? $cas,
             'name'            => $name,
             'conc'            => $conc,
             'category'        => $category,
@@ -1708,13 +1825,22 @@ class HazardEngine
         string $category,
         ?float $ate,
         string $ateSource,
-        string $source
+        string $source,
+        ?string $contributorKey = null
     ): void {
         if (!isset(self::ATE_CATEGORY_RANGES[$route])) {
             return;
         }
+        // Appendix A works poisoning out from the whole formula, so this
+        // ingredient no longer classifies the product on its own. It is still a
+        // hazardous chemical in the product, and App. D 3(b) has it named in
+        // Section 3, which reads hazardous_cas (and applies its own 0.1 % rule).
+        if (!$this->limits->isBefore()) {
+            $this->acuteDisclosure[$cas] = true;
+        }
         $this->ateBuffer[$route][] = [
             'cas'        => $cas,
+            'key'        => $contributorKey ?? $cas,
             'name'       => $name,
             'conc'       => $conc,
             'category'   => $category,
@@ -1722,6 +1848,30 @@ class HazardEngine
             'ate_source' => $ateSource,
             'source'     => $source,
         ];
+    }
+
+    /**
+     * Appendix A: one contribution per ingredient, whatever number of rows,
+     * sources or old copies it has. $rank gives the sort key of a row (lowest
+     * wins). Only used while an OSHA set is in use.
+     *
+     * @param  list<array>                   $rows
+     * @param  callable(array): list<float|int> $rank
+     * @return list<array>
+     */
+    private static function oneContributionPerIngredient(array $rows, callable $rank): array
+    {
+        $best = [];
+        foreach ($rows as $row) {
+            // Every trade-secret raw material of a formula shares the CAS
+            // 'TRADE_SECRET', so they carry their own key: they are different
+            // ingredients and each one's share counts.
+            $key = (string) ($row['key'] ?? $row['cas'] ?? '');
+            if (!isset($best[$key]) || $rank($row) < $rank($best[$key])) {
+                $best[$key] = $row;
+            }
+        }
+        return array_values($best);
     }
 
     /**
@@ -1737,20 +1887,41 @@ class HazardEngine
         string $name,
         float $conc,
         string $source,
-        bool $triggeredDirectly
+        bool $triggeredDirectly,
+        ?string $contributorKey = null,
+        string $categoryDisplay = '',
+        array $hCodes = []
     ): void {
         if ($canonical === null || $canonical === '') {
             return;
         }
-        if (!isset(self::SUMMATION_RULES[$canonical][$category])) {
-            return;
+        $stored = $category;
+        if ($this->limits->isBefore()) {
+            if (!isset(self::SUMMATION_RULES[$canonical][$category])) {
+                return;
+            }
+        } else {
+            // A sub-category the old tables had no line for ('Skin Corr. 1B')
+            // is counted with its category, so it is no longer left out.
+            $category = $this->limitCategory($canonical, $category);
+            if ($category === '') {
+                return;
+            }
         }
         $this->summationBuffer[$canonical][$category][] = [
             'cas'                => $cas,
+            'key'                => $contributorKey ?? $cas,
             'name'               => $name,
             'conc'               => $conc,
             'source'             => $source,
             'triggered_directly' => $triggeredDirectly,
+            // What the ingredient's own data said, before it was counted
+            // toward a limit: note b of Table A.3.3 needs to know whether every
+            // eye irritant was Category 2B, and A.8.3.4.5 which effect an
+            // organ-damage Category 3 row names.
+            'category_stored'    => $stored,
+            'category_display'   => $categoryDisplay,
+            'own_codes'          => array_values(array_map('strval', $hCodes)),
         ];
     }
 
@@ -1771,6 +1942,10 @@ class HazardEngine
         ?string &$signalWord,
         array &$hazardousCas
     ): void {
+        if (!$this->limits->isBefore()) {
+            $this->applyOshaSummation($allHClasses, $allHStmts, $allPStmts, $allPictograms, $signalWord, $hazardousCas);
+            return;
+        }
         foreach (self::SUMMATION_RULES as $canonical => $categoryThresholds) {
             foreach ($categoryThresholds as $category => $threshold) {
                 $contributors = $this->summationBuffer[$canonical][$category] ?? [];
@@ -1955,6 +2130,499 @@ class HazardEngine
                         continue;
                     }
                     $hazardousCas[$casId] = true;
+                }
+            }
+        }
+    }
+
+    /* ------------------------------------------------------------------
+     *  29 CFR 1910.1200 Appendix A (owner, 2026-12-29; HazardLimits)
+     *
+     *  Only reached while an OSHA set is in use. HazardLimits::before() keeps
+     *  every rule above exactly as it was up to v1.13.
+     * ----------------------------------------------------------------*/
+
+    /**
+     * How a stored category is counted toward a limit, '' when the class is
+     * not added up at all. A sub-category the limit has no line of its own for
+     * counts with its category ('Skin Corr. 1B' as Category 1, 'Eye Irrit. 2B'
+     * as Category 2), which the old tables left out altogether.
+     */
+    private function limitCategory(string $canonical, string $category): string
+    {
+        $cat    = trim($category);
+        $number = preg_match('/^Cat (\d)([A-D]?)$/', $cat, $m) === 1 ? (int) $m[1] : 0;
+        if (isset(self::SKIN_EYE[$canonical])) {
+            return match ($number) {
+                1       => 'Cat 1',
+                2       => $canonical === GHSHazardClass::EYE_DAMAGE_IRRITATION ? 'Cat 2A' : 'Cat 2',
+                default => '',   // Skin Irrit. 3 (H316) is not an OSHA hazard
+            };
+        }
+        $keys = self::LIMIT_KEYS[$canonical] ?? null;
+        if ($keys === null) {
+            return '';
+        }
+        if (isset($keys[$cat])) {
+            return $cat;
+        }
+        if ($number >= 1) {
+            foreach (["Cat {$number}", "Cat {$number}A", "Cat {$number}B"] as $key) {
+                if (isset($keys[$key])) {
+                    return $key;
+                }
+            }
+        }
+        return '';
+    }
+
+    /**
+     * One contribution per ingredient per class: its most severe category, as
+     * Appendix A.3.3 requires ("its concentration is considered only once").
+     * Two rows of one class, and old copies of a source that were never
+     * superseded, can no longer count twice.
+     *
+     * @return array<string, array<string, list<array>>> class => category => contributors
+     */
+    private function dedupedSummationBuffer(): array
+    {
+        $out = [];
+        foreach ($this->summationBuffer as $canonical => $byCategory) {
+            // Inside a category: one row per ingredient, the largest share.
+            // This is what stops old copies of a source counting again.
+            $perCategory = [];
+            foreach ($byCategory as $category => $rows) {
+                foreach ($rows as $row) {
+                    $key = (string) ($row['key'] ?? $row['cas'] ?? '');
+                    if (!isset($perCategory[(string) $category][$key])
+                        || (float) $row['conc'] > (float) $perCategory[(string) $category][$key]['conc']) {
+                        $perCategory[(string) $category][$key] = $row;
+                    }
+                }
+            }
+            // Skin and eyes are bands of one effect, so an ingredient belongs
+            // to one of them: the most severe. Every other class has
+            // categories that are separate effects (organ damage Category 3 is
+            // irritated airways, not a milder Category 1; "effects on
+            // breast-fed children" is its own line), so those all count.
+            if (isset(self::SKIN_EYE[$canonical])) {
+                $severest = [];
+                foreach ($perCategory as $category => $rows) {
+                    foreach ($rows as $key => $row) {
+                        $severity = self::categoryToSeverity((string) $category);
+                        if (!isset($severest[$key]) || $severity < $severest[$key]) {
+                            $severest[$key] = $severity;
+                        }
+                    }
+                }
+                foreach ($perCategory as $category => $rows) {
+                    foreach ($rows as $key => $row) {
+                        if (self::categoryToSeverity((string) $category) > ($severest[$key] ?? PHP_INT_MAX)) {
+                            unset($perCategory[$category][$key]);
+                        }
+                    }
+                }
+            }
+            foreach ($perCategory as $category => $rows) {
+                if ($rows !== []) {
+                    $out[$canonical][(string) $category] = array_values($rows);
+                }
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Stamp a mixture-level classification with the default H/P-codes,
+     * pictograms and signal word of its category, and mark its ingredients as
+     * hazardous (so Section 3 lists them). The body the summation, ATE and
+     * aquatic passes above all repeat.
+     *
+     * @param list<array> $contributors rows carrying at least 'cas'
+     */
+    private function fireMixtureClass(
+        string $canonical,
+        string $category,
+        string $chemical,
+        string $source,
+        ?float $amount,
+        ?float $limit,
+        array $contributors,
+        array &$allHClasses,
+        array &$allHStmts,
+        array &$allPStmts,
+        array &$allPictograms,
+        ?string &$signalWord,
+        array &$hazardousCas,
+        string $categoryDisplay = ''
+    ): void {
+        $defaults = $this->getDefaultsForClassCategory($canonical, $category);
+        if ($categoryDisplay !== '') {
+            $entry = HazardRowNormalizer::entryFor($canonical, $category, $categoryDisplay);
+            if ($entry !== null) {
+                $defaults = [
+                    'h_codes' => $entry['h_codes'] ?? [], 'p_codes' => $entry['p_codes'] ?? [],
+                    'pictograms' => $entry['pictograms'] ?? [], 'signal_word' => $entry['signal_word'] ?? null,
+                    'category_display' => $entry['category'] ?? $category,
+                ];
+            }
+        }
+        if (($defaults['h_codes'] ?? []) === []) {
+            // The tables have no line for this exact category (an ingredient
+            // marked "Carcinogenicity Category 1", where they only list 1A and
+            // 1B). The category stands as it was determined — the sheet must
+            // not claim a sub-category nobody said — but the statement,
+            // pictogram and signal word come from the most severe line the
+            // class does have, so the hazard is never printed without them.
+            $fallback = $this->mostSevereDefaults($canonical);
+            if ($fallback !== null) {
+                $this->traceStep('category_defaults_borrowed', "No {$canonical} {$category} in the GHS tables; its statement comes from {$fallback['category_display']}", [
+                    'canonical' => $canonical, 'category' => $category, 'from' => $fallback['category_display'],
+                ]);
+                $defaults = ['h_codes' => $fallback['h_codes'], 'p_codes' => $fallback['p_codes'],
+                             'pictograms' => $fallback['pictograms'], 'signal_word' => $fallback['signal_word'],
+                             'category_display' => $category];
+            }
+        }
+
+        $allHClasses[] = [
+            'class'              => GHSHazardClass::displayName($canonical),
+            'category'           => $defaults['category_display'] ?? $category,
+            'canonical'          => $canonical,
+            'category_canonical' => $category,
+            'cas'                => 'MIXTURE',
+            'chemical'           => $chemical,
+            'concentration_pct'  => $amount,
+            'cutoff_pct'         => $limit,
+            'source'             => $source,
+            'h_codes'            => array_values($defaults['h_codes'] ?? []),
+            'contributors'       => array_values(array_unique(array_filter(
+                array_map(static fn (array $c): string => (string) ($c['cas'] ?? ''), $contributors),
+                static fn (string $cas): bool => $cas !== '' && $cas !== 'TRADE_SECRET'
+            ))),
+        ];
+
+        foreach ($defaults['h_codes'] as $hCode) {
+            $allHStmts[$hCode] = $allHStmts[$hCode] ?? ['code' => $hCode, 'text' => ''];
+        }
+        foreach ($defaults['p_codes'] as $pCode) {
+            $allPStmts[$pCode] = $allPStmts[$pCode] ?? ['code' => $pCode, 'text' => ''];
+        }
+        foreach ($defaults['pictograms'] as $pictogram) {
+            $allPictograms[$pictogram] = true;
+        }
+        if ($defaults['signal_word'] !== null
+            && (self::SIGNAL_HIERARCHY[$defaults['signal_word']] ?? 0) > (self::SIGNAL_HIERARCHY[$signalWord ?? ''] ?? 0)) {
+            $signalWord = $defaults['signal_word'];
+        }
+        foreach ($allHClasses[count($allHClasses) - 1]['contributors'] as $contributor) {
+            $hazardousCas[$contributor] = true;
+        }
+    }
+
+    /**
+     * The most severe line a class has in the GHS tables, for a category the
+     * tables do not list. Null when the class has none at all.
+     */
+    private function mostSevereDefaults(string $canonical): ?array
+    {
+        $best = null;
+        foreach (GHSHazardData::HAZARD_CLASSIFICATIONS as $entry) {
+            if (HazardClassAliases::normalize((string) ($entry['class'] ?? '')) !== $canonical
+                || ($entry['h_codes'] ?? []) === []) {
+                continue;
+            }
+            $severity = self::categoryToSeverity((string) ($entry['category'] ?? ''));
+            if ($best === null || $severity < $best['severity']) {
+                $best = [
+                    'severity' => $severity,
+                    'h_codes' => $entry['h_codes'] ?? [], 'p_codes' => $entry['p_codes'] ?? [],
+                    'pictograms' => $entry['pictograms'] ?? [], 'signal_word' => $entry['signal_word'] ?? null,
+                    'category_display' => (string) ($entry['category'] ?? ''),
+                ];
+            }
+        }
+        return $best;
+    }
+
+    /** The H-codes a stored row carries, however they were written. @return list<string> */
+    private static function rowHCodes(array $row): array
+    {
+        $list = json_decode((string) ($row['h_statements_json'] ?? '[]'), true);
+        $out  = [];
+        foreach (is_array($list) ? $list : [] as $code) {
+            $code = is_array($code) ? (string) ($code['code'] ?? '') : (string) $code;
+            if (trim($code) !== '') {
+                $out[] = trim($code);
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Contributors of one category grouped by the effect they name, where a
+     * category covers more than one (organ damage Category 3: irritated
+     * airways and drowsiness). One group, keyed '', for every other category.
+     *
+     * @param  list<array> $contributors
+     * @return array<string, list<array>> the category as the ingredient named it => its contributors
+     */
+    private function byEffect(string $canonical, string $category, array $contributors): array
+    {
+        if (count(HazardRowNormalizer::entriesFor($canonical, $category)) < 2) {
+            return ['' => $contributors];
+        }
+        $groups = [];
+        foreach ($contributors as $contributor) {
+            // The ingredient's own statement says which effect it is (H335
+            // irritated airways, H336 drowsiness); its category wording is only
+            // a fallback, since a source may write it any way it likes.
+            $display = (string) ($contributor['category_display'] ?? '');
+            $entry   = HazardRowNormalizer::entryFor($canonical, $category, $display, (array) ($contributor['own_codes'] ?? []));
+            $groups[(string) ($entry['category'] ?? $display)][] = $contributor;
+        }
+        return $groups;
+    }
+
+    /**
+     * Appendix A: add the ingredients of each class together, each counted
+     * once, against the limits in use. Skin and eye go through
+     * applySkinEyeLimits() (they are added together across the two classes);
+     * acute toxicity through the ATE calculation; aquatic through its own
+     * weighted sum.
+     */
+    private function applyOshaSummation(
+        array &$allHClasses,
+        array &$allHStmts,
+        array &$allPStmts,
+        array &$allPictograms,
+        ?string &$signalWord,
+        array &$hazardousCas
+    ): void {
+        $buffer = $this->dedupedSummationBuffer();
+
+        foreach (self::LIMIT_KEYS as $canonical => $categoryKeys) {
+            foreach ($categoryKeys as $category => $limitKey) {
+                $contributors = $buffer[$canonical][$category] ?? [];
+                $limit        = $this->limits->get($limitKey);
+                if ($contributors === [] || $limit === null) {
+                    continue;
+                }
+                if ($this->alreadyClassified($allHClasses, $canonical, $category)
+                    || (empty(self::ENDPOINT_CATEGORIES[$canonical][$category])
+                        && $this->moreSevereAlreadyClassified($allHClasses, $canonical, $category))) {
+                    continue;
+                }
+                // A.8.3.4.5: irritated airways and drowsiness are worked out
+                // separately, although both are Category 3. Each effect's
+                // ingredients are added up against the 20 % on their own.
+                foreach ($this->byEffect($canonical, $category, $contributors) as $display => $group) {
+                    $sum = 0.0;
+                    foreach ($group as $contributor) {
+                        $sum += (float) $contributor['conc'];
+                    }
+                    if ($sum < $limit) {
+                        continue;
+                    }
+                    $this->traceStep('summation_triggered', "Summation rule fired for {$canonical} {$category}", [
+                        'canonical' => $canonical, 'category' => $category, 'effect' => $display, 'sum_pct' => $sum,
+                        'threshold_pct' => $limit, 'limit' => $limitKey,
+                        'contributors' => array_map(static fn (array $c): array => [
+                            'cas' => $c['cas'], 'conc' => $c['conc'], 'source' => $c['source'],
+                            'triggered_directly' => $c['triggered_directly'],
+                        ], $group),
+                    ]);
+                    $this->fireMixtureClass(
+                        $canonical, $category, 'Multiple components (summation)', 'summation', $sum, $limit, $group,
+                        $allHClasses, $allHStmts, $allPStmts, $allPictograms, $signalWord, $hazardousCas,
+                        (string) $display
+                    );
+                }
+            }
+        }
+
+        // Organ damage: a Category 1 ingredient below its own limit still
+        // counts ten times toward Category 2 (GHS Annex I 3.8.3.4.5 /
+        // 3.9.3.4.5). The 10 % of that rule is not a limit of its own.
+        foreach (self::CROSS_CATEGORY_SUMMATION_RULES as $canonical => $targetCategories) {
+            if (isset(self::SKIN_EYE[$canonical])) {
+                continue;   // applySkinEyeLimits()
+            }
+            foreach ($targetCategories as $targetCategory => $rule) {
+                if ($this->alreadyClassified($allHClasses, $canonical, $targetCategory)
+                    || $this->moreSevereAlreadyClassified($allHClasses, $canonical, $targetCategory)) {
+                    continue;
+                }
+                // One contribution per ingredient here too: an ingredient
+                // whose data has it in two categories must not count at both
+                // weights (10 x its share AND 1 x its share).
+                $best = [];
+                foreach ($rule['contributors'] as $spec) {
+                    foreach ($buffer[$canonical][$spec['category']] ?? [] as $contributor) {
+                        $key      = (string) ($contributor['key'] ?? $contributor['cas'] ?? '');
+                        $severity = self::categoryToSeverity((string) $spec['category']);
+                        if (!isset($best[$key]) || $severity < $best[$key]['severity']) {
+                            $best[$key] = ['severity' => $severity, 'weight' => (float) $spec['weight'], 'row' => $contributor];
+                        }
+                    }
+                }
+                $weighted = 0.0;
+                $rows     = [];
+                foreach ($best as $entry) {
+                    $weighted += (float) $entry['row']['conc'] * $entry['weight'];
+                    $rows[]    = $entry['row'];
+                }
+                if ($rows === [] || $weighted < (float) $rule['threshold']) {
+                    continue;
+                }
+                $this->traceStep('cross_category_summation_triggered',
+                    "Cross-category summation fired for {$canonical} -> {$targetCategory}",
+                    ['canonical' => $canonical, 'target_category' => $targetCategory,
+                     'weighted_sum' => $weighted, 'threshold' => $rule['threshold']]);
+                $this->fireMixtureClass(
+                    $canonical, $targetCategory, 'Multiple components (cross-category summation)', 'cross_category_summation',
+                    $weighted, (float) $rule['threshold'], $rows,
+                    $allHClasses, $allHStmts, $allPStmts, $allPictograms, $signalWord, $hazardousCas
+                );
+            }
+        }
+
+        $this->applySkinEyeLimits($buffer, $allHClasses, $allHStmts, $allPStmts, $allPictograms, $signalWord, $hazardousCas);
+    }
+
+    /**
+     * Skin and eyes, Tables A.2.3 and A.3.3. The two classes are decided
+     * together because an ingredient that burns the skin counts for the eyes
+     * as well, and each ingredient counts only once:
+     *
+     *   skin: corrosives >= 5 %            -> burns skin (H314)
+     *         corrosives >= 1 % but < 5 %  -> irritates skin (H315)
+     *         irritants >= 10 %, or 10 x corrosives + irritants >= 10 %  -> H315
+     *   eyes: (corrosives + eye-damaging) >= 3 %           -> damages eyes (H318)
+     *         the same >= 1 % but < 3 %                    -> irritates eyes (H319)
+     *         eye irritants >= 10 %, or 10 x the above + eye irritants >= 10 % -> H319
+     *
+     * An ingredient at or above its own limit has already been classified by
+     * the main loop (a Strict one from 1 %, Table A.2.4 / A.3.4), and
+     * alreadyClassified() keeps that entry.
+     *
+     * @param array<string, array<string, list<array>>> $buffer dedupedSummationBuffer()
+     */
+    private function applySkinEyeLimits(
+        array $buffer,
+        array &$allHClasses,
+        array &$allHStmts,
+        array &$allPStmts,
+        array &$allPictograms,
+        ?string &$signalWord,
+        array &$hazardousCas
+    ): void {
+        $skin = GHSHazardClass::SKIN_CORROSION_IRRITATION;
+        $eye  = GHSHazardClass::EYE_DAMAGE_IRRITATION;
+        $sum  = static function (array $rows): float {
+            $total = 0.0;
+            foreach ($rows as $row) {
+                $total += (float) $row['conc'];
+            }
+            return $total;
+        };
+
+        $skinSevere = $buffer[$skin]['Cat 1'] ?? [];
+        $skinMild   = $buffer[$skin]['Cat 2'] ?? [];
+        // Each ingredient once: an ingredient that burns the skin AND damages
+        // the eyes is counted on the eye line only once (note a of Table A.3.3).
+        $eyeSevere  = $skinSevere;
+        $counted    = [];
+        $keyOf      = static fn (array $row): string => (string) ($row['key'] ?? $row['cas'] ?? '');
+        foreach ($skinSevere as $row) {
+            $counted[$keyOf($row)] = true;
+        }
+        foreach ($buffer[$eye]['Cat 1'] ?? [] as $row) {
+            if (!isset($counted[$keyOf($row)])) {
+                $eyeSevere[] = $row;
+                $counted[$keyOf($row)] = true;
+            }
+        }
+        $eyeMild = [];
+        foreach ($buffer[$eye]['Cat 2A'] ?? [] as $row) {
+            if (!isset($counted[$keyOf($row)])) {
+                $eyeMild[] = $row;
+            }
+        }
+
+        foreach ([
+            [$skin, 'skin', 'Cat 1', 'Cat 2',  $skinSevere, $skinMild],
+            [$eye,  'eye',  'Cat 1', 'Cat 2A', $eyeSevere,  $eyeMild],
+        ] as [$canonical, $prefix, $severeCategory, $mildCategory, $severeRows, $mildRows]) {
+            if ($severeRows === [] && $mildRows === []) {
+                continue;
+            }
+            $severe   = $sum($severeRows);
+            $mild     = $sum($mildRows);
+            $severeAt = (float) $this->limits->get($prefix . '_1');
+            $mildAt   = (float) $this->limits->get($prefix . '_2');
+            $lowAt    = (float) $this->limits->get($prefix . '_1_low');
+
+            [$category, $amount, $limit, $rows] = match (true) {
+                $severe >= $severeAt              => [$severeCategory, $severe, $severeAt, $severeRows],
+                $severe >= $lowAt                 => [$mildCategory, $severe, $lowAt, $severeRows],
+                $mild >= $mildAt                  => [$mildCategory, $mild, $mildAt, $mildRows],
+                10.0 * $severe + $mild >= $mildAt => [$mildCategory, 10.0 * $severe + $mild, $mildAt, array_merge($severeRows, $mildRows)],
+                default                           => [null, 0.0, 0.0, []],
+            };
+            // Note b of Table A.3.3: where every eye irritant that counts is
+            // Category 2B, the product is 2B ("causes eye irritation", H320),
+            // not 2A ("causes serious eye irritation", H319).
+            if ($category === $mildCategory && $canonical === $eye && $rows !== []
+                && array_filter($rows, static fn (array $r): bool => (string) ($r['category_stored'] ?? '') !== 'Cat 2B') === []) {
+                $category = 'Cat 2B';
+            }
+            if ($category === null
+                || $this->alreadyClassified($allHClasses, $canonical, $category)
+                || $this->moreSevereAlreadyClassified($allHClasses, $canonical, $category)) {
+                continue;
+            }
+            $this->traceStep('skin_eye_summation_triggered', "Skin / eye summation fired for {$canonical} {$category}", [
+                'canonical' => $canonical, 'category' => $category,
+                'severe_pct' => $severe, 'mild_pct' => $mild, 'amount' => $amount, 'threshold_pct' => $limit,
+                'contributors' => array_map(static fn (array $c): array => [
+                    'cas' => $c['cas'], 'conc' => $c['conc'], 'source' => $c['source'],
+                ], $rows),
+            ]);
+            $this->fireMixtureClass(
+                $canonical, $category, 'Multiple components (summation)', 'summation', $amount, $limit, $rows,
+                $allHClasses, $allHStmts, $allPStmts, $allPictograms, $signalWord, $hazardousCas
+            );
+        }
+    }
+
+    /**
+     * One skin code and one eye code: a product that burns the skin does not
+     * also print "causes skin irritation", and one that damages the eyes does
+     * not also print "causes eye irritation". consolidateHazardClasses() keeps
+     * one category per class; the statements must agree with it.
+     */
+    private function dropLessSevereSkinEyeCodes(array &$allHStmts, array $hazardClasses): void
+    {
+        // What the product's own class lines say, so a line is never left
+        // naming a statement that was taken away (its H314 may have come from
+        // somewhere else, e.g. an operator's override).
+        $lineCodes = [];
+        foreach ($hazardClasses as $class) {
+            foreach ((array) ($class['h_codes'] ?? []) as $code) {
+                $lineCodes[strtoupper((string) $code)] = true;
+            }
+        }
+        foreach (['H314' => ['H315', 'H316'], 'H318' => ['H319', 'H320']] as $severe => $milder) {
+            if (!isset($allHStmts[$severe]) || !isset($lineCodes[$severe])) {
+                continue;
+            }
+            foreach ($milder as $code) {
+                if (isset($allHStmts[$code])) {
+                    unset($allHStmts[$code]);
+                    $this->traceStep('less_severe_skin_eye_code_dropped', "{$code} dropped: the product already prints {$severe}", [
+                        'kept' => $severe, 'dropped' => $code,
+                    ]);
                 }
             }
         }
@@ -2286,6 +2954,13 @@ class HazardEngine
             if (empty($contributors)) {
                 continue;
             }
+            if (!$this->limits->isBefore()) {
+                $contributors = self::oneContributionPerIngredient(
+                    $contributors,
+                    // The most severe category, then the largest M-factor, then the largest share.
+                    static fn (array $r): array => [self::categoryToSeverity((string) $r['category']), -(float) $r['m_factor'], -(float) $r['conc']]
+                );
+            }
 
             foreach ($targetCategories as $targetCategory => $rule) {
                 if ($this->moreSevereAlreadyClassified($allHClasses, $canonical, $targetCategory)) {
@@ -2319,7 +2994,9 @@ class HazardEngine
                     }
                 }
 
-                if ($weightedSum < $rule['threshold']) {
+                // The 25 % of GHS 4.1.3.5.5; the weights (10x, 100x) are the rule's own.
+                $threshold = $this->limits->isBefore() ? (float) $rule['threshold'] : (float) $this->limits->get('aquatic');
+                if ($weightedSum < $threshold) {
                     continue;
                 }
 
@@ -2328,7 +3005,7 @@ class HazardEngine
                     'canonical'       => $canonical,
                     'target_category' => $targetCategory,
                     'weighted_sum'    => $weightedSum,
-                    'threshold'       => $rule['threshold'],
+                    'threshold'       => $threshold,
                     'contributors'    => $usedRows,
                 ]);
 
@@ -2345,7 +3022,7 @@ class HazardEngine
                     'cas'                => 'MIXTURE',
                     'chemical'           => 'Multiple components (aquatic summation)',
                     'concentration_pct'  => $weightedSum,
-                    'cutoff_pct'         => $rule['threshold'],
+                    'cutoff_pct'         => $threshold,
                     'source'             => 'aquatic_summation',
                     'h_codes'            => array_values($defaults['h_codes'] ?? []),
                     'contributors'       => array_values(array_unique(array_filter(
@@ -2415,6 +3092,15 @@ class HazardEngine
             $contributors = $this->ateBuffer[$route] ?? [];
             if ($canonical === null || empty($contributors)) {
                 continue;
+            }
+            if (!$this->limits->isBefore()) {
+                $contributors = self::oneContributionPerIngredient(
+                    $contributors,
+                    // The most severe category first (a milder row of the same
+                    // ingredient must never set the calculation), then a
+                    // measured value over a category default, then the largest share.
+                    static fn (array $r): array => [self::categoryToSeverity((string) $r['category']), $r['ate'] === null ? 1 : 0, -(float) $r['conc']]
+                );
             }
 
             // Resolve any null ATEs via category defaults; compute
@@ -3362,7 +4048,7 @@ class HazardEngine
      * @param float|null $bufferConc #15: concentration for the ATE / aquatic buffers (trade secrets: the RM's real share while $conc = 100 bypasses the cut-offs); null = $conc
      * @return array  Same shape as applyCASDetermination() return value
      */
-    private function parseDeterminationStructure(array $det, string $cas, string $name, float $conc, string $source, ?float $bufferConc = null): array
+    private function parseDeterminationStructure(array $det, string $cas, string $name, float $conc, string $source, ?float $bufferConc = null, ?string $contributorKey = null): array
     {
         // Parse H-statements
         $hStmts = [];
@@ -3400,6 +4086,12 @@ class HazardEngine
         // is suppressed — see below.
         $anyTriggered = false;
         $bufferConc    = $bufferConc ?? $conc;
+        // A trade-secret declaration applies whatever the dilution, so $conc is
+        // 100 and its own class triggers; but what it adds to a TOTAL has to be
+        // its real share of the product, or a 0.5 % ingredient would fill a
+        // 3 % limit on its own. (The old limits never added these up: the class
+        // had already triggered, so the total was skipped.)
+        $sumConc       = $this->limits->isBefore() ? $conc : $bufferConc;
         // #15: one determination feeds each ATE route once, at its most severe
         // declared category (an H300-derived JSON selects Oral Cat 1 AND Cat 2).
         $ateCandidates = [];
@@ -3425,14 +4117,14 @@ class HazardEngine
                     $flSkipped = true;
                     continue;
                 }
-                $cutoff        = $this->getCutoff($canonical ?? '', $categoryCanon);
+                $cutoff        = $this->getCutoff($canonical ?? '', $categoryCanon, (string) $cas, (string) $name);
 
                 // Feed the summation buffer for every CPD-declared
                 // (class, category), triggered or not. The buffer is
                 // consulted by applySummationRules after the main loop.
                 $this->addToSummationBuffer(
-                    $canonical, $categoryCanon, $cas, $name, $conc,
-                    $source, $conc >= $cutoff
+                    $canonical, $categoryCanon, $cas, $name, $sumConc,
+                    $source, $conc >= $cutoff, $contributorKey, (string) ($entry['category'] ?? ''), (array) ($entry['h_codes'] ?? [])
                 );
 
                 // Phase 3c: feed the ATE buffer for acute-toxicity routes.
@@ -3455,7 +4147,7 @@ class HazardEngine
                     $this->addToAquaticBuffer(
                         $aquaticRoute, $cas, $name, $bufferConc, $categoryCanon,
                         $mFactor['value'], $mFactor['source'],
-                        $source
+                        $source, $contributorKey
                     );
                     // Aquatic classification is summation-only per GHS 4.1.3.
                     // Don't let the CPD's aquatic entries trigger a
@@ -3474,7 +4166,7 @@ class HazardEngine
                     $this->traceStep('cpd_below_cutoff', "CPD {$cas} {$entry['class']} {$entry['category']} below cutoff", [
                         'cas' => $cas, 'class' => $entry['class'], 'category' => $entry['category'],
                         'canonical' => $canonical, 'category_canonical' => $categoryCanon,
-                        'concentration' => $conc, 'cutoff' => $cutoff, 'source' => $source,
+                        'concentration' => $conc, 'cutoff' => self::traceCutoff($cutoff), 'source' => $source,
                     ]);
                     continue;
                 }
@@ -3497,7 +4189,7 @@ class HazardEngine
                 $this->addToAteBuffer(
                     $ateRoute, $cas, $name, $bufferConc, $ateCategory,
                     $explicitAte['value'], $explicitAte['source'],
-                    $source
+                    $source, $contributorKey
                 );
             }
         } else {
@@ -3530,8 +4222,8 @@ class HazardEngine
                     $read = null;
                 }
                 $cutoff = $read !== null
-                    ? $this->freeTextCutoff($read['canonical'], $read['category'])
-                    : $this->getCutoff($canonical ?? '', null);
+                    ? $this->freeTextCutoff($read['canonical'], $read['category'], (string) $cas, (string) $name)
+                    : $this->getCutoff($canonical ?? '', null, (string) $cas, (string) $name);
 
                 // Free-text entries have no category, so they don't land in
                 // SUMMATION_RULES (which is keyed by specific categories).
@@ -3543,14 +4235,28 @@ class HazardEngine
                 if ($read !== null) {
                     if ($conc < $cutoff) {
                         $this->addToSummationBuffer(
-                            $read['canonical'], self::freeTextSummationCategory($read['canonical'], $read['category']),
-                            $cas, $name, $conc, $source, false
+                            $read['canonical'],
+                            $this->limits->isBefore()
+                                ? self::freeTextSummationCategory($read['canonical'], $read['category'])
+                                : $read['category'],   // limitCategory() counts it with its category
+                            $cas, $name, $sumConc, $source, false, $contributorKey
+                        );
+                    }
+                    // Poisoning written as free text ("Acute Tox. 4") is worked
+                    // out from the whole formula like any other, or it would be
+                    // dropped by the limits above and never counted at all.
+                    $ftRoute = $this->limits->isBefore() ? null : $this->canonicalToAteRoute($read['canonical'], $det);
+                    if ($ftRoute !== null && $read['category'] !== '') {
+                        $explicitAte = $this->resolveExplicitAte($det, $ftRoute, 'cpd');
+                        $this->addToAteBuffer(
+                            $ftRoute, $cas, $name, $bufferConc, $read['category'],
+                            $explicitAte['value'], $explicitAte['source'], $source, $contributorKey
                         );
                     }
                 } else {
                     $this->addToSummationBuffer(
-                        $canonical, '', $cas, $name, $conc,
-                        $source, $conc >= $cutoff
+                        $canonical, '', $cas, $name, $sumConc,
+                        $source, $conc >= $cutoff, $contributorKey
                     );
                 }
 
@@ -3559,7 +4265,7 @@ class HazardEngine
                         'cas' => $cas, 'class' => $classStr,
                         'canonical' => $canonical,
                         'read' => $read,
-                        'concentration' => $conc, 'cutoff' => $cutoff, 'source' => $source,
+                        'concentration' => $conc, 'cutoff' => self::traceCutoff($cutoff), 'source' => $source,
                     ]);
                     continue;
                 }
@@ -3677,10 +4383,10 @@ class HazardEngine
                 // although the codes above cannot work it out (readFreeTextClass()),
                 // when it applies at its own class's cut-off.
                 $needs = null;
-                $need  = function (string $class, ?string $canonical) use (&$needs, $conc): void {
+                $need  = function (string $class, ?string $canonical) use (&$needs, $conc, $cas, $name): void {
                     $read = self::readFreeTextClass($class, $canonical);
                     if ($read !== null
-                        && $conc >= $this->freeTextCutoff($read['canonical'], $read['category'])
+                        && $conc >= $this->freeTextCutoff($read['canonical'], $read['category'], $cas, $name)
                         && (self::SIGNAL_HIERARCHY[$read['floor'] ?? ''] ?? 0) > (self::SIGNAL_HIERARCHY[$needs ?? ''] ?? 0)) {
                         $needs = $read['floor'];
                     }
@@ -4097,6 +4803,17 @@ class HazardEngine
         }
 
         return $groups;
+    }
+
+    /**
+     * A cut-off for the trace. A class that is only ever calculated from the
+     * whole formula has no limit for one ingredient (INF), and json_encode()
+     * refuses INF — the whole trace would fail to store. 'calculated from the
+     * whole formula' says the same thing and survives the round trip.
+     */
+    private static function traceCutoff(float $cutoff)
+    {
+        return is_finite($cutoff) ? $cutoff : 'calculated from the whole formula';
     }
 
     private function traceStep(string $type, string $description, array $data): void

@@ -1990,6 +1990,113 @@ On the server, the same suites run as
 
 ---
 
+## Hazard limits (how much of an ingredient counts)
+
+Owner, 2026-12-29, after asking what happens to a product that holds a small
+amount of an ingredient that burns the skin: "build the fixes and the report",
+"I'm mostly concerned with the items that will be stricter".
+
+- **Where the numbers live:** `src/Services/HazardLimits.php`. Two complete
+  sets, and `IN_USE` at the top says which one makes SDSs and labels:
+  - `before` — every rule and number the engine had up to v1.13. **This is the
+    set in use.** Deploying this release changes no SDS and no label: all 744
+    sheets of the test copy came out byte-identical.
+  - `osha` — 29 CFR 1910.1200 Appendix A.
+- **What the OSHA set changes** (Appendix A references in the file):
+  - Skin and eyes are worked out together, each ingredient counted once:
+    ingredients that burn the skin classify the product as burning from **5 %**
+    together, as irritating from **1 %**; irritants from **10 %**; an
+    ingredient that burns the skin counts toward serious **eye** damage, which
+    needs **3 %** (Tables A.2.3 and A.3.3). So 3 % of a corrosive ingredient
+    now gives "irritates skin" + "damages eyes", where it used to give
+    "burns skin" from 1 %.
+  - Acids, bases, phenols, aldehydes and surfactants are not added up like
+    that (Tables A.2.4 and A.3.4): they keep the 1 % limit. They are recognised
+    from a built-in CAS list and from the name; when in doubt, strict. The
+    owner can set any CAS either way in `HazardLimits::RULES`.
+  - Allergies start at **0.1 %** (was 1 %), organ damage Category 2 at **1 %**
+    (was 10 %), and a "Skin Corr. 1B" row is now counted (it used to be left
+    out of the adding up entirely).
+  - Poisoning (swallowed / on skin / breathed in) is worked out from the whole
+    formula with the ATE formula (A.1.3.6), not from one ingredient's
+    percentage. This makes some products **milder**: 15 % of a Category 4
+    ingredient is too dilute to make the product harmful.
+  - One skin statement and one eye statement: H315 is not printed next to
+    H314, nor H319 next to H318 — unless the product's own class line is the
+    milder one (an H314 that came from an operator's override does not silence
+    it).
+  - An eye irritant that is only ever Category 2B keeps the milder wording
+    (H320 "causes eye irritation"), per note b of Table A.3.3.
+  - A harmful ingredient that no longer classifies the product is still named
+    in Section 3 (App. D 3(b)): it is a hazardous chemical in the product, so
+    the ingredient list does not lose it.
+  - Each ingredient counts once per hazard. Two rows of one class, and old
+    copies of a source, no longer add up (see the next section). Within a
+    class, categories that are separate effects still all count: organ damage
+    Category 3 is irritated airways, not a milder Category 1, and "effects on
+    breast-fed children" has its own line. Every trade-secret raw material
+    counts as its own ingredient, at its real share of the product, although
+    they all share the CAS `TRADE_SECRET`.
+- **Known, left as it is:** where an ingredient's data puts it in two
+  categories of one class that is not skin or eye (a Category 1 row and a
+  Category 2 row for organ damage), both statements print although Section 2
+  shows one class line, at the most severe category. That is how the engine has
+  always behaved and this release does not change it.
+- **Before switching** (`IN_USE = 'osha'`), run the report and republish what
+  it lists. Nothing else notices a limits change: published sheets keep the
+  classification they were made with.
+
+```
+php /var/www/sds-system/scripts/hazard-limits-report.php
+php /var/www/sds-system/scripts/hazard-limits-report.php --only=stricter
+```
+
+  It classifies every product (finished goods and resold raw materials) twice
+  and writes `storage/exports/hazard-limits-<date>.xlsx`: what gets stricter,
+  what gets milder, the statements before and after, signal word, pictograms,
+  the transport line, why, and how many alias numbers and private label items
+  copy that product. Reading only — no SDS, label or setting is touched, so it
+  is safe to run at any time. Rows with what gets stricter come first.
+  Raising `HazardEngine::ENGINE_VERSION` belongs with the switch, so published
+  sheets can be told apart; `$hazardResult['limits']` and the trace already
+  record which set classified a sheet.
+
+## Ingredient hazard data on file more than once
+
+Until 2026-12-29 the PubChem refresh put the time of the lookup inside what it
+compared, so **every refresh looked like a change**: it added another copy of
+the ingredient's data and left the copy before it in use. The engine reads
+every copy in use, so one ingredient counted again toward each percentage
+limit and products came out **more** hazardous than they are (a 2 % corrosive
+with three copies counted as 6 %).
+
+`PubChemConnector` now compares without the time and, in one transaction, takes
+the older copies out of use, carries the M-factors of the ECHA import onto the
+rows that stay, and keeps the copy that actually holds the hazards: an answer
+with no hazards changes nothing at all and is not even stored (PubChem answers
+"no GHS section" and a failed request the same way, so an empty answer must
+never take data away — and storing it every time was itself a source of new copies).
+A refresh also tidies up copies the old fault left behind, including the case
+where the newest copy in use is an empty one a failed refresh left in front.
+
+For the copies already on file:
+
+```
+php /var/www/sds-system/scripts/prune-duplicate-hazard-records.php
+php /var/www/sds-system/scripts/prune-duplicate-hazard-records.php --apply
+```
+
+It keeps the newest copy that still has hazard rows, carries over any M-factor
+only an older copy had (and says so when the copy being kept has no row to put
+it on, so the ECHA import needs re-running), and sets `is_current = 0` on the
+rest — nothing is deleted, so a copy can be put back. One record that holds rows
+for several ingredients is left alone and reported: the ECHA import writes one
+record per CSV run for all its ingredients, and retiring it would take every
+one of their M-factors out of use. **It changes what new SDSs say** for the
+products using those ingredients: a hazard that only the double counting
+reached goes away. The hazard limits report marks every product that uses such
+an ingredient, so run it first and republish those products afterwards.
+
 ## SDS wording (Admin page)
 
 Owner, 2026-12-28: "I'd like for there to be a tool in the website that allows

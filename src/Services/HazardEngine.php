@@ -2405,6 +2405,40 @@ class HazardEngine
         return $best;
     }
 
+    /**
+     * Which acute-toxicity classes a hazard typed as free text feeds, in the
+     * order given: the routes its own name states ("Acute Tox. 3 (Dermal)");
+     * for a name that states none, the routes its declared statements point at
+     * (H302 swallowed, H312 on skin, H332 breathed in); for a name that states
+     * neither, every route, which is what its codes have always done (v1.12).
+     * Empty for a class that is not acute toxicity.
+     *
+     * @param  list<string>                                  $hCodes the determination's own statements
+     * @param  array{canonical: string, category: string}    $read   readFreeTextClass()
+     * @return list<string>
+     */
+    private function freeTextAteCanonicals(string $classStr, array $hCodes, array $read): array
+    {
+        $named = self::freeTextAcuteRoutes($classStr);
+        if ($named === null) {
+            // Not an "Acute Tox." name at all: its own class decides (null for
+            // everything that is not acute toxicity).
+            return [(string) $read['canonical']];
+        }
+        if (count($named) < count(self::ACUTE_ROUTE_CANONICALS)) {
+            return $named;   // the name states its routes
+        }
+        $byCode = [];
+        foreach ($hCodes as $code) {
+            foreach (HazardRowNormalizer::canonicalsForCode('h_codes', (string) $code) as $canonical) {
+                if (in_array($canonical, self::ACUTE_ROUTE_CANONICALS, true)) {
+                    $byCode[$canonical] = true;
+                }
+            }
+        }
+        return $byCode === [] ? $named : array_keys($byCode);
+    }
+
     /** The H-codes a stored row carries, however they were written. @return list<string> */
     private static function rowHCodes(array $row): array
     {
@@ -4369,9 +4403,13 @@ class HazardEngine
                     // (Dermal)"), never from $read['canonical']: the alias table
                     // maps every acute name to the oral class, so reading the
                     // route from it put skin and breathing poisoning into the
-                    // swallowing sum (owner, 2026-12-30). A name without a
-                    // route counts for every route, as its codes already do.
-                    foreach ($this->limits->isBefore() ? [] : (self::freeTextAcuteRoutes($classStr) ?? [$read['canonical']]) as $ftCanonical) {
+                    // swallowing sum (owner, 2026-12-30). A name that states no
+                    // route is read from the statements the determination
+                    // declares (H302 = swallowed): A.1.3.2 asks for the routes
+                    // there is evidence for, so "Acute Tox. 4" with only H302
+                    // on it must not come out as harmful on the skin and
+                    // breathed in as well.
+                    foreach ($this->limits->isBefore() ? [] : $this->freeTextAteCanonicals($classStr, array_keys($hStmts), $read) as $ftCanonical) {
                         $ftRoute = $this->canonicalToAteRoute($ftCanonical, $det);
                         if ($ftRoute === null || $read['category'] === '') {
                             continue;

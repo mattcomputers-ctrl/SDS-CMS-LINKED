@@ -37,7 +37,8 @@ $pdo = $db->getPdo();
 $testCas = ['7777770-77-1', '7777771-77-2', '7777772-77-3', '7777773-77-4', '7777774-77-5', '7777775-77-6', '7777776-77-7',
             '7777777-77-8', '7777778-77-9', '7777779-77-0', '7777781-77-2', '7777782-77-3', '7777783-77-4', '7777784-77-5',
             '7777785-77-6', '7777786-77-7', '7777787-77-8', '7777788-77-9', '7777789-77-0', '7777790-77-1',
-            '7777791-77-2', '7777792-77-3', '7777793-77-4', '7777794-77-5', '7777795-77-6'];
+            '7777791-77-2', '7777792-77-3', '7777793-77-4', '7777794-77-5', '7777795-77-6',
+            '7777796-77-7', '7777797-77-8'];
 $in = implode(',', array_fill(0, count($testCas), '?'));
 if ((int) ($db->fetch("SELECT COUNT(*) AS n FROM hazard_source_records WHERE cas_number IN ({$in})", $testCas)['n'] ?? 0) > 0
     || (int) ($db->fetch("SELECT COUNT(*) AS n FROM competent_person_determinations WHERE cas_number IN ({$in})", $testCas)['n'] ?? 0) > 0) {
@@ -410,6 +411,30 @@ try {
         'the calculation is corrected for them: (100 - 50) / 0.03 = 1667, not 100 / 0.03 = 3333', $oral['ate_mix'] ?? null);
     check(in_array('H302', $codesOf($withUnknown), true),
         'so the product is harmful if swallowed, which the uncorrected sum missed', $codesOf($withUnknown));
+
+    // Rows on file that name no hazard say nothing about poisoning either, so
+    // they count as unknown too — but an ingredient that IS classified and
+    // simply has no acute toxicity was looked at, and does not (A.1.3.6.1(b)).
+    $ingredient($testCas[25], [['Unclassified', '', 'EUH066', '', null]]);
+    $db->query('UPDATE hazard_classifications SET class_name_canonical = NULL, category_canonical = ? WHERE cas_number = ?', ['', $testCas[25]]);
+    $unreadable = (new HazardEngine($osha))->classify([
+        ['cas_number' => $testCas[19], 'chemical_name' => 'ZZ harmful',    'concentration_pct' => 15.0],
+        ['cas_number' => $testCas[25], 'chemical_name' => 'ZZ says nothing', 'concentration_pct' => 50.0],
+        ['cas_number' => '7732-18-5',  'chemical_name' => 'Water',         'concentration_pct' => 35.0],
+    ]);
+    check(abs((float) ($unreadable['acute_unknown_pct'] ?? 0) - 50.0) < 0.001
+        && in_array('H302', $codesOf($unreadable), true),
+        'an ingredient whose data names no hazard at all counts as unknown as well', $unreadable['acute_unknown_pct'] ?? null);
+
+    $ingredient($testCas[26], [['Skin Corrosion/Irritation', 'Category 2', 'H315', 'GHS07', 'Warning']]);
+    $assessed = (new HazardEngine($osha))->classify([
+        ['cas_number' => $testCas[19], 'chemical_name' => 'ZZ harmful',  'concentration_pct' => 15.0],
+        ['cas_number' => $testCas[26], 'chemical_name' => 'ZZ irritant', 'concentration_pct' => 50.0],
+        ['cas_number' => '7732-18-5',  'chemical_name' => 'Water',       'concentration_pct' => 35.0],
+    ]);
+    check((float) ($assessed['acute_unknown_pct'] ?? -1) === 0.0 && !in_array('H302', $codesOf($assessed), true),
+        'but one that is classified and simply not poisonous is not unknown, so nothing is corrected',
+        [$assessed['acute_unknown_pct'] ?? null, $codesOf($assessed)]);
 
     echo "\nt. Nothing was written\n";
     check((int) ($db->fetch('SELECT COUNT(*) AS n FROM sds_versions WHERE change_summary = ?', ['ZZ live test'])['n'] ?? 0) === 0,

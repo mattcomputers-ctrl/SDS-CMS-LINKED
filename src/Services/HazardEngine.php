@@ -1105,6 +1105,14 @@ class HazardEngine
             // batch E are corrected here at run time.
             $hazardData = HazardRowNormalizer::expandRows($hazardData);
 
+            // Whether anything on file reads as a hazard class. A row the
+            // alias table cannot name and whose statements name no class
+            // ('Unclassified' carrying one EUH sentence) says nothing about
+            // how poisonous the ingredient is, so such an ingredient counts as
+            // unknown below, exactly as one with no row at all does
+            // (A.1.3.6.2.4; owner, 2026-12-30).
+            $anyReadableClass = false;
+
             // Process each hazard classification
             foreach ($hazardData as $hc) {
                 $className = (string) ($hc['class_name'] ?? '');
@@ -1121,6 +1129,7 @@ class HazardEngine
                 if ($categoryCanon === null || $categoryCanon === '') {
                     $categoryCanon = HazardClassAliases::normalizeCategory($category);
                 }
+                $anyReadableClass = $anyReadableClass || $canonical !== null;
 
                 if ($canonical === null) {
                     $this->traceStep('class_name_unmapped', "CAS {$cas} class_name '{$className}' not in alias table; using default cutoff", [
@@ -1250,6 +1259,14 @@ class HazardEngine
                         'concentration' => $conc, 'cutoff' => self::traceCutoff($cutoff),
                     ]);
                 }
+            }
+
+            // Rows on file, but not one of them names a hazard: nothing is
+            // known about this ingredient's poisoning either (A.1.3.3(a):
+            // 1 % and over; water and sugar are presumed not poisonous).
+            if (!$anyReadableClass && !$this->limits->isBefore() && $conc >= 1.0
+                && !isset(self::PRESUMED_NOT_ACUTELY_TOXIC[trim($cas)])) {
+                $this->acuteUnknown[$cas] = max($this->acuteUnknown[$cas] ?? 0.0, $conc);
             }
         }
 

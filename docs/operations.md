@@ -2027,7 +2027,10 @@ amount of an ingredient that burns the skin: "build the fixes and the report",
     calculation is corrected for them, which makes the product **more**
     poisonous, not less: 15 % of a Category 4 ingredient beside 50 % of an
     ingredient with nothing on file gives ATEmix 1,667 (harmful if swallowed),
-    where the uncorrected sum said 3,333 (nothing at all). Water and sugar are
+    where the uncorrected sum said 3,333 (nothing at all). An ingredient whose
+    rows name no hazard at all counts as unknown too; one that IS classified
+    and simply carries no acute toxicity does not, because it was looked at and
+    found not to poison. Water and sugar are
     taken as not poisonous and not counted, which is A.1.3.6.1(b)'s own
     example; `HazardEngine::PRESUMED_NOT_ACUTELY_TOXIC` holds that list. The
     classification result carries the percentage as `acute_unknown_pct`.

@@ -676,18 +676,22 @@ class PubChemConnector implements FederalDataInterface
         // newest of all would throw away real data whenever the last refresh
         // happened to come back empty.
         $currentRows = $this->db->fetchAll(
-            'SELECT r.id, r.payload_hash,
-                    (SELECT COUNT(*) FROM hazard_classifications c
-                      WHERE c.hazard_source_record_id = r.id
-                        AND c.class_name_canonical IS NOT NULL AND c.class_name_canonical <> \'\') AS classes
+            'SELECT r.id, r.payload_hash
                FROM hazard_source_records r
               WHERE r.cas_number = ? AND r.source_name = ? AND r.is_current = 1
               ORDER BY r.retrieved_at DESC, r.id DESC',
             [$cas, self::SOURCE_NAME]
         );
-        $current = null;
+        // How much each copy really carries, counted the way the ENGINE reads
+        // it, not from the stored canonical column: a row whose class name the
+        // alias table does not know is still read from its own statements
+        // (HazardRowNormalizer::expandRows()), so counting the column alone
+        // called a record empty that a sheet classifies from — and an empty
+        // answer would then have retired it (owner, 2026-12-30).
+        $readable = $this->readableByRecord(array_map(static fn (array $r): int => (int) $r['id'], $currentRows));
+        $current  = null;
         foreach ($currentRows as $row) {
-            if ((int) $row['classes'] > 0) {
+            if (($readable[(int) $row['id']]['classes'] ?? 0) > 0) {
                 $current = $row;
                 break;
             }
@@ -703,7 +707,16 @@ class PubChemConnector implements FederalDataInterface
         // class, say) counts as nothing, or it would retire a record carrying
         // the cancer, allergy and organ-damage rows and leave the ingredient
         // with no hazards at all (owner, 2026-12-30).
-        $keepOld = self::readableClasses($rows) === 0 && $current !== null && (int) $current['classes'] > 0;
+        $currentId       = $current === null ? 0 : (int) $current['id'];
+        $currentClasses  = $readable[$currentId]['classes'] ?? 0;
+        $currentAnyRows  = $readable[$currentId]['rows'] ?? 0;
+        $keepOld = $current !== null && (
+            // Nothing in the new answer reads as a hazard, and what is on file does.
+            (self::readableClasses($rows) === 0 && $currentClasses > 0)
+            // Or the answer is wholly empty and there is anything at all on file
+            // (a statement with no class still prints in Section 2).
+            || ($rows === [] && $currentAnyRows > 0)
+        );
 
         if ($keepOld || ($current !== null && (string) ($current['payload_hash'] ?? '') === $payloadHash)) {
             // Nothing new to store. Keep that one copy in use, tidy up the
@@ -802,11 +815,92 @@ class PubChemConnector implements FederalDataInterface
     {
         $n = 0;
         foreach ($rows as $row) {
-            if (trim((string) ($row['class_name_canonical'] ?? '')) !== '') {
+            if (self::rowReadsAsHazard($row)) {
                 $n++;
             }
         }
         return $n;
+    }
+
+    /**
+     * Whether the engine gets a hazard class out of one row: its canonical
+     * name, else a class name the alias table knows, else a class one of its
+     * own statements names. This is what HazardEngine does at read time
+     * (expandRows() rescues a row with no readable class name from its
+     * H-codes), so a record of such rows is NOT empty. A row with nothing but
+     * an EUH statement reads as no class: it still prints its sentence, which
+     * is why a wholly empty answer is guarded separately.
+     *
+     * @param array<string, mixed> $row a stored row or one from rowsForStorage()
+     */
+    private static function rowReadsAsHazard(array $row): bool
+    {
+        if (trim((string) ($row['class_name_canonical'] ?? '')) !== ''
+            || \SDS\Services\HazardClassAliases::normalize((string) ($row['class_name'] ?? '')) !== null) {
+            return true;
+        }
+        foreach (self::rowHCodes($row) as $code) {
+            if (\SDS\Services\HazardRowNormalizer::canonicalsForCode('h_codes', $code) !== []) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The H-codes of a row, whether they are stored as JSON
+     * (hazard_classifications.h_statements_json) or handed over as an array
+     * (HazardRowNormalizer::rowsForStorage()).
+     *
+     * @param  array<string, mixed> $row
+     * @return list<string>
+     */
+    private static function rowHCodes(array $row): array
+    {
+        $raw = $row['h_statements'] ?? $row['h_statements_json'] ?? [];
+        if (is_string($raw)) {
+            $raw = json_decode($raw, true);
+        }
+        $out = [];
+        foreach (is_array($raw) ? $raw : [] as $code) {
+            $code = is_array($code) ? (string) ($code['code'] ?? '') : (string) $code;
+            if (trim($code) !== '') {
+                $out[] = trim($code);
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * For each record: how many of its rows read as a hazard class, and how
+     * many rows it has at all.
+     *
+     * @param  list<int> $recordIds
+     * @return array<int, array{classes:int, rows:int}>
+     */
+    private function readableByRecord(array $recordIds): array
+    {
+        $out = [];
+        foreach ($recordIds as $id) {
+            $out[(int) $id] = ['classes' => 0, 'rows' => 0];
+        }
+        if ($recordIds === []) {
+            return $out;
+        }
+        $rows = $this->db->fetchAll(
+            'SELECT hazard_source_record_id, class_name, class_name_canonical, h_statements_json
+               FROM hazard_classifications
+              WHERE hazard_source_record_id IN (' . implode(',', array_fill(0, count($recordIds), '?')) . ')',
+            array_map('intval', $recordIds)
+        );
+        foreach ($rows as $row) {
+            $id = (int) $row['hazard_source_record_id'];
+            $out[$id]['rows']++;
+            if (self::rowReadsAsHazard($row)) {
+                $out[$id]['classes']++;
+            }
+        }
+        return $out;
     }
 
     /**

@@ -152,6 +152,31 @@ try {
     check($readable !== [] && trim((string) ($readable[0]['class_name_canonical'] ?? '')) === '',
         'the half-answer really does produce a row, just not one that reads as a hazard class', $readable);
 
+    echo "\nd3. A record the alias table cannot name is still data\n";
+    // A stored row whose class name means nothing to the alias table
+    // ('Unclassified') is still read at classification time, from its own
+    // statements (HazardRowNormalizer::expandRows()). Counting only the stored
+    // canonical column called such a record empty, so the next empty answer
+    // retired it and the ingredient lost its hazards (owner, 2026-12-30).
+    $legacyCas = '7777781-77-2';
+    $legacyId  = $db->insert('hazard_source_records', [
+        'cas_number' => $legacyCas, 'source_name' => 'PubChem', 'retrieved_at' => gmdate('Y-m-d H:i:s'),
+        'payload_hash' => 'zz-legacy', 'payload_json' => '{"zz":"legacy"}', 'is_current' => 1,
+    ]);
+    $db->insert('hazard_classifications', [
+        'hazard_source_record_id' => $legacyId, 'cas_number' => $legacyCas, 'jurisdiction' => 'US',
+        'class_name' => 'Unclassified', 'class_name_canonical' => null, 'category' => '', 'category_canonical' => '',
+        'h_statements_json' => json_encode(['H350', 'H317']), 'p_statements_json' => '[]', 'pictograms_json' => '[]',
+    ]);
+    $legacyAnswer = $answer([], 10);
+    $legacyAnswer['cas'] = $legacyCas;
+    $store->invoke($connector, $legacyCas, $legacyAnswer);
+    $legacyNow = $db->fetchAll(
+        'SELECT r.id, r.is_current FROM hazard_source_records r WHERE r.cas_number = ? ORDER BY r.id', [$legacyCas]
+    );
+    check(count($legacyNow) === 1 && (int) $legacyNow[0]['is_current'] === 1 && (int) $legacyNow[0]['id'] === (int) $legacyId,
+        'an empty answer leaves it in use (its rows carry H350 and H317, which the engine does read)', $legacyNow);
+
     echo "\ne. An empty copy left in front by an earlier failure does not win\n";
     // What the old fault leaves behind: the newest copy in use is the empty one.
     $emptyNewest = $db->insert('hazard_source_records', [

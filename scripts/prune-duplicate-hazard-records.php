@@ -87,6 +87,35 @@ $hasMFactors = (int) ($db->fetch(
 
 $retired  = 0;
 $moved    = 0;
+/**
+ * How many rows of one record read as a hazard class, the way HazardEngine
+ * reads them: the stored canonical name, else a class name the alias table
+ * knows, else a class one of the row's own statements names
+ * (HazardRowNormalizer::expandRows() rescues the last case at read time).
+ */
+$readableClasses = static function (int $recordId) use ($db): int {
+    $n = 0;
+    foreach ($db->fetchAll(
+        'SELECT class_name, class_name_canonical, h_statements_json FROM hazard_classifications WHERE hazard_source_record_id = ?',
+        [$recordId]
+    ) as $row) {
+        if (trim((string) ($row['class_name_canonical'] ?? '')) !== ''
+            || \SDS\Services\HazardClassAliases::normalize((string) ($row['class_name'] ?? '')) !== null) {
+            $n++;
+            continue;
+        }
+        $codes = json_decode((string) ($row['h_statements_json'] ?? '[]'), true);
+        foreach (is_array($codes) ? $codes : [] as $code) {
+            $code = is_array($code) ? (string) ($code['code'] ?? '') : (string) $code;
+            if (trim($code) !== '' && \SDS\Services\HazardRowNormalizer::canonicalsForCode('h_codes', trim($code)) !== []) {
+                $n++;
+                break;
+            }
+        }
+    }
+    return $n;
+};
+
 $kept     = 0;
 $skipped  = 0;
 $stranded = 0;
@@ -100,9 +129,6 @@ try {
         $source = (string) $group['source_name'];
         $copies = $db->fetchAll(
             'SELECT r.id, r.retrieved_at,
-                    (SELECT COUNT(*) FROM hazard_classifications c
-                      WHERE c.hazard_source_record_id = r.id
-                        AND c.class_name_canonical IS NOT NULL AND c.class_name_canonical <> \'\') AS classes,
                     (SELECT COUNT(*) FROM exposure_limits e WHERE e.hazard_source_record_id = r.id) AS limits,
                     (SELECT COUNT(DISTINCT c.cas_number) FROM hazard_classifications c WHERE c.hazard_source_record_id = r.id) AS ingredients
                FROM hazard_source_records r
@@ -110,6 +136,15 @@ try {
               ORDER BY r.retrieved_at DESC, r.id DESC',
             [$cas, $source]
         );
+
+        // How much each copy carries, counted the way the ENGINE reads it: a
+        // row whose class name the alias table does not know is still read
+        // from its own statements, so counting the stored canonical column
+        // alone called such a copy empty and let a newer empty one win
+        // (owner, 2026-12-30).
+        foreach ($copies as $i => $copy) {
+            $copies[$i]['classes'] = $readableClasses((int) $copy['id']);
+        }
 
         // The ECHA M-factor import writes ONE record per run and hangs the rows
         // of every ingredient in that CSV off it (scripts/import-echa-m-factors.php),

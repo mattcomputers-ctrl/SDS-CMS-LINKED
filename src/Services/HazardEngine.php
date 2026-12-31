@@ -2250,11 +2250,22 @@ class HazardEngine
                     // effect. Keying on the ingredient alone let an ingredient
                     // that names both count toward one of them only, so the
                     // other effect's total came out short (owner, 2026-12-30).
-                    $effect = $this->rowEffect((string) $canonical, (string) $category, $row);
-                    $slot   = $effect === '' ? $key : $key . '|' . $effect;
-                    if (!isset($perCategory[(string) $category][$slot])
-                        || (float) $row['conc'] > (float) $perCategory[(string) $category][$slot]['conc']) {
-                        $perCategory[(string) $category][$slot] = $row;
+                    foreach ($this->rowEffects((string) $canonical, (string) $category, $row) as $effect) {
+                        $slot = $effect === '' ? $key : $key . '|' . $effect;
+                        // Keep which effect this copy of the row counts toward,
+                        // so byEffect() groups it the same way.
+                        $copy = $row;
+                        if ($effect !== '') {
+                            // The effect THIS copy counts toward: byEffect()
+                            // groups on it, so a row naming both effects is
+                            // not pulled back into one group by its codes.
+                            $copy['effect']           = $effect;
+                            $copy['category_display'] = $effect;
+                        }
+                        if (!isset($perCategory[(string) $category][$slot])
+                            || (float) $copy['conc'] > (float) $perCategory[(string) $category][$slot]['conc']) {
+                            $perCategory[(string) $category][$slot] = $copy;
+                        }
                     }
                 }
             }
@@ -2425,8 +2436,11 @@ class HazardEngine
             // everything that is not acute toxicity).
             return [(string) $read['canonical']];
         }
-        if (count($named) < count(self::ACUTE_ROUTE_CANONICALS)) {
-            return $named;   // the name states its routes
+        // Whether the NAME states routes at all. freeTextAcuteRoutes() answers
+        // with all three both for a name that states all three and for one
+        // that states none, so the count cannot tell them apart: ask the words.
+        if (preg_match('/oral|derm|inhal/i', $classStr) === 1) {
+            return $named;
         }
         $byCode = [];
         foreach ($hCodes as $code) {
@@ -2436,7 +2450,19 @@ class HazardEngine
                 }
             }
         }
-        return $byCode === [] ? $named : array_keys($byCode);
+        if ($byCode !== []) {
+            return array_keys($byCode);
+        }
+        // The name states no route and the determination declares no statement
+        // that names one. Counting it toward all three routes would make the
+        // whole-formula calculation stamp a swallowing, a skin AND a breathing
+        // statement on the product from one vague entry, which is not what
+        // A.1.3.2 asks for ("there is no relevant evidence to suggest acute
+        // toxicity by multiple routes"). It is left out and said out loud.
+        $this->traceStep('free_text_acute_no_route', "'{$classStr}' names no route and declares no statement that names one, so it is left out of the poisoning calculation", [
+            'cas' => '', 'class' => $classStr, 'category' => $read['category'] ?? '',
+        ]);
+        return [];
     }
 
     /** The H-codes a stored row carries, however they were written. @return list<string> */
@@ -2468,7 +2494,10 @@ class HazardEngine
         }
         $groups = [];
         foreach ($contributors as $contributor) {
-            $groups[$this->rowEffect($canonical, $category, $contributor)][] = $contributor;
+            $effect = isset($contributor['effect'])
+                ? (string) $contributor['effect']
+                : $this->rowEffect($canonical, $category, $contributor);
+            $groups[$effect][] = $contributor;
         }
         return $groups;
     }
@@ -2481,13 +2510,41 @@ class HazardEngine
      */
     private function rowEffect(string $canonical, string $category, array $row): string
     {
-        if ($canonical === '' || $category === ''
-            || count(HazardRowNormalizer::entriesFor($canonical, $category)) < 2) {
-            return '';
+        return $this->rowEffects($canonical, $category, $row)[0];
+    }
+
+    /**
+     * Every effect of its category one buffer row names, [''] where the
+     * category has only one. A row usually names one, but a source may store
+     * both of a Category 3 ingredient's effects on a single row (H335 and H336
+     * together): A.8.3.4.5 adds each effect up on its own, so such a row has to
+     * count toward both totals, not just the first (owner, 2026-12-30).
+     *
+     * @return list<string> never empty
+     */
+    private function rowEffects(string $canonical, string $category, array $row): array
+    {
+        $entries = HazardRowNormalizer::entriesFor($canonical, $category);
+        if ($canonical === '' || $category === '' || count($entries) < 2) {
+            return [''];
         }
         $display = (string) ($row['category_display'] ?? '');
-        $entry   = HazardRowNormalizer::entryFor($canonical, $category, $display, (array) ($row['own_codes'] ?? []));
-        return (string) ($entry['category'] ?? $display);
+        $codes   = array_map('strval', (array) ($row['own_codes'] ?? []));
+        // Each effect the row's own statements name.
+        $named = [];
+        foreach ($entries as $entry) {
+            foreach ((array) ($entry['h_codes'] ?? []) as $code) {
+                if (in_array((string) $code, $codes, true)) {
+                    $named[(string) ($entry['category'] ?? '')] = true;
+                }
+            }
+        }
+        if ($named !== []) {
+            return array_keys($named);
+        }
+        // Nothing in its codes says which: fall back to its category wording.
+        $entry = HazardRowNormalizer::entryFor($canonical, $category, $display, $codes);
+        return [(string) ($entry['category'] ?? $display)];
     }
 
     /**
@@ -4451,8 +4508,15 @@ class HazardEngine
                 $hazardClasses[] = [
                     'class'              => $classStr,
                     'category'           => '',
-                    'canonical'          => $canonical,
-                    'category_canonical' => '',
+                    // Under the OSHA limits the same hazard is now in the
+                    // summation buffer as well (it has to be, for the eye
+                    // total of Table A.3.3). Naming the class and category it
+                    // was read as lets alreadyClassified() see it, so the
+                    // summation does not add a second line for the hazard this
+                    // line already states (owner, 2026-12-30). The line still
+                    // prints the words that were typed.
+                    'canonical'          => $canonical ?? (!$this->limits->isBefore() && $read !== null ? $read['canonical'] : null),
+                    'category_canonical' => !$this->limits->isBefore() && $read !== null ? $read['category'] : '',
                     'cas'                => $cas,
                     'chemical'           => $name,
                     'concentration_pct'  => $conc,

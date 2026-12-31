@@ -37,7 +37,7 @@ $pdo = $db->getPdo();
 $testCas = ['7777770-77-1', '7777771-77-2', '7777772-77-3', '7777773-77-4', '7777774-77-5', '7777775-77-6', '7777776-77-7',
             '7777777-77-8', '7777778-77-9', '7777779-77-0', '7777781-77-2', '7777782-77-3', '7777783-77-4', '7777784-77-5',
             '7777785-77-6', '7777786-77-7', '7777787-77-8', '7777788-77-9', '7777789-77-0', '7777790-77-1',
-            '7777791-77-2'];
+            '7777791-77-2', '7777792-77-3', '7777793-77-4', '7777794-77-5', '7777795-77-6'];
 $in = implode(',', array_fill(0, count($testCas), '?'));
 if ((int) ($db->fetch("SELECT COUNT(*) AS n FROM hazard_source_records WHERE cas_number IN ({$in})", $testCas)['n'] ?? 0) > 0
     || (int) ($db->fetch("SELECT COUNT(*) AS n FROM competent_person_determinations WHERE cas_number IN ({$in})", $testCas)['n'] ?? 0) > 0) {
@@ -316,6 +316,40 @@ try {
         'poisoning by breathing goes to the breathing calculation, not the swallowing one (it used to go to swallowing)', $routes);
     check(in_array('H331', $codesOf($breathed), true), 'and the product says it is toxic if inhaled', $codesOf($breathed));
 
+    echo "\np2. Which routes a typed acute name feeds\n";
+    // freeTextAcuteRoutes() answers "all three" both for a name that states
+    // all three and for one that states none, so the engine asks the words.
+    $routesFed = static function (array $result): array {
+        $routes = array_column($result['ate_results'] ?? [], 'route');
+        sort($routes);
+        return $routes;
+    };
+    $freeText($testCas[21], 'Acute Tox. 4 (Oral/Dermal/Inhalation)', 'H302');
+    $allThree = (new HazardEngine($osha))->classify([
+        ['cas_number' => $testCas[21], 'chemical_name' => 'ZZ all three', 'concentration_pct' => 90.0],
+        ['cas_number' => '7732-18-5',  'chemical_name' => 'Water',        'concentration_pct' => 10.0],
+    ]);
+    check($routesFed($allThree) === ['dermal', 'inhalation_vapor', 'oral'],
+        'a name that states all three routes feeds all three (it used to be read as stating none)', $routesFed($allThree));
+
+    $freeText($testCas[22], 'Acute Tox. 4', 'H302');
+    $swallowed = (new HazardEngine($osha))->classify([
+        ['cas_number' => $testCas[22], 'chemical_name' => 'ZZ no route', 'concentration_pct' => 90.0],
+        ['cas_number' => '7732-18-5',  'chemical_name' => 'Water',       'concentration_pct' => 10.0],
+    ]);
+    check($routesFed($swallowed) === ['oral'] && $codesOf($swallowed) === ['H302'],
+        'a name that states no route follows its own statement (H302), and does not invent skin and breathing harm',
+        [$routesFed($swallowed), $codesOf($swallowed)]);
+
+    $freeText($testCas[23], 'Acute Tox. 4', '');
+    $nothingSaid = (new HazardEngine($osha))->classify([
+        ['cas_number' => $testCas[23], 'chemical_name' => 'ZZ nothing said', 'concentration_pct' => 90.0],
+        ['cas_number' => '7732-18-5',  'chemical_name' => 'Water',           'concentration_pct' => 10.0],
+    ]);
+    check($routesFed($nothingSaid) === [] && $codesOf($nothingSaid) === [],
+        'a name that states no route and declares no statement is left out, not counted toward all three',
+        [$routesFed($nothingSaid), $codesOf($nothingSaid)]);
+
     echo "\nq. A skin-burning ingredient typed as free text still counts for the eyes\n";
     $freeText($testCas[15], 'Skin Corrosion/Irritation Category 1', 'H314');
     $burns = (new HazardEngine($osha))->classify([
@@ -323,6 +357,12 @@ try {
     ]);
     check(in_array('H314', $codesOf($burns), true) && in_array('H318', $codesOf($burns), true),
         'Table A.3.3: 6 % of a skin corrosive damages the eyes too (the eye line used to be lost)', $codesOf($burns));
+    // The same ingredient under the set in use: the answer it has always given.
+    $burnsBefore = (new HazardEngine($before))->classify([
+        ['cas_number' => $testCas[15], 'chemical_name' => 'ZZ corrosive', 'concentration_pct' => 6.0],
+    ]);
+    check($codesOf($burnsBefore) === ['H314'],
+        'and the set in use still answers exactly as it did: H314 alone', $codesOf($burnsBefore));
 
     echo "\nr. Irritated airways and drowsiness are added up separately (A.8.3.4.5)\n";
     $ingredient($testCas[16], [
@@ -339,6 +379,19 @@ try {
     // Airways 12 + 9 = 21 %, drowsiness 12 + 10 = 22 %: both pass the 20 %.
     check(in_array('H335', $codesOf($bothEffects), true) && in_array('H336', $codesOf($bothEffects), true),
         'an ingredient that does both counts toward both totals, so both statements print (only one used to)', $codesOf($bothEffects));
+
+    // The same ingredient again, this time with BOTH effects on ONE stored row,
+    // which is how a source that lists H335 and H336 together is stored.
+    $ingredient($testCas[24], [['STOT SE', 'Category 3', 'H335', 'GHS07', 'Warning']]);
+    $db->query('UPDATE hazard_classifications SET h_statements_json = ? WHERE cas_number = ?',
+        [json_encode(['H335', 'H336']), $testCas[24]]);
+    $oneRow = (new HazardEngine($osha))->classify([
+        ['cas_number' => $testCas[24], 'chemical_name' => 'ZZ both on one row', 'concentration_pct' => 12.0],
+        ['cas_number' => $testCas[17], 'chemical_name' => 'ZZ drowsiness',      'concentration_pct' => 10.0],
+        ['cas_number' => $testCas[18], 'chemical_name' => 'ZZ airways',         'concentration_pct' => 9.0],
+    ]);
+    check(in_array('H335', $codesOf($oneRow), true) && in_array('H336', $codesOf($oneRow), true),
+        'and the same when both effects sit on one row, not two', $codesOf($oneRow));
 
     echo "\ns. Ingredients with no data at all (A.1.3.6.2.4)\n";
     $ingredient($testCas[19], [['Acute Toxicity (Oral)', 'Category 4', 'H302', 'GHS07', 'Warning']]);

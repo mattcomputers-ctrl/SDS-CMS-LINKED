@@ -2041,7 +2041,12 @@ amount of an ingredient that burns the skin: "build the fixes and the report",
     class), and a skin corrosive typed that way is counted toward the eyes as
     Table A.3.3 requires, whatever its own percentage (it used to be counted
     only when it was below its own limit, so an ingredient that classified the
-    product on its own disappeared from the eye total).
+    product on its own disappeared from the eye total). A name that states no
+    route follows the statements the determination declares (H302 swallowed,
+    H312 on skin, H332 breathed in); one that states neither route nor
+    statement is left out of the poisoning calculation and said so in the
+    trace, rather than counted toward all three routes — A.1.3.2 asks for the
+    routes there is evidence for.
   - **Irritated airways and drowsiness** (organ damage Category 3) are added
     up separately against the 20 %, as A.8.3.4.5 requires. An ingredient whose
     data names both counts toward both totals, and one effect being classified
@@ -2112,7 +2117,12 @@ The same goes for a **half-answer**: a reply that produces a row but no hazard
 class the engine can read (one EUH statement and no class, say) counts as
 nothing, and the data on file is kept, with a line in the log saying so. Without
 that, such an answer retired the record holding the cancer, allergy and
-organ-damage rows and left the ingredient with no hazards at all.
+organ-damage rows and left the ingredient with no hazards at all. What is **on
+file** is measured the same way the engine reads it, not from the stored
+`class_name_canonical` column: a row whose class name the alias table does not
+know ("Unclassified", as older PubChem answers were stored) is still read from
+its own statements at classification time, so a record of those rows is not
+empty and an empty answer must not retire it either.
 A refresh also tidies up copies the old fault left behind, including the case
 where the newest copy in use is an empty one a failed refresh left in front.
 

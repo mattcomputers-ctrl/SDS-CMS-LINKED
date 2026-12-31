@@ -677,7 +677,9 @@ class PubChemConnector implements FederalDataInterface
         // happened to come back empty.
         $currentRows = $this->db->fetchAll(
             'SELECT r.id, r.payload_hash,
-                    (SELECT COUNT(*) FROM hazard_classifications c WHERE c.hazard_source_record_id = r.id) AS classes
+                    (SELECT COUNT(*) FROM hazard_classifications c
+                      WHERE c.hazard_source_record_id = r.id
+                        AND c.class_name_canonical IS NOT NULL AND c.class_name_canonical <> \'\') AS classes
                FROM hazard_source_records r
               WHERE r.cas_number = ? AND r.source_name = ? AND r.is_current = 1
               ORDER BY r.retrieved_at DESC, r.id DESC',
@@ -696,8 +698,12 @@ class PubChemConnector implements FederalDataInterface
 
         // PubChem answers "no GHS section" and a failed request the same way
         // (both arrive here as an empty classification), so an empty answer
-        // must never take away what is on file.
-        $keepOld = $rows === [] && $current !== null && (int) $current['classes'] > 0;
+        // must never take away what is on file. Nor may a half-answer: a reply
+        // the engine cannot read as a single hazard (one EUH statement and no
+        // class, say) counts as nothing, or it would retire a record carrying
+        // the cancer, allergy and organ-damage rows and leave the ingredient
+        // with no hazards at all (owner, 2026-12-30).
+        $keepOld = self::readableClasses($rows) === 0 && $current !== null && (int) $current['classes'] > 0;
 
         if ($keepOld || ($current !== null && (string) ($current['payload_hash'] ?? '') === $payloadHash)) {
             // Nothing new to store. Keep that one copy in use, tidy up the
@@ -705,7 +711,9 @@ class PubChemConnector implements FederalDataInterface
             // M-factors over first, or the ECHA import's work goes out of use
             // with them.
             if ($keepOld) {
-                $this->logError($cas, 'PubChem returned no GHS classification; the hazard data on file is kept');
+                $this->logError($cas, $rows === []
+                    ? 'PubChem returned no GHS classification; the hazard data on file is kept'
+                    : 'PubChem returned nothing that reads as a hazard class; the hazard data on file is kept');
             }
             $this->inTransaction(function () use ($cas, $current, $currentRows): void {
                 $this->db->update('hazard_source_records', ['retrieved_at' => gmdate('Y-m-d H:i:s')], 'id = ?', [(int) $current['id']]);
@@ -781,6 +789,24 @@ class PubChemConnector implements FederalDataInterface
                     . ') could not be carried over; re-run scripts/import-echa-m-factors.php');
             }
         });
+    }
+
+    /**
+     * How many of these rows carry a hazard class the engine can read. A row
+     * the normaliser could not place (class 'Unclassified', no canonical name)
+     * tells a sheet nothing, so it does not count as a classification.
+     *
+     * @param list<array<string, mixed>> $rows HazardRowNormalizer::rowsForStorage()
+     */
+    private static function readableClasses(array $rows): int
+    {
+        $n = 0;
+        foreach ($rows as $row) {
+            if (trim((string) ($row['class_name_canonical'] ?? '')) !== '') {
+                $n++;
+            }
+        }
+        return $n;
     }
 
     /**

@@ -100,7 +100,10 @@ try {
         $source = (string) $group['source_name'];
         $copies = $db->fetchAll(
             'SELECT r.id, r.retrieved_at,
-                    (SELECT COUNT(*) FROM hazard_classifications c WHERE c.hazard_source_record_id = r.id) AS classes,
+                    (SELECT COUNT(*) FROM hazard_classifications c
+                      WHERE c.hazard_source_record_id = r.id
+                        AND c.class_name_canonical IS NOT NULL AND c.class_name_canonical <> \'\') AS classes,
+                    (SELECT COUNT(*) FROM exposure_limits e WHERE e.hazard_source_record_id = r.id) AS limits,
                     (SELECT COUNT(DISTINCT c.cas_number) FROM hazard_classifications c WHERE c.hazard_source_record_id = r.id) AS ingredients
                FROM hazard_source_records r
               WHERE r.cas_number = ? AND r.source_name = ? AND r.is_current = 1
@@ -121,11 +124,15 @@ try {
             continue;
         }
 
-        // Keep the newest copy that still carries hazard rows; if none of them
-        // does, keep the newest (the ingredient simply has no hazards on file).
+        // Keep the newest copy that still carries something a sheet can use:
+        // a hazard class the engine can read, or an exposure limit. A copy
+        // holding only a row the normaliser could not place ('Unclassified')
+        // carries no hazard, so it must not win over one that does (owner,
+        // 2026-12-30). If no copy carries anything, keep the newest (the
+        // ingredient simply has nothing on file).
         $keep = null;
         foreach ($copies as $copy) {
-            if ((int) $copy['classes'] > 0) {
+            if ((int) $copy['classes'] > 0 || (int) $copy['limits'] > 0) {
                 $keep = $copy;
                 break;
             }
@@ -140,8 +147,8 @@ try {
             }
         }
 
-        $say(sprintf('  %-14s %-10s %d copies -> keeping the one from %s (%d hazard rows)',
-            $cas, $source, count($copies), (string) $keep['retrieved_at'], (int) $keep['classes']));
+        $say(sprintf('  %-14s %-10s %d copies -> keeping the one from %s (%d hazard rows, %d exposure limits)',
+            $cas, $source, count($copies), (string) $keep['retrieved_at'], (int) $keep['classes'], (int) $keep['limits']));
 
         // M-factors the ECHA import wrote on a copy being taken out of use.
         if ($hasMFactors && $retireIds !== []) {

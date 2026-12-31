@@ -135,6 +135,23 @@ try {
     check((int) ($stillInUse[0]['classes'] ?? 0) === 2, 'it is still the one with the hazards', $stillInUse);
     check(count($current()) === $before, 'and the empty answer adds no row at all (it used to add one every refresh)');
 
+    echo "\nd2. A half-answer that reads as no hazard does not take away what is on file\n";
+    // PubChem answered, but nothing in the answer maps to a hazard class (one
+    // EUH statement and no class). Before the fix this retired the record
+    // holding the real hazards and left the ingredient with an 'Unclassified'
+    // row, so a sheet lost them all (owner, 2026-12-30).
+    $before   = count($current());
+    $halfOnly = $answer([], 250);
+    $halfOnly['ghs']['hazard_statements'] = [['code' => 'EUH066', 'text' => '']];
+    $store->invoke($connector, $cas, $halfOnly);
+    $afterHalf = $inUse();
+    check(count($afterHalf) === 1 && (int) ($afterHalf[0]['classes'] ?? 0) === 2,
+        'the copy with the hazards is still the one in use', $afterHalf);
+    check(count($current()) === $before, 'and the half-answer adds no row');
+    $readable = \SDS\Services\HazardRowNormalizer::rowsForStorage($halfOnly['ghs']);
+    check($readable !== [] && trim((string) ($readable[0]['class_name_canonical'] ?? '')) === '',
+        'the half-answer really does produce a row, just not one that reads as a hazard class', $readable);
+
     echo "\ne. An empty copy left in front by an earlier failure does not win\n";
     // What the old fault leaves behind: the newest copy in use is the empty one.
     $emptyNewest = $db->insert('hazard_source_records', [

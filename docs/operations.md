@@ -2076,6 +2076,11 @@ rows that stay, and keeps the copy that actually holds the hazards: an answer
 with no hazards changes nothing at all and is not even stored (PubChem answers
 "no GHS section" and a failed request the same way, so an empty answer must
 never take data away — and storing it every time was itself a source of new copies).
+The same goes for a **half-answer**: a reply that produces a row but no hazard
+class the engine can read (one EUH statement and no class, say) counts as
+nothing, and the data on file is kept, with a line in the log saying so. Without
+that, such an answer retired the record holding the cancer, allergy and
+organ-damage rows and left the ingredient with no hazards at all.
 A refresh also tidies up copies the old fault left behind, including the case
 where the newest copy in use is an empty one a failed refresh left in front.
 
@@ -2086,7 +2091,9 @@ php /var/www/sds-system/scripts/prune-duplicate-hazard-records.php
 php /var/www/sds-system/scripts/prune-duplicate-hazard-records.php --apply
 ```
 
-It keeps the newest copy that still has hazard rows, carries over any M-factor
+It keeps the newest copy that still carries something a sheet can use — a hazard
+class the engine can read, or an exposure limit; a copy holding only a row that
+could not be placed ("Unclassified") never wins over one that does — carries over any M-factor
 only an older copy had (and says so when the copy being kept has no row to put
 it on, so the ECHA import needs re-running), and sets `is_current = 0` on the
 rest — nothing is deleted, so a copy can be put back. One record that holds rows

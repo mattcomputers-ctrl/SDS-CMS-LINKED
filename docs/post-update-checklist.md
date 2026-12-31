@@ -892,6 +892,14 @@ Owner, 2026-12-28: a page to change the fixed SDS sentences without a new releas
 1. - [ ] Private Label SDS → open a manufacturer with published items. Next to **Download all SDSs (.zip)** is a dropdown: All languages, English, Spanish, French, German, each with its number of PDFs. A language with nothing published is greyed out.
 2. - [ ] Pick **Spanish** and press the button. The file is `{Manufacturer}_ESP_SDS_{date}.zip` and holds only the Spanish PDFs (`Acme_R1234_ESP_SDS.pdf`). English is `{Manufacturer}_EN_SDS_{date}.zip`. **All languages** gives the same file as before.
 
+### 3.8ak Ingredient hazard data on file more than once (2026-12-30, v1.39, no migration)
+
+Owner, 2026-12-30: "fix the pubchem flaw because it should be fixed". A PubChem refresh used to add a copy of an ingredient's data every time and leave the one before it in use, so the engine counted that ingredient again toward every percentage limit. Details: docs/operations.md, "Ingredient hazard data on file more than once".
+
+1. - [ ] Admin → Federal Data → refresh one ingredient from PubChem twice in a row. The second refresh adds no record: `SELECT COUNT(*) FROM hazard_source_records WHERE cas_number = '<cas>' AND source_name = 'PubChem' AND is_current = 1;` stays at 1.
+2. - [ ] `sudo -u www-data php /var/www/sds-system/tests/Services/PubChemRefreshLiveTest.php` ends "0 failed" (it rolls its own rows back).
+3. - [ ] `php /var/www/sds-system/scripts/prune-duplicate-hazard-records.php` reports what it would do and changes nothing. On the owner's data as of 2026-12-30 it has nothing to do. Only run it with `--apply` if it lists ingredients, and republish those products afterwards.
+
 ### 3.9 Finish
 
 - [ ] Settings → CMS Sync Schedule: "Auto bulk publish" ticked again.

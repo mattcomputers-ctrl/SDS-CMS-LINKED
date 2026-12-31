@@ -1990,6 +1990,71 @@ On the server, the same suites run as
 
 ---
 
+## Ingredient hazard data on file more than once
+
+Until this release the PubChem refresh put the time of the lookup inside what
+it compared, so **every refresh looked like a change**: it added another copy of
+the ingredient's data and left the copy before it in use. The engine reads
+every copy in use, so one ingredient counted again toward each percentage
+limit and products came out **more** hazardous than they are (a suspected
+carcinogen at 0.04 % with three copies counted as 0.12 %, over the 0.1 % limit,
+and printed a cancer warning that is not real).
+
+`PubChemConnector` now compares without the time and, in one transaction, takes
+the older copies out of use, carries the M-factors of the ECHA import onto the
+rows that stay, and keeps the copy that actually holds the hazards:
+
+- An answer **with no hazards** changes nothing at all and is not even stored.
+  PubChem answers "no GHS section" and a failed request the same way, so an
+  empty answer must never take data away — and storing it every time was itself
+  a source of new copies.
+- The same goes for a **half-answer**: a reply that produces a row but no hazard
+  class the engine can read (one EUH statement and no class, say) counts as
+  nothing, and the data on file is kept, with a line in the log saying so.
+  Without that, such an answer retired the record holding the cancer, allergy
+  and organ-damage rows and left the ingredient with no hazards at all.
+- What is **on file** is measured the same way the engine reads it, not from the
+  stored `class_name_canonical` column: a row whose class name the alias table
+  does not know ("Unclassified", as older PubChem answers were stored) is still
+  read from its own statements at classification time, so a record of those
+  rows is not empty and an empty answer must not retire it either.
+- A refresh also tidies up copies the old fault left behind, including the case
+  where the newest copy in use is an empty one a failed refresh left in front.
+
+A refresh now **replaces** rather than piling up, so where PubChem comes back
+with less than it said last time, that is what the sheet gets. A broken or empty
+answer cannot do this; only a real, thinner answer can.
+
+For copies already on file:
+
+```
+php /var/www/sds-system/scripts/prune-duplicate-hazard-records.php
+php /var/www/sds-system/scripts/prune-duplicate-hazard-records.php --apply
+```
+
+Without `--apply` it only says what it would do. It keeps the newest copy that
+still carries something a sheet can use — a hazard class the engine can read,
+or an exposure limit; a copy holding only a row that could not be placed
+("Unclassified") never wins over one that does — carries over any M-factor only
+an older copy had (and says so when the copy being kept has no row to put it
+on, so the ECHA import needs re-running), and sets `is_current = 0` on the rest.
+Nothing is deleted, so a copy can be put back. One record that holds rows for
+several ingredients is left alone and reported: the ECHA import writes one
+record per CSV run for all its ingredients, and retiring it would take every one
+of their M-factors out of use. **It changes what new SDSs say** for the products
+using those ingredients: a hazard that only the double counting reached goes
+away, so republish those products afterwards.
+
+To see whether any ingredient is being counted twice (reads only):
+
+```
+sudo -u www-data php -r 'require "/var/www/sds-system/vendor/autoload.php"; new \SDS\Core\App(); $db = \SDS\Core\Database::getInstance(); $rows = $db->fetchAll("SELECT c.cas_number, c.class_name_canonical AS class, c.category_canonical AS category, c.h_statements_json AS codes, COUNT(*) AS copies FROM hazard_classifications c JOIN hazard_source_records r ON r.id = c.hazard_source_record_id WHERE r.is_current = 1 GROUP BY c.cas_number, c.class_name_canonical, c.category_canonical, c.h_statements_json HAVING COUNT(*) > 1"); if (!$rows) { echo "Nothing is being counted twice.\n"; } foreach ($rows as $r) { printf("  %-14s %-24s %-8s counted %d times\n", $r["cas_number"], $r["class"], $r["category"], $r["copies"]); }'
+```
+
+Checked on the owner's data 2026-12-30: no ingredient had more than one copy of
+its PubChem data in use, so this release is protection against it happening
+again rather than a fix to anything already there.
+
 ## SDS wording (Admin page)
 
 Owner, 2026-12-28: "I'd like for there to be a tool in the website that allows
